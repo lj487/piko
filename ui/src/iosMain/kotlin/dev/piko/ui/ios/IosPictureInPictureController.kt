@@ -2,24 +2,15 @@
 
 package dev.piko.ui.ios
 
-import kotlinx.cinterop.COpaquePointer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import platform.AVFoundation.AVPlayerLayer
 import platform.AVKit.AVPictureInPictureController
 import platform.AVKit.AVPictureInPictureControllerDelegateProtocol
-import platform.Foundation.NSKeyValueObservingOptionInitial
-import platform.Foundation.NSKeyValueObservingOptionNew
-import platform.Foundation.NSKeyValueObservingOptions
-import platform.Foundation.NSKeyValueObservingProtocol
 import platform.Foundation.NSNotificationCenter
-import platform.Foundation.addObserver
-import platform.Foundation.removeObserver
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.darwin.NSObject
-import platform.darwin.dispatch_async
-import platform.darwin.dispatch_get_main_queue
 
 /**
  * iOS 画中画控制器：直接绑定 [IosPlaybackBackend.playerLayer]，
@@ -27,8 +18,8 @@ import platform.darwin.dispatch_get_main_queue
  *
  * 规避 iOS AVKit 常见坑点：
  * - 强持有 [delegate]，防止弱引用被提前回收；
- * - KVO 监听 `isPictureInPicturePossible` 并通过主线程蹦床，同时在策略刷新时主动重读兜底；
- * - 销毁时严格按序移除通知、移除 KVO、解除 `delegate` 并关闭自动进小窗。
+ * - Kotlin/Native 没有 KVO 的协议可实现，`isPictureInPicturePossible` 在策略刷新与进入小窗前主动读；
+ * - 销毁时严格按序移除通知、解除 `delegate` 并关闭自动进小窗。
  */
 internal class IosPictureInPictureController private constructor(
     private val pipController: AVPictureInPictureController,
@@ -45,18 +36,11 @@ internal class IosPictureInPictureController private constructor(
 
     private var disposed = false
 
-    private val possibleObserver: NSObject
     private val foregroundObserver: platform.darwin.NSObjectProtocol
 
     init {
         pipController.delegate = delegate
         pipController.canStartPictureInPictureAutomaticallyFromInline = false
-        possibleObserver = pipController.observeKeyPathOnMain(
-            keyPath = KEY_IS_PICTURE_IN_PICTURE_POSSIBLE,
-            options = NSKeyValueObservingOptionInitial or NSKeyValueObservingOptionNew,
-        ) {
-            refreshPossible()
-        }
         foregroundObserver = NSNotificationCenter.defaultCenter.addObserverForName(
             name = UIApplicationDidBecomeActiveNotification,
             `object` = null,
@@ -101,15 +85,12 @@ internal class IosPictureInPictureController private constructor(
         disposed = true
         pipController.canStartPictureInPictureAutomaticallyFromInline = false
         NSNotificationCenter.defaultCenter.removeObserver(foregroundObserver)
-        pipController.removeObserver(possibleObserver, forKeyPath = KEY_IS_PICTURE_IN_PICTURE_POSSIBLE)
         pipController.delegate = null
         _isInPictureInPicture.value = false
         _isPictureInPicturePossible.value = false
     }
 
     companion object {
-        private const val KEY_IS_PICTURE_IN_PICTURE_POSSIBLE = "isPictureInPicturePossible"
-
         fun create(layer: AVPlayerLayer): IosPictureInPictureController? {
             if (!AVPictureInPictureController.isPictureInPictureSupported()) return null
             val native = AVPictureInPictureController(playerLayer = layer)
@@ -139,27 +120,4 @@ private class PiPDelegate(
     ) {
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler(true)
     }
-}
-
-private class MainQueueKvoObserver(
-    private val onChange: () -> Unit,
-) : NSObject(), NSKeyValueObservingProtocol {
-    override fun observeValueForKeyPath(
-        keyPath: String?,
-        ofObject: Any?,
-        change: Map<Any?, *>?,
-        context: COpaquePointer?,
-    ) {
-        dispatch_async(dispatch_get_main_queue()) { onChange() }
-    }
-}
-
-private fun NSObject.observeKeyPathOnMain(
-    keyPath: String,
-    options: NSKeyValueObservingOptions = NSKeyValueObservingOptionNew,
-    onChange: () -> Unit,
-): NSObject {
-    val observer = MainQueueKvoObserver(onChange)
-    addObserver(observer, forKeyPath = keyPath, options = options, context = null)
-    return observer
 }

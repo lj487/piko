@@ -59,8 +59,8 @@ private val CHINESE_LABEL = Regex("中文|简|繁|chinese|\\bzh\\b|\\bchs\\b|\\b
 
 private val ASS_EVENT = Regex("^\\s*Dialogue\\s*:", RegexOption.MULTILINE)
 private val ASS_DRAWING = Regex("\\\\p[1-9]")
-private val TIMING = Regex("((?:\\d+:)?\\d{1,2}:\\d{1,2}[.,]\\d{1,3})\\s*-->\\s*((?:\\d+:)?\\d{1,2}:\\d{1,2}[.,]\\d{1,3})")
-private val TAG = Regex("</?[A-Za-z][^<>\\n]*>|<\\d[\\d:.]*>")
+private val TIMING = Regex("((?:[0-9]+:)?[0-9]{1,2}:[0-9]{1,2}[.,][0-9]{1,3})\\s*-->\\s*((?:[0-9]+:)?[0-9]{1,2}:[0-9]{1,2}[.,][0-9]{1,3})")
+private val TAG = Regex("</?[A-Za-z][^<>\\n]*>|<[0-9][0-9:.]*>")
 private val ASS_OVERRIDE = Regex("\\{[^{}]*\\}")
 
 /** srt 与 vtt：一行时间，后面到空行为止是文字。序号行、vtt 的标识、NOTE、STYLE 都在时间行之前，自然略过。 */

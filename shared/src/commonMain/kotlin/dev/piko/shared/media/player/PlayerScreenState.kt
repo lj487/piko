@@ -1898,7 +1898,7 @@ class PlayerScreenState(
     private fun attachLatePlaylistSubtitles(targetFileId: String) {
         lateSubtitlesJob?.cancel()
         lateSubtitlesJob = scope.launch {
-            val loaded = withTimeoutOrNull(PLAYLIST_WAIT_MILLIS) { snapshotFlow { isPlaylistLoaded }.first { it } }
+            val loaded = withTimeoutOrNull(LATE_PLAYLIST_WAIT_MILLIS) { snapshotFlow { isPlaylistLoaded }.first { it } }
             if (loaded != true || fileId != targetFileId || released) return@launch
             val refs = currentEntry?.subtitles.orEmpty()
             if (refs.isEmpty()) return@launch
@@ -1937,6 +1937,9 @@ class PlayerScreenState(
         // 打开第一个文件前等播放列表的上限，超过就不带外挂字幕先放；支持运行时挂载字幕的后端只短暂等缓存命中
         const val PLAYLIST_WAIT_MILLIS = 3_000L
         const val FAST_PLAYLIST_WAIT_MILLIS = 80L
+
+        // 已经开播，等得起：手机网慢时列两次目录可能要好几秒
+        const val LATE_PLAYLIST_WAIT_MILLIS = 15_000L
 
         // 从并行查询发起时计时，准备取流消耗同一预算；有本机续播记录时更早开播。
         const val CLOUD_RESUME_WAIT_MILLIS = 400L

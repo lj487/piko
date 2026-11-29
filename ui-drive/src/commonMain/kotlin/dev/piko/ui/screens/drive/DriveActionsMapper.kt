@@ -58,6 +58,7 @@ import dev.piko.ui.components.ActionGroup
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.previewImageCoverUrl
 import dev.piko.ui.platform.ShortcutModifier
+import dev.piko.shared.viewer.ViewerMode
 import io.github.nihildigit.pikpak.FileStat
 
 internal val DriveViewMode.paletteLabel: String
@@ -152,6 +153,11 @@ internal class DriveItemActionIntents(
     val onFolderStructure: (folders: List<FileStat>, initialMode: FolderStructureMode) -> Unit,
 )
 
+/** 看片版没有撤销，移走前先问一句；其余照原样立即移入回收站。 */
+internal fun trashOrAsk(state: DriveScreenState, ids: List<String>, ask: (LibraryConfirm) -> Unit) {
+    if (ViewerMode.active) ask(LibraryConfirm.PendingDelete(ids)) else state.moveToTrash(ids)
+}
+
 internal fun buildArchiveEntryActions(
     state: DriveScreenState,
     files: List<FileStat>,
@@ -159,7 +165,7 @@ internal fun buildArchiveEntryActions(
     intents: DriveItemActionIntents,
 ): List<SheetAction> = buildList {
     if (commands.download) add(DriveActions.download { intents.onDownload(files, false) })
-    if (!state.isArchiveInImportPreview) add(DriveActions.extractEntries { intents.onExtractFromArchive(files) })
+    if (!state.isArchiveInImportPreview && !ViewerMode.active) add(DriveActions.extractEntries { intents.onExtractFromArchive(files) })
 }
 
 internal fun buildImportPreviewActions(
@@ -296,7 +302,7 @@ internal fun buildSelectionActions(
                     state.setStarred(starrable, nextStarred)
                     state.exitSelection()
                 },
-            ).takeIf { !inTrash && state.archiveView == null && starrable.isNotEmpty() },
+            ).takeIf { !ViewerMode.active && !inTrash && state.archiveView == null && starrable.isNotEmpty() },
         ),
     )
     val galleryCandidates = files.filter {
@@ -362,7 +368,7 @@ internal fun buildSelectionActions(
         add(DriveActions.copy { putOnClipboard(false) })
     }
     if (commands.removeRecord) add(DriveActions.removeRecord { state.removeFromLibrary(ids.toSet()) })
-    if (commands.moveToTrash) add(DriveActions.moveToTrash { state.moveToTrash(ids) })
+    if (commands.moveToTrash) add(DriveActions.moveToTrash { trashOrAsk(state, ids, intents.onLibraryConfirm) })
 }
 
 internal fun buildDriveOperations(
@@ -542,7 +548,7 @@ internal fun buildDriveOperations(
         rename = { intents.onRename(file) },
         move = { intents.onMove(setOf(file.id)) },
         copy = { intents.onCopy(setOf(file.id)) },
-        trash = { state.moveToTrash(listOf(file.id)) },
+        trash = { trashOrAsk(state, listOf(file.id), intents.onLibraryConfirm) },
         extract = { intents.onExtractArchives(listOf(file)) },
         findDuplicates = if (intents.isWorkspaceBrowser) ({ intents.onFindDuplicates(PathBreadcrumb(file.id, file.name)) }) else null,
         canonicalNameFolder = if (library == null) ({ intents.onNameByCode(listOf(file)) }) else null,
@@ -652,7 +658,7 @@ internal fun buildDriveBackgroundActions(
         ),
     )
     add(SheetAction(Icons.Outlined.Refresh, tr("刷新", "Refresh", "更新", "새로고침", "重新整理"), onRefresh, group = ActionGroup.Refresh))
-    if (!state.isVirtualPlace) {
+    if (!state.isVirtualPlace && !ViewerMode.active) {
         if (hasClipboard) add(SheetAction(Icons.Outlined.ContentPaste, tr("粘贴", "Paste", "貼り付け", "붙여넣기", "貼上"), state::paste, group = ActionGroup.Refresh))
         if (place != CommandPlace.VIRTUAL_FOLDER) {
             add(SheetAction(Icons.Outlined.CreateNewFolder, tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), onNewFolder, group = ActionGroup.Create))

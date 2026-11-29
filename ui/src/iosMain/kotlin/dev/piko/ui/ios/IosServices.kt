@@ -13,12 +13,15 @@ import dev.piko.shared.download.createIosDownloadStorage
 import dev.piko.shared.media.IosClipCache
 import dev.piko.shared.media.PikoMediaRepository
 import dev.piko.shared.network.createIosAuxiliaryHttpClient
+import dev.piko.shared.network.createIosGatedClients
 import dev.piko.shared.preferences.createIosPreferences
 import dev.piko.shared.scrape.MetaTubeService
 import dev.piko.shared.storage.IosAppDirectories
 import dev.piko.shared.storage.SandboxPaths
 import dev.piko.shared.sync.PortableSyncCipher
 import dev.piko.shared.upload.createIosUploadSources
+import dev.piko.shared.viewer.ViewOnlyGate
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.PikoServices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,8 +45,10 @@ fun createIosServices(
     /** Keychain 的 service 名，包名变形，跨版本必须稳定，不然读不回已存的会话。 */
     keychainService: String,
 ): PikoServices {
+    // 看片版：先立闸门，后面的偏好、网络与界面都照它来
+    val gate = ViewOnlyGate().also { ViewerMode.gate = it }
     val preferences = createIosPreferences(directories, "$keychainService.preferences")
-    val clientManager = PikoClientManager(createIosSessionStore(keychainService), appScope)
+    val clientManager = PikoClientManager(createIosSessionStore(keychainService), appScope, gated = createIosGatedClients(gate))
     val clipCache = IosClipCache(SandboxPaths.resolveDirectory(directories.caches, "clip-cache"))
     val mediaRepository = PikoMediaRepository(
         clientManager,

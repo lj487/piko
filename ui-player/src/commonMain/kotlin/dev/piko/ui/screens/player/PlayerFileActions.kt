@@ -142,7 +142,7 @@ fun rememberPlayerFileActions(fileId: String, isLocalPlayback: Boolean, onMessag
                     },
                 )
             }
-            if (!isNonVaultLeased) {
+            if (!isNonVaultLeased && !dev.piko.shared.viewer.ViewerMode.active) {
                 add(
                     DriveActions.star(
                         starred = isStarred,

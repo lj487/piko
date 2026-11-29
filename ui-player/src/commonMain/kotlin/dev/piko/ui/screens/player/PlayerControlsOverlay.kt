@@ -173,6 +173,8 @@ fun MobilePlayerControls(
     onToggleAiSubtitleOnDemand: ((Boolean) -> Unit)? = null,
     onPausePlayback: (() -> Unit)? = null,
     onResumePlayback: (() -> Unit)? = null,
+    /** 后端自己画不了外挂字幕时，由它给出此刻该显示的文字，画在 AI 字幕的位置上。 */
+    externalCueText: (() -> String?)? = null,
 ) {
     val windowInfo = LocalWindowInfo.current
     val windowSize = windowInfo.containerSize
@@ -977,6 +979,7 @@ fun MobilePlayerControls(
                 (previewSubtitleStyle ?: subtitleStyle).sanitize()
             }
             val activeAiCue = aiSubtitleState.activeCueText?.takeIf { aiSubtitleState.on && it.isNotBlank() }
+                ?: externalCueText?.invoke()?.takeIf { it.isNotBlank() }
             var displayedAiCue by remember { mutableStateOf("") }
             if (activeAiCue != null) displayedAiCue = activeAiCue
             val density = LocalDensity.current

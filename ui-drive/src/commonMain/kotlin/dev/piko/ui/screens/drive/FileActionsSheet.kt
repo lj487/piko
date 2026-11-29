@@ -39,6 +39,7 @@ import dev.piko.ui.components.ItemDetailsSheet
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.metaParts
 import dev.piko.ui.components.toReadableSize
+import dev.piko.shared.viewer.ViewerMode
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -190,7 +191,7 @@ internal fun fileActions(file: FileStat, commands: ItemCommands, on: FileActionH
             download = DriveActions.download(onClick = on.download).takeIf { commands.download },
             share = DriveActions.share(on.share).takeIf { commands.share },
             rename = DriveActions.rename(on.rename).takeIf { commands.rename },
-            star = DriveActions.star(file.isStarred, on.toggleStar),
+            star = DriveActions.star(file.isStarred, on.toggleStar).takeIf { !ViewerMode.active },
         ),
     )
     if (commands.extract) add(DriveActions.extract(on.extract))
@@ -221,7 +222,7 @@ internal fun fileActions(file: FileStat, commands: ItemCommands, on: FileActionH
     if (file.isFolder) {
         if (commands.unwrapOrFlatten) on.unwrapOrFlatten?.let { add(DriveActions.unwrapOrFlatten(it)) }
         if (commands.rename) on.canonicalNameFolder?.let { add(DriveActions.canonicalName(it)) }
-        on.findDuplicates?.let { add(DriveActions.findDuplicates(it)) }
+        if (!ViewerMode.active) on.findDuplicates?.let { add(DriveActions.findDuplicates(it)) }
         if (commands.viewSpaceMap) on.viewSpaceMap?.let { add(DriveActions.viewSpaceMap(it)) }
         on.togglePin?.let { add(DriveActions.pin(on.isPinned, it)) }
     }

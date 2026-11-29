@@ -456,7 +456,7 @@ internal fun DriveScreenContent(
             val count = suggested.size
             SheetAction(Icons.Outlined.Checklist, tr("选择建议清理的 $count 项", "Select $count suggested items to clean up", "整理推奨の $count 項目を選択", "정리 권장 ${count}개 항목 선택", "選取建議清理的 $count 個項目"), { state.selectOnly(suggested) })
         }
-        state.archiveView != null && displayedFiles.isNotEmpty() && !state.isArchiveInImportPreview ->
+        state.archiveView != null && displayedFiles.isNotEmpty() && !state.isArchiveInImportPreview && !dev.piko.shared.viewer.ViewerMode.active ->
             SheetAction(Icons.Outlined.Unarchive, tr("全部解压", "Extract all", "すべて解凍", "모두 압축 해제", "全部解壓縮"), { events.onExtractFromArchive(emptyList()) })
         commands.emptyPlace -> libraryPageActions(libraryView, state.files.isEmpty(), events.onRequestLibraryConfirm) { state.files.map { it.id } }.firstOrNull()
         else -> null

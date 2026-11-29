@@ -89,7 +89,7 @@ internal fun AboutSection(snackbarHostState: SnackbarHostState, modifier: Modifi
 
     SettingsGroup(title = null, modifier = modifier) {
         AboutCard(
-            version = platform.appVersion,
+            version = platform.appVersion + if (dev.piko.shared.viewer.ViewerMode.active) "（看片版，修改自 Piko）" else "",
             updateStatus = updater?.status,
             onUpdateClick = {
                 if (updater == null) return@AboutCard

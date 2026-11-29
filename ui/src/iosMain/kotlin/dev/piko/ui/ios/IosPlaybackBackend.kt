@@ -3,6 +3,7 @@
 package dev.piko.ui.ios
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,12 +17,15 @@ import dev.piko.shared.log.PikoLog
 import dev.piko.shared.media.IosAvPlayerMediaBridge
 import dev.piko.shared.media.WrappedAvPlayerUrl
 import dev.piko.shared.media.player.ExternalSubtitle
+import dev.piko.shared.media.player.IosSubtitleLoader
 import dev.piko.shared.media.player.MediaTrack
 import dev.piko.shared.media.player.PlaybackBackend
 import dev.piko.shared.media.player.PlaybackBackendEvent
 import dev.piko.shared.media.player.PlaybackFeedbackTracker
 import dev.piko.shared.media.player.PlaybackTarget
 import dev.piko.shared.media.player.PlayerAspectRatio
+import dev.piko.shared.media.player.SubtitleCueTrack
+import dev.piko.shared.media.player.isChineseSubtitle
 import io.github.nihildigit.pikpak.PlaybackBufferSnapshot
 import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
@@ -180,6 +184,25 @@ internal class IosPlaybackBackend(
     override var selectedSubtitleTrackId by mutableStateOf<String?>(null)
         private set
 
+    /** AVPlayer 挂不了外挂字幕：自己读出来，由控件层按 [externalCueText] 画。 */
+    private class LoadedSubtitle(val track: MediaTrack, val cues: SubtitleCueTrack)
+
+    private var externalSubtitles by mutableStateOf<List<LoadedSubtitle>>(emptyList())
+    private var embeddedSubtitleTracks: List<MediaTrack> = emptyList()
+    private var externalSubtitleSequence = 0
+    private var subtitleJobs = emptyList<Job>()
+
+    // 调用方选过之后，晚到的字幕不再自动顶上来
+    private var subtitleChosen = false
+
+    /** 选中的外挂字幕此刻该显示的文字；选的是内封字幕或没有开字幕时为 null。 */
+    val externalCueText: String? by derivedStateOf {
+        val selected = selectedSubtitleTrackId
+        externalSubtitles.firstOrNull { it.track.id == selected }?.cues?.textAt(positionMillis)
+    }
+
+    override val canAddSubtitle: Boolean get() = true
+
     override val supportsRotation: Boolean get() = true
     private var currentRotationDegrees by mutableIntStateOf(0)
     val rotationDegrees: Int get() = currentRotationDegrees
@@ -262,6 +285,7 @@ internal class IosPlaybackBackend(
             positionMillis = pendingStartMillis
             playbackGeneration += 1L
             feedback.restarted(playbackGeneration)
+            attachExternalSubtitles(subtitles, next)
             next
         }
         if (ticket < 0L) return
@@ -443,8 +467,54 @@ internal class IosPlaybackBackend(
             }
             .orEmpty()
         subtitleOptionsById = nextSubMap
-        subtitleTracks = nextSubList
-        selectedSubtitleTrackId = nextSubMap.entries.firstOrNull { it.value == selectedSub }?.key
+        embeddedSubtitleTracks = nextSubList
+        subtitleTracks = nextSubList + externalSubtitles.map { it.track }
+        val embeddedId = nextSubMap.entries.firstOrNull { it.value == selectedSub }?.key
+        val externalSelected = externalSubtitles.any { it.track.id == selectedSubtitleTrackId }
+        if (externalSelected || (subtitleChosen && selectedSubtitleTrackId == null)) {
+            // 已经选了外挂的，或者关了字幕：别让系统再画一份内封的
+            if (embeddedId != null) legibleGroup?.let { item.selectMediaOption(null, inMediaSelectionGroup = it) }
+        } else {
+            selectedSubtitleTrackId = embeddedId
+        }
+    }
+
+    /** 逐条读，先后与传入的一致。读不出文字的（图形字幕、空文件）不列出来。 */
+    private fun attachExternalSubtitles(subtitles: List<ExternalSubtitle>, ticket: Long) {
+        if (subtitles.isEmpty()) return
+        subtitleJobs = subtitleJobs.filter { it.isActive } + scope.launch {
+            for (subtitle in subtitles) {
+                val cues = IosSubtitleLoader.load(subtitle) ?: continue
+                if (released || ticket != openTicket) return@launch
+                val track = MediaTrack(
+                    id = "x_${externalSubtitleSequence++}",
+                    title = subtitle.title,
+                    language = subtitle.language,
+                    isExternal = true,
+                )
+                externalSubtitles = externalSubtitles + LoadedSubtitle(track, cues)
+                val current = subtitleTracks.firstOrNull { it.id == selectedSubtitleTrackId }
+                subtitleTracks = embeddedSubtitleTracks + externalSubtitles.map { it.track }
+                val better = current == null ||
+                    (isChineseSubtitle(track.language, track.title) && !isChineseSubtitle(current.language, current.title))
+                if (!subtitleChosen && better) applySubtitleSelection(track.id)
+            }
+        }
+    }
+
+    override fun addSubtitle(subtitle: ExternalSubtitle) {
+        onMain {
+            if (!released) attachExternalSubtitles(listOf(subtitle), openTicket)
+        }
+    }
+
+    private fun applySubtitleSelection(id: String?) {
+        val option = id?.let { subtitleOptionsById[it] }
+        if (id != null && option == null && externalSubtitles.none { it.track.id == id }) return
+        val item = currentItem
+        val group = subtitleSelectionGroup
+        if (item != null && group != null) item.selectMediaOption(option, inMediaSelectionGroup = group)
+        selectedSubtitleTrackId = id
     }
 
     override fun selectAudioTrack(id: String) {
@@ -461,16 +531,8 @@ internal class IosPlaybackBackend(
     override fun selectSubtitleTrack(id: String?) {
         onMain {
             if (released) return@onMain
-            val item = currentItem ?: return@onMain
-            val group = subtitleSelectionGroup ?: return@onMain
-            if (id == null) {
-                item.selectMediaOption(null, inMediaSelectionGroup = group)
-                selectedSubtitleTrackId = null
-            } else {
-                val option = subtitleOptionsById[id] ?: return@onMain
-                item.selectMediaOption(option, inMediaSelectionGroup = group)
-                selectedSubtitleTrackId = id
-            }
+            subtitleChosen = true
+            applySubtitleSelection(id)
         }
     }
 
@@ -782,6 +844,11 @@ internal class IosPlaybackBackend(
         videoAspect = null
         audioTracks = emptyList()
         subtitleTracks = emptyList()
+        subtitleJobs.forEach { it.cancel() }
+        subtitleJobs = emptyList()
+        externalSubtitles = emptyList()
+        embeddedSubtitleTracks = emptyList()
+        subtitleChosen = false
         selectedAudioTrackId = null
         selectedSubtitleTrackId = null
         audioSelectionGroup = null

@@ -1,0 +1,294 @@
+package dev.piko.shared.viewer
+
+import dev.piko.shared.data.isPikoInternalFolderName
+import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.InMemorySessionStore
+import io.github.nihildigit.pikpak.PikPakClient
+import io.github.nihildigit.pikpak.batchCopy
+import io.github.nihildigit.pikpak.batchDelete
+import io.github.nihildigit.pikpak.batchMove
+import io.github.nihildigit.pikpak.batchTrash
+import io.github.nihildigit.pikpak.batchUntrash
+import io.github.nihildigit.pikpak.createFolder
+import io.github.nihildigit.pikpak.listFiles
+import io.github.nihildigit.pikpak.rename
+import io.github.nihildigit.pikpak.starFiles
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class ViewOnlyGateTest {
+    private val drive = "api-drive.mypikpak.com"
+    private val user = "user.mypikpak.com"
+    private val dav = "api-dav.mypikpak.com"
+    private val movePath = "/drive/v1/files:batchMove"
+
+    private fun ViewOnlyGate.ask(
+        method: String,
+        host: String,
+        path: String,
+        body: String? = null,
+        protocol: String = "https",
+        hasQuery: Boolean = false,
+    ) = allows(method, protocol, host, path, hasQuery, body)
+
+    @Test
+    fun `reading and signing in go through`() {
+        val gate = ViewOnlyGate()
+        for (path in listOf(
+            "/drive/v1/files", "/drive/v1/files/abc", "/drive/v1/files:batchGet", "/drive/v1/about", "/drive/v1/tasks",
+            "/drive/v1/events", "/drive/v1/share/list", "/drive/v1/resource/cid", "/vip/v1/quantity/list",
+            "/webdav/v1/applications", "/decompress/v1/progress", "/oracle/subtitle",
+        )) {
+            assertTrue(gate.ask("GET", drive, path), path)
+        }
+        assertTrue(gate.ask("GET", "dl-z01a-0001.mypikpak.com", "/download/"))
+        assertTrue(gate.ask("HEAD", "dl-z01a-0001.mypikpak.com", "/download/"))
+        for (root in listOf("mypikpak.com", "mypikpak.net", "pikpak.me", "pikpakdrive.com")) {
+            for (path in listOf("/v1/auth/signin", "/v1/auth/token", "/v1/auth/device/code", "/v1/shield/captcha/init")) {
+                assertTrue(gate.ask("POST", "user.$root", path), "$root$path")
+            }
+        }
+        assertTrue(gate.ask("POST", "config.mypikpak.com", "/config/v1/high_availability", "{}"))
+    }
+
+    /** SDK 3.1.0 里全部会写东西的请求，逐个列出。 */
+    @Test
+    fun `every writing call is refused`() {
+        val gate = ViewOnlyGate()
+        val writes = listOf(
+            // 新建、秒传、离线下载、分片上传都是它
+            "POST" to "/drive/v1/files",
+            "PATCH" to "/drive/v1/files/abc",
+            "PATCH" to "/drive/v1/files/trash:empty",
+            "DELETE" to "/drive/v1/files",
+            "DELETE" to "/drive/v1/files/abc",
+            "POST" to "/drive/v1/files:batchMove",
+            "POST" to "/drive/v1/files:batchCopy",
+            "POST" to "/drive/v1/files:batchTrash",
+            "POST" to "/drive/v1/files:batchUntrash",
+            "POST" to "/drive/v1/files:batchDelete",
+            "POST" to "/drive/v1/files:star",
+            "POST" to "/drive/v1/files:unstar",
+            "POST" to "/drive/v1/files/pack",
+            "POST" to "/drive/v1/files/unpack",
+            "POST" to "/drive/v1/tasks:clear",
+            "DELETE" to "/drive/v1/tasks",
+            "POST" to "/drive/v1/events",
+            "POST" to "/drive/v1/events:clear",
+            "POST" to "/drive/v1/events:delete",
+            "POST" to "/drive/v1/share",
+            "POST" to "/drive/v1/share/restore",
+            "POST" to "/drive/v1/share:batchDelete",
+            "POST" to "/drive/v1/resource/list",
+            "POST" to "/decompress/v1/list",
+            "POST" to "/decompress/v1/decompress",
+            "POST" to "/webdav/v1/application",
+            "PATCH" to "/webdav/v1/application",
+            "DELETE" to "/webdav/v1/application",
+            "POST" to "/webdav/v1/renew-password",
+            "POST" to "/webdav/v1/toggle-enable",
+        )
+        for ((method, path) in writes) {
+            for (host in listOf(drive, dav, user, "vip-lixian-07.mypikpak.com")) {
+                assertFalse(gate.ask(method, host, path, "{}"), "$method $host$path")
+            }
+        }
+        // 上传到对象存储
+        assertFalse(gate.ask("PUT", "vip-lixian-07.mypikpak.com", "/upload"))
+        assertFalse(gate.ask("POST", "vip-lixian-07.mypikpak.com", "/upload"))
+    }
+
+    @Test
+    fun `lookalike hosts and other schemes do not pass`() {
+        val gate = ViewOnlyGate()
+        assertFalse(gate.ask("POST", "user.mypikpak.com.evil.test", "/v1/auth/signin"))
+        assertFalse(gate.ask("POST", "evil.test", "/v1/auth/signin"))
+        assertFalse(gate.ask("POST", user, "/v1/auth/signin", protocol = "http"))
+        assertFalse(gate.ask("POST", user, "/v1/auth/revoke"))
+        assertFalse(gate.ask("POST", drive, "/v1/auth/signin"))
+        assertFalse(gate.ask("GET", "subs.mypikpak.com", "/ws", protocol = "wss"))
+        assertFalse(gate.ask("GET", "subs.mypikpak.com", "/ws", protocol = "ws"))
+        assertFalse(gate.ask("OPTIONS", drive, "/drive/v1/files"))
+    }
+
+    @Test
+    fun `a move passes only for the permitted files and folder`() = runBlocking {
+        val gate = ViewOnlyGate()
+        fun body(parent: String, vararg ids: String) =
+            """{"ids":[${ids.joinToString(",") { "\"$it\"" }}],"to":{"parent_id":"$parent"}}"""
+        assertFalse(gate.ask("POST", drive, movePath, body("pending", "a")))
+        gate.permittingMove(setOf("a", "b"), "pending") {
+            assertTrue(gate.ask("POST", drive, movePath, body("pending", "a", "b")))
+            assertTrue(gate.ask("POST", drive, movePath, body("pending", "a")))
+            assertFalse(gate.ask("POST", drive, movePath, body("pending", "a", "c")))
+            assertFalse(gate.ask("POST", drive, movePath, body("elsewhere", "a")))
+            assertFalse(gate.ask("POST", drive, movePath, body("", "a")))
+            assertFalse(gate.ask("POST", drive, movePath, body("pending")))
+            assertFalse(gate.ask("POST", drive, movePath, null))
+            assertFalse(gate.ask("POST", drive, movePath, "not json"))
+            assertFalse(gate.ask("POST", drive, movePath, body("pending", "a"), hasQuery = true))
+            assertFalse(gate.ask("POST", "other.test", movePath, body("pending", "a")))
+            assertFalse(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"pending"},"extra":1}"""))
+            assertFalse(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"pending","space":"x"}}"""))
+            // 许可期间，别的写操作照样拦
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files:batchDelete", """{"ids":["a"]}"""))
+        }
+        assertFalse(gate.ask("POST", drive, movePath, body("pending", "a")))
+    }
+
+    @Test
+    fun `the permit ends when the move fails`() = runBlocking {
+        val gate = ViewOnlyGate()
+        assertFailsWith<IllegalStateException> { gate.permittingMove(setOf("a"), "pending") { error("boom") } }
+        assertFalse(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"pending"}}"""))
+    }
+
+    // 以下用真实的 SDK 走一遍：请求要么没有发出，要么发得和放行表一致
+
+    private class Cloud(val files: List<FileStat>) {
+        val writes = CopyOnWriteArrayList<String>()
+        val gate = ViewOnlyGate()
+        private fun FileStat.json() =
+            """{"kind":"$kind","id":"$id","parent_id":"$parentId","name":"$name","size":"1","mime_type":"","trashed":$trashed,"phase":"PHASE_TYPE_COMPLETE"}"""
+
+        private fun page(files: List<FileStat>) = """{"files":[${files.joinToString(",") { it.json() }}],"next_page_token":""}"""
+
+        private val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            val text = when {
+                path.endsWith("/v1/shield/captcha/init") -> """{"captcha_token":"C","expires_in":300,"url":""}"""
+                path.endsWith("/v1/auth/signin") -> """{"access_token":"AT","refresh_token":"RT","sub":"U","expires_in":3600}"""
+                request.method == HttpMethod.Get && path == "/drive/v1/files" -> page(files.filter { it.parentId == request.url.parameters["parent_id"].orEmpty() })
+                request.method == HttpMethod.Get && path == "/drive/v1/files:batchGet" -> {
+                    val ids = request.url.parameters.getAll("ids").orEmpty()
+                    page(files.filter { it.id in ids })
+                }
+                request.method == HttpMethod.Get && path.startsWith("/drive/v1/tasks") ->
+                    """{"id":"T","phase":"PHASE_TYPE_COMPLETE","tasks":[{"id":"T","phase":"PHASE_TYPE_COMPLETE"}],"next_page_token":""}"""
+                else -> {
+                    val body = (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
+                    writes += "${request.method.value} $path $body"
+                    """{"task_id":"T","ids":["x"]}"""
+                }
+            }
+            respond(text, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        val http = HttpClient(engine) { installViewOnlyGate(gate) }
+        val client = PikPakClient(
+            account = "mock@example.com",
+            password = "pw",
+            sessionStore = InMemorySessionStore(),
+            httpClient = http,
+        )
+    }
+
+    private fun folder(id: String, name: String, parent: String = "") = FileStat(kind = "drive#folder", id = id, parentId = parent, name = name)
+    private fun file(id: String, name: String, parent: String) = FileStat(kind = "drive#file", id = id, parentId = parent, name = name)
+
+    private val library = listOf(
+        folder("people", "按人物"),
+        folder("pending", "_待删除"),
+        folder("p1", "某人", "people"),
+        file("v1", "片名.mp4", "p1"),
+        file("v2", "片名.第二段.mp4", "p1"),
+        folder("subs", "字幕", "p1"),
+        file("s1", "片名.zh.srt", "subs"),
+        file("s2", "片名.第二段.zh.srt", "subs"),
+        file("s3", "片名.ja.2.srt", "subs"),
+        file("s4", "别的.zh.srt", "subs"),
+        file("n1", "片名.txt", "p1"),
+    )
+
+    @Test
+    fun `the SDK can read but every mutation stays on the device`() = runBlocking {
+        val cloud = Cloud(library)
+        assertEquals(2, cloud.client.listFiles("").size)
+        val attempts: List<suspend () -> Unit> = listOf(
+            { cloud.client.rename("v1", "x.mp4") },
+            { cloud.client.createFolder("", ".piko"); Unit },
+            { cloud.client.batchTrash(listOf("v1")) },
+            { cloud.client.batchDelete(listOf("v1")) },
+            { cloud.client.batchUntrash(listOf("v1")) },
+            { cloud.client.batchMove(listOf("v1"), "pending") },
+            { cloud.client.batchCopy(listOf("v1"), "pending"); Unit },
+            { cloud.client.starFiles(listOf("v1")) },
+        )
+        for (attempt in attempts) assertFailsWith<ViewOnlyException> { attempt() }
+        assertEquals(emptyList(), cloud.writes.toList())
+        cloud.client.close()
+    }
+
+    @Test
+    fun `a client derived from the gated one keeps the gate`() = runBlocking {
+        val cloud = Cloud(library)
+        val derived = cloud.http.config { }
+        assertFailsWith<ViewOnlyException> { derived.post("https://$drive/drive/v1/files") }
+        derived.get("https://$drive/drive/v1/files")
+        assertEquals(emptyList(), cloud.writes.toList())
+    }
+
+    @Test
+    fun `deleting a video moves it and only its own subtitles`() = runBlocking {
+        val cloud = Cloud(library)
+        val moved = cloud.client.moveToPendingDelete(cloud.gate, listOf("v1"))
+        assertEquals("pending", moved.folderId)
+        assertEquals(setOf("s1", "s3"), moved.companions.toSet())
+        assertEquals(setOf("subs"), moved.companionFolders)
+        assertEquals(1, cloud.writes.size)
+        assertTrue(cloud.writes.single().startsWith("POST /drive/v1/files:batchMove"), cloud.writes.single())
+        assertTrue("\"parent_id\":\"pending\"" in cloud.writes.single(), cloud.writes.single())
+        assertFalse("v2" in cloud.writes.single() || "s2" in cloud.writes.single() || "n1" in cloud.writes.single())
+        cloud.client.close()
+    }
+
+    @Test
+    fun `nothing moves without exactly one pending folder`() = runBlocking {
+        for (files in listOf(
+            library.filter { it.id != "pending" },
+            library + folder("pending2", "_待删除"),
+        )) {
+            val cloud = Cloud(files)
+            assertFailsWith<ViewOnlyException> { cloud.client.moveToPendingDelete(cloud.gate, listOf("v1")) }
+            assertEquals(emptyList(), cloud.writes.toList())
+            cloud.client.close()
+        }
+    }
+
+    @Test
+    fun `library roots and vanished files are refused`() = runBlocking {
+        val cloud = Cloud(library)
+        assertFailsWith<ViewOnlyException> { cloud.client.moveToPendingDelete(cloud.gate, listOf("people")) }
+        assertFailsWith<ViewOnlyException> { cloud.client.moveToPendingDelete(cloud.gate, listOf("pending")) }
+        assertFailsWith<ViewOnlyException> { cloud.client.moveToPendingDelete(cloud.gate, listOf("v1", "gone")) }
+        assertEquals(emptyList(), cloud.writes.toList())
+        cloud.client.close()
+    }
+
+    @Test
+    fun `working folders are hidden only in the viewer`() {
+        assertFalse(isPikoInternalFolderName("_待删除"))
+        ViewerMode.gate = ViewOnlyGate()
+        try {
+            assertTrue(isPikoInternalFolderName("_待删除"))
+            assertTrue(isPikoInternalFolderName("_导入中"))
+            assertFalse(isPikoInternalFolderName("按人物"))
+        } finally {
+            ViewerMode.gate = null
+        }
+    }
+}

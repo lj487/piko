@@ -34,6 +34,7 @@ import dev.piko.shared.i18n.tr
 import dev.piko.shared.media.player.IosSileroVadLoader
 import dev.piko.shared.media.player.PlayerScreenState
 import dev.piko.shared.media.player.SubtitleStylePrefs
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.ObserveMessages
 import dev.piko.ui.platform.LocalPikoPlatform
@@ -99,7 +100,8 @@ internal fun IosVideoPlayerScreen(
                 hint?.takeIf { it.isNotBlank() && NSFileManager.defaultManager.fileExistsAtPath(it) }
             },
             defaultMaxHeight = { preferences.playbackMaxHeightFlow.first() },
-            aiSubtitleDecoder = if (IosAiSubtitleBridge.isAvailable) IosAiSubtitlePcmDecoder() else null,
+            // AI 字幕要把声音传给 PikPak，不属于只看
+            aiSubtitleDecoder = if (IosAiSubtitleBridge.isAvailable && !ViewerMode.active) IosAiSubtitlePcmDecoder() else null,
             aiSubtitleVadFactory = { IosSileroVadLoader.create() },
             initialAiSubtitleLanguage = snapshot.aiSubtitleLanguage,
             onPersistAiSubtitleLanguage = { preferences.setAiSubtitleLanguage(it) },
@@ -429,9 +431,10 @@ internal fun IosVideoPlayerScreen(
                             scope.launch { preferences.setSubtitleStylePrefs(sanitized) }
                         },
                         aiSubtitleState = aiSubtitleState,
-                        onToggleAiSubtitles = state::setAiSubtitlesEnabled,
-                        onSelectAiSubtitleLanguage = state::selectAiSubtitleLanguage,
-                        onToggleAiSubtitleOnDemand = state::setAiSubtitleOnDemand,
+                        onToggleAiSubtitles = if (ViewerMode.active) null else state::setAiSubtitlesEnabled,
+                        onSelectAiSubtitleLanguage = if (ViewerMode.active) null else state::selectAiSubtitleLanguage,
+                        onToggleAiSubtitleOnDemand = if (ViewerMode.active) null else state::setAiSubtitleOnDemand,
+                        externalCueText = { backend.externalCueText },
                         brightness = brightness,
                         volume = volume,
                         seekStepSeconds = seekStepSeconds,

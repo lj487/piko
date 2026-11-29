@@ -409,7 +409,7 @@ internal fun handleDriveKeyShortcut(
         return true
     }
     fun delete(ids: List<String>) {
-        if (inTrash) onLibraryConfirm(LibraryConfirm.DeleteForever(ids, emptying = false)) else state.moveToTrash(ids)
+        if (inTrash) onLibraryConfirm(LibraryConfirm.DeleteForever(ids, emptying = false)) else trashOrAsk(state, ids, onLibraryConfirm)
     }
     if (focusedFile != null && !state.isSelectionMode) {
         when {

@@ -122,6 +122,13 @@ internal sealed interface LibraryConfirm {
         override val confirmLabel get() = tr("彻底删除", "Delete permanently", "完全に削除", "영구 삭제", "永久刪除")
     }
 
+    /** 看片版的删除：移到根目录的“_待删除”。 */
+    class PendingDelete(val ids: List<String>) : LibraryConfirm {
+        override val title get() = tr("移到待删除", "Move to _待删除", "_待删除 に移動", "_待删除로 이동", "移至待刪除")
+        override val message get() = tr("将所选的 ${ids.size} 项移到网盘根目录的“_待删除”，视频的字幕一起移。看片版不能移回来。", "Move ${ids.size} selected items and their subtitles to “_待删除”. This viewer cannot move them back.", "選択した ${ids.size} 項目と字幕を「_待删除」に移動します。このアプリでは元に戻せません。", "선택한 ${ids.size}개 항목과 자막을 “_待删除”로 이동합니다. 이 앱에서는 되돌릴 수 없습니다.", "將所選的 ${ids.size} 項移至網盤根目錄的「_待删除」，影片的字幕一併移動。看片版不能移回。")
+        override val confirmLabel get() = tr("移走", "Move", "移動", "이동", "移走")
+    }
+
     data object ClearHistory : LibraryConfirm {
         override val title get() = tr("清空播放历史", "Clear playback history", "再生履歴を消去", "재생 기록 지우기", "清空播放歷史")
         override val message get() = tr("将删除全部播放记录，官方客户端同步清空，无法恢复。", "Delete all playback history, including official apps. This cannot be undone.", "すべての再生履歴を削除し、公式アプリにも反映します。元に戻せません。", "모든 재생 기록을 삭제하며 공식 앱에도 반영됩니다. 복원할 수 없습니다.", "將刪除全部播放記錄，官方用戶端也會同步清空，無法還原。")
@@ -142,7 +149,7 @@ internal fun LibraryConfirmDialog(request: LibraryConfirm, onConfirm: () -> Unit
 
 internal fun libraryPageActions(library: DriveLibrary?, isEmpty: Boolean, onConfirm: (LibraryConfirm) -> Unit, allIds: () -> List<String>): List<SheetAction> =
     when {
-        isEmpty -> emptyList()
+        isEmpty || dev.piko.shared.viewer.ViewerMode.active -> emptyList()
         library == DriveLibrary.TRASH ->
             listOf(SheetAction(Icons.Outlined.DeleteSweep, tr("清空回收站", "Empty trash", "ゴミ箱を空にする", "휴지통 비우기", "清空資源回收筒"), { onConfirm(LibraryConfirm.DeleteForever(allIds(), emptying = true)) }, destructive = true))
         library == DriveLibrary.HISTORY ->

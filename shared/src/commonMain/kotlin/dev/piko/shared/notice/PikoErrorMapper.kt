@@ -71,6 +71,7 @@ object PikoErrorMapper {
     }
 
     fun failure(action: String, error: Throwable): String {
+        if (error is dev.piko.shared.viewer.ViewOnlyException) return error.errorDescription ?: dev.piko.shared.viewer.ViewerMode.REFUSED
         if (isReactivating(error)) return reactivatingMessage
         if (error is InstantContentUnavailableException) return message(error)
         val reason = (error as? PikPakException)?.let { reason(it.errorMessage) }

@@ -12,6 +12,7 @@ import dev.piko.shared.naming.distinctFiles
 import dev.piko.shared.naming.versionsOfPrimary
 import dev.piko.shared.state.distinctSpans
 import dev.piko.shared.state.tokenize
+import dev.piko.shared.viewer.subtitleOwners
 
 /**
  * 播放列表里的一项。[label] 是能区分它与同列表其他项的那一段，通常就是集数。
@@ -204,6 +205,20 @@ fun buildRawPlaylist(files: List<PlaylistEntry>): List<PlaylistEntry> {
     val sorted = files.sortedWith(compareBy(NaturalOrder) { it.name })
     val labels = distinctLabels(sorted.map { it.name })
     return sorted.mapIndexed { i, entry -> entry.copy(label = labels[i]) }
+}
+
+/** 还没有字幕的条目，把“视频名.”开头的字幕挂上；中文排最前。已经挂上的也把中文提到最前。 */
+fun attachSubtitlesByName(playlist: List<PlaylistEntry>, subtitles: List<SubtitleRef>): List<PlaylistEntry> {
+    if (subtitles.isEmpty()) return playlist
+    val owned = HashMap<String, MutableList<SubtitleRef>>()
+    for (subtitle in subtitles) {
+        subtitleOwners(subtitle.name, playlist) { it.name }.forEach { owned.getOrPut(it.fileId) { ArrayList() } += subtitle }
+    }
+    return playlist.map { entry ->
+        val refs = entry.subtitles.ifEmpty { owned[entry.fileId].orEmpty() }
+        val label = { ref: SubtitleRef -> ref.name.substringBeforeLast('.').substringAfterLast('.', "") }
+        entry.copy(subtitles = refs.sortedBy { ref -> if (isChineseSubtitle(ref.language, label(ref)) || isChineseSubtitle(label(ref), null)) 0 else 1 })
+    }
 }
 
 private const val OTHER_SECTION_KEY = "other"

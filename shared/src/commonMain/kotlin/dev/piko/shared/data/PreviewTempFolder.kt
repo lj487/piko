@@ -92,7 +92,7 @@ class PreviewTempFolder(
     /** 永久删除 Piko-Temp，找不到就什么也不做。 */
     suspend fun clear(owner: PikPakClient? = clients.currentClient.value): Result<Unit> = withContext(Dispatchers.Default) {
         lock.withLock {
-            if (owner == null) return@withLock Result.success(Unit)
+            if (owner == null || dev.piko.shared.viewer.ViewerMode.active) return@withLock Result.success(Unit)
             if (owned.values.any { it.first.account == owner.account && it.second.isNotEmpty() }) return@withLock Result.success(Unit)
             runSuspendCatching {
                 folderIds.remove(owner.account)

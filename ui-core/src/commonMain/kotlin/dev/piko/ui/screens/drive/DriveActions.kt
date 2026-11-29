@@ -219,7 +219,7 @@ object DriveActions {
     fun removeRecord(onClick: () -> Unit) =
         SheetAction(Icons.Outlined.RemoveCircleOutline, tr("移除记录", "Remove record", "記録を削除", "기록 삭제", "移除記錄"), onClick, destructive = true)
 
-    fun moveToTrash(onClick: () -> Unit) = SheetAction(Icons.Outlined.Delete, tr("移入回收站", "Move to trash", "ゴミ箱に移動", "휴지통으로 이동", "移至資源回收筒"), onClick, destructive = true)
+    fun moveToTrash(onClick: () -> Unit) = SheetAction(Icons.Outlined.Delete, if (dev.piko.shared.viewer.ViewerMode.active) tr("移到待删除…", "Move to _待删除…", "_待删除 に移動…", "_待删除로 이동…", "移至待刪除…") else tr("移入回收站", "Move to trash", "ゴミ箱に移動", "휴지통으로 이동", "移至資源回收筒"), onClick, destructive = true)
 
     fun removeFromVault(onClick: () -> Unit) = SheetAction(Icons.Outlined.Delete, tr("从归档移除", "Remove from archive", "アーカイブから削除", "보관에서 삭제", "從歸檔移除"), onClick, destructive = true)
 

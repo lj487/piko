@@ -1,3 +1,5 @@
+> **这是修改版「Piko 看片版」**，个人自用，改自 [NihilDigit/piko](https://github.com/NihilDigit/piko)，改动见 [docs/VIEWER.md](docs/VIEWER.md)。以下是原版说明。
+
 <p align="right"><b>简体中文</b> | <a href="README.zh-Hant.md">繁體中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.ja.md">日本語</a> | <a href="README.en.md">English</a></p>
 
 <p align="center">

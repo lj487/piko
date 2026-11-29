@@ -30,7 +30,7 @@ class VaultEntryCommands(private val repository: PikoDriveRepository, val sessio
         }
         return fileCommands.manifestAvailability(command.entries.keys)
     }
-    fun submit(command: VaultEntryEditCommand): VaultEntryCommandResult = when (val state = availability(command)) {
+    fun submit(command: VaultEntryEditCommand): VaultEntryCommandResult = when (val state = if (dev.piko.shared.viewer.ViewerMode.active) ActionAvailability.Blocked(dev.piko.shared.viewer.ViewerMode.REFUSED) else availability(command)) {
         is ActionAvailability.Blocked -> VaultEntryCommandResult.Rejected(state.reason)
         ActionAvailability.Available -> session.submit(command)?.let(VaultEntryCommandResult::Accepted) ?: VaultEntryCommandResult.Rejected(tr("账号已切换，未提交修改", "Account changed; edit not submitted", "アカウントが切り替わったため、編集は送信されませんでした", "계정이 전환되어 편집을 제출하지 않았습니다", "帳號已切換，未提交修改"))
     }

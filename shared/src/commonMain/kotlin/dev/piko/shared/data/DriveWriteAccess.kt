@@ -1,5 +1,8 @@
 package dev.piko.shared.data
 
+import dev.piko.shared.viewer.ViewOnlyGate
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.moveToPendingDelete
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.ResolvedFile
@@ -73,7 +76,14 @@ class DriveWriteAccess internal constructor(
     suspend fun rename(id: String, name: String) = request(listOf(id)) { client.rename(id, name) }
     suspend fun move(ids: List<String>, parent: String, awaitCompletion: Boolean = true) = request(ids + parent) { client.batchMove(ids, parent, awaitCompletion = awaitCompletion) }
     suspend fun copy(ids: List<String>, parent: String) = request(ids + parent) { client.batchCopy(ids, parent, awaitCompletion = false) }
-    suspend fun trash(ids: List<String>, awaitCompletion: Boolean = true) = request(ids) { client.batchTrash(ids, awaitCompletion = awaitCompletion) }
+    suspend fun trash(ids: List<String>, awaitCompletion: Boolean = true): Result<Unit> = request(ids) {
+        val gate = ViewerMode.gate
+        if (gate == null) client.batchTrash(ids, awaitCompletion = awaitCompletion) else moveToPendingDelete(gate, ids)
+    }
+    private suspend fun moveToPendingDelete(gate: ViewOnlyGate, ids: List<String>) {
+        val moved = client.moveToPendingDelete(gate, ids)
+        if (moved.companions.isNotEmpty()) publish(DriveChange.Moved(moved.companions, moved.companionFolders, moved.folderId))
+    }
     suspend fun restore(ids: List<String>, awaitCompletion: Boolean = true) = request(ids) { client.batchUntrash(ids, awaitCompletion = awaitCompletion) }
     suspend fun delete(ids: List<String>, awaitCompletion: Boolean = true) = request(ids) { client.batchDelete(ids, awaitCompletion = awaitCompletion) }
     suspend fun star(ids: List<String>, value: Boolean) = request(ids) { if (value) client.starFiles(ids) else client.unstarFiles(ids) }

@@ -1,5 +1,6 @@
 package dev.piko.ui.screens.settings
 
+import dev.piko.shared.viewer.ViewerMode
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudSync
@@ -51,12 +52,12 @@ internal fun hasDataSectionMatches(searchQuery: String): Boolean {
     val isFreeAccount by services.driveRepository.isFreeAccountFlow.collectAsStateWithLifecycle()
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
-    val matchSyncSettings = match("同步设置", "Sync settings", "sync", "設定を同期", "설정 동기화", "同步設定")
-    val matchSyncHistory = match("同步播放记录", "Sync playback history", "history", "再生履歴", "재생 기록", "播放記錄")
+    val matchSyncSettings = !ViewerMode.active && match("同步设置", "Sync settings", "sync", "設定を同期", "설정 동기화", "同步設定")
+    val matchSyncHistory = !ViewerMode.active && match("同步播放记录", "Sync playback history", "history", "再生履歴", "재생 기록", "播放記錄")
     val matchArchivePw = match("解压密码", "Archive password", "zip", "rar", "解凍パスワード", "압축 해제 비밀번호", "解壓縮密碼")
-    val matchEncSync = services.supportsEncryptedSync &&
+    val matchEncSync = !ViewerMode.active && services.supportsEncryptedSync &&
         match("加密同步口令", "Encrypted sync passphrase", "passphrase", "encrypt", "暗号化同期", "암호화 동기화")
-    val matchWebDav = isFreeAccount == false && match("WebDAV", "dav", "挂载", "播放器")
+    val matchWebDav = !ViewerMode.active && isFreeAccount == false && match("WebDAV", "dav", "挂载", "播放器")
     val matchPrivacy = platform.appSecurity != null && match(
         "应用锁", "App lock", "锁屏", "screen off", "隐藏", "最近任务", "隐私", "安全",
         "privacy", "security", "biometric", "アプリロック", "画面オフ", "앱 잠금", "應用程式鎖",
@@ -260,14 +261,14 @@ internal fun SyncAndDataSettingsSection(
 
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
-    val matchSyncSettings = match("同步设置", "Sync settings", "sync", "設定を同期", "설정 동기화", "同步設定")
-    val matchSyncHistory = match("同步播放记录", "Sync playback history", "history", "再生履歴", "재생 기록", "播放記錄")
+    val matchSyncSettings = !ViewerMode.active && match("同步设置", "Sync settings", "sync", "設定を同期", "설정 동기화", "同步設定")
+    val matchSyncHistory = !ViewerMode.active && match("同步播放记录", "Sync playback history", "history", "再生履歴", "재생 기록", "播放記錄")
     val matchSyncGroup = matchSyncSettings || matchSyncHistory
 
     val matchArchivePw = match("解压密码", "Archive password", "zip", "rar", "解凍パスワード", "압축 해제 비밀번호", "解壓縮密碼")
-    val matchEncSync = services.supportsEncryptedSync &&
+    val matchEncSync = !ViewerMode.active && services.supportsEncryptedSync &&
         match("加密同步口令", "Encrypted sync passphrase", "passphrase", "encrypt", "暗号化同期", "암호화 동기화")
-    val matchWebDav = isFreeAccount == false && match("WebDAV", "dav", "挂载", "播放器")
+    val matchWebDav = !ViewerMode.active && isFreeAccount == false && match("WebDAV", "dav", "挂载", "播放器")
     val matchCredGroup = matchArchivePw || matchEncSync || matchWebDav
 
     val matchAppLock = appSecurity != null && match(

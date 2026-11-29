@@ -8,6 +8,8 @@ import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFolder
 import dev.piko.shared.util.withPikoLock
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.moveToPendingDelete
 import io.github.nihildigit.pikpak.FileDetail
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileReactivatingException
@@ -719,7 +721,12 @@ internal class DriveMutationExecutor(
         runSuspendCatching {
             requireCloudFileIds(ids)
             observeChangeTargetsForQuota(asked, ids)
-            asked.batchTrash(ids)
+            val gate = ViewerMode.gate
+            val moved = gate?.let { asked.moveToPendingDelete(it, ids) }
+            if (gate == null) asked.batchTrash(ids)
+            if (moved != null && moved.companions.isNotEmpty() && ctx.clientManager.currentClient.value === asked) {
+                applyChange(DriveChange.Moved(moved.companions, moved.companionFolders, moved.folderId))
+            }
         }.onSuccess {
             if (ctx.clientManager.currentClient.value === asked) applyChange(DriveChange.Trashed(ids, from))
         }.logOperation("Trash", ids, started)

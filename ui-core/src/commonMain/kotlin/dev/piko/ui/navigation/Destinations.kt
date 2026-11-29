@@ -49,6 +49,13 @@ sealed interface Screen : NavKey {
     @Serializable
     data class Library(val libraryId: String) : Screen
 
+    /** 看片版：人物墙与一个人的视频。 */
+    @Serializable
+    data object People : Screen
+
+    @Serializable
+    data class Person(val personId: String, val personName: String) : Screen
+
     @Serializable
     data class VideoPlayer(
         val fileId: String,

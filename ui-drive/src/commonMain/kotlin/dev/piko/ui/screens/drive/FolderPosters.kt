@@ -82,7 +82,7 @@ internal fun posterLink(file: FileStat): String? = (file.fileVisual().thumbnail 
 
 /** [file] 是没有封面的文件夹时，带上找到的海报；其余原样。 */
 @Composable
-internal fun rememberFolderPoster(file: FileStat): FileStat {
+fun rememberFolderPoster(file: FileStat): FileStat {
     val repository = LocalPikoServices.current.driveRepository
     val wanted = viewerPosters && file.isFolder && file.thumbnailLink.isEmpty() && isDriveFolderId(file.id)
     val link by produceState<String?>(null, file.id, wanted) {

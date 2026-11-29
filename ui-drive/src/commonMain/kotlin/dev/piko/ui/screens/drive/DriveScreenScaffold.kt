@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +47,7 @@ import dev.piko.shared.state.DriveListItem
 import dev.piko.shared.state.DuplicateKeepRule
 import dev.piko.shared.state.DuplicateKind
 import dev.piko.shared.upload.isUploading
+import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.adaptive.isDesktopLayout
 import dev.piko.ui.components.DetailPanelState
 import dev.piko.ui.components.LocalPointerSource
@@ -419,6 +421,7 @@ internal fun DriveScreenContent(
     val allSelected by remember(state, displayedFiles) {
         derivedStateOf { displayedFiles.isNotEmpty() && displayedFiles.all { it.id in state.selectedIdSet } }
     }
+    val services = LocalPikoServices.current
     val currentPlace = commandPlaceOf(state, folderStack.size)
     val targetCommands = itemCommands(currentPlace, commandTargets, snapshot.fullyVaultedFolders)
     val commands = driveCommands(
@@ -458,6 +461,9 @@ internal fun DriveScreenContent(
         }
         state.archiveView != null && displayedFiles.isNotEmpty() && !state.isArchiveInImportPreview && !dev.piko.shared.viewer.ViewerMode.active ->
             SheetAction(Icons.Outlined.Unarchive, tr("全部解压", "Extract all", "すべて解凍", "모두 압축 해제", "全部解壓縮"), { events.onExtractFromArchive(emptyList()) })
+        // 看片版根目录的主操作：人物墙
+        viewerPosters && currentPlace == CommandPlace.ROOT && !state.isSelectionMode ->
+            SheetAction(Icons.Outlined.People, tr("人物", "People", "人物", "인물", "人物"), services::requestOpenPeople)
         commands.emptyPlace -> libraryPageActions(libraryView, state.files.isEmpty(), events.onRequestLibraryConfirm) { state.files.map { it.id } }.firstOrNull()
         else -> null
     }

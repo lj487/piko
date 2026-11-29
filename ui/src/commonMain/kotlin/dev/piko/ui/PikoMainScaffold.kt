@@ -93,6 +93,8 @@ import dev.piko.ui.components.sidePanelFits
 import dev.piko.ui.components.trackInputModality
 import dev.piko.ui.navigation.MainTab
 import dev.piko.ui.navigation.Screen
+import dev.piko.ui.people.PeopleScreen
+import dev.piko.ui.people.PersonScreen
 import dev.piko.ui.navigation.isWorkspaceSurface
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.LocalWindowCaption
@@ -278,6 +280,13 @@ fun PikoMainScaffold(
     val openDriveRequested by services.openDriveRequested.collectAsStateWithLifecycle()
     val fileHighlightRequested by services.fileHighlightRequested.collectAsStateWithLifecycle()
     val openTransfersRequested by services.openTransfersRequested.collectAsStateWithLifecycle()
+    val openPeopleRequested by services.openPeopleRequested.collectAsStateWithLifecycle()
+    LaunchedEffect(openPeopleRequested) {
+        if (openPeopleRequested) {
+            if (backStack.lastOrNull() != Screen.People) backStack.add(Screen.People)
+            services.consumeOpenPeopleRequest()
+        }
+    }
     LaunchedEffect(fileHighlightRequested) {
         val request = fileHighlightRequested ?: return@LaunchedEffect
         if (request.account != account || services.driveRepository.currentAccount != account) return@LaunchedEffect
@@ -854,6 +863,20 @@ fun PikoMainScaffold(
                                             onLibraryLeft = nav::popBack,
                                             onRevealInDrive = { file -> coroutineScope.launch { nav.revealInDrive(file.id) } },
                                             onOpenSpaceMap = nav::openSpaceMapFromDrive,
+                                        )
+                                    }
+                                    entry<Screen.People> {
+                                        PeopleScreen(
+                                            onBack = nav::popBack,
+                                            onOpenPerson = { backStack.add(Screen.Person(it.id, it.name)) },
+                                        )
+                                    }
+                                    entry<Screen.Person> { screen ->
+                                        PersonScreen(
+                                            personId = screen.personId,
+                                            personName = screen.personName,
+                                            onBack = nav::popBack,
+                                            onPlay = { file, playlist -> nav.playVideo(file, playlist) },
                                         )
                                     }
                                     entry<Screen.MyShares> { MySharesScreen(onBackClick = paneBack, onLocate = nav::revealInDrive) }

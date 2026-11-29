@@ -155,6 +155,10 @@ class PikoServices(
         onAppForegrounded()
     }
     fun consumeOpenDriveRequest() { _openDriveRequested.value = false }
+    private val _openPeopleRequested = MutableStateFlow(false)
+    val openPeopleRequested: StateFlow<Boolean> = _openPeopleRequested.asStateFlow()
+    fun requestOpenPeople() { _openPeopleRequested.value = true }
+    fun consumeOpenPeopleRequest() { _openPeopleRequested.value = false }
     @Immutable
     class FileHighlightRequest internal constructor(val account: String, val ids: Set<String>)
     private val _fileHighlightRequested = MutableStateFlow<FileHighlightRequest?>(null)

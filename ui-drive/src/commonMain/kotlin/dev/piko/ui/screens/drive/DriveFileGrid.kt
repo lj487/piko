@@ -783,7 +783,7 @@ private fun DriveCell(
         val folderSizeBytes = folderStats?.bytes?.takeIf { it > 0L }
         when (viewMode) {
             DriveViewMode.POSTER -> PosterCard(
-                file = file,
+                file = rememberFolderPoster(file),
                 isSelectionMode = isSelectionMode,
                 isSelected = isSelected,
                 isSpoilerBlurred = isBlurred,

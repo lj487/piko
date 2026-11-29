@@ -98,15 +98,9 @@ private object IosProcess {
 
     val services = createIosServices(directories, appScope, keychainService)
     val platform = IosPikoPlatform(directories)
-    val videoPlayer: VideoPlayerHost = VideoPlayerHost.InApp { screen, onBack ->
-        IosVideoPlayerScreen(
-            initialFileId = screen.fileId,
-            initialFileName = screen.fileName,
-            initialLocalPath = screen.localPath,
-            initialStartMillis = screen.startMillis,
-            onBackClick = onBack,
-        )
-    }
+    // 原版 1.6.0 用的系统播放器。之后换上的自绘播放器在真机上打开视频会闪退，看片版不用它
+    private val playerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val videoPlayer: VideoPlayerHost = iosVideoPlayerHost(services, playerScope, platform = platform)
 }
 
 @Composable

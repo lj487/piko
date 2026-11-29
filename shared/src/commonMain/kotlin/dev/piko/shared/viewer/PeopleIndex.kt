@@ -14,7 +14,6 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /** 网盘根目录里放人物索引的文件夹，由电脑写，应用只读。 */
 const val LIBRARY_FOLDER = "_片库"
-const val PEOPLE_FILE = "people.json"
 private const val PEOPLE_ROOT = "按人物"
 private const val MAX_INDEX_BYTES = 8L * 1024 * 1024
 
@@ -63,13 +62,17 @@ fun parsePeopleIndex(text: String): PeopleIndex? {
 
 private fun JsonElement?.text(): String = (this as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
 
+/** 索引文件叫 `people-20261130-030000.json`，时间就在名字里，取最新的一份。 */
+internal fun newestPeopleFile(files: List<FileStat>): FileStat? = files
+    .filter { !it.isFolder && !it.trashed && it.name.startsWith("people-") && it.name.endsWith(".json") && it.sizeBytes in 1..MAX_INDEX_BYTES }
+    .maxByOrNull { it.name }
+
 /** 有索引用索引；还没有时，拿“按人物”下面的文件夹当人物。只读网盘。 */
 suspend fun loadPeople(client: PikPakClient, repository: PikoDriveRepository): PeopleIndex {
     val root = client.listFiles("")
     val library = root.singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER }
     if (library != null) {
-        val file = client.listFiles(library.id)
-            .firstOrNull { !it.isFolder && !it.trashed && it.name == PEOPLE_FILE && it.sizeBytes in 1..MAX_INDEX_BYTES }
+        val file = newestPeopleFile(client.listFiles(library.id))
         if (file != null) {
             parsePeopleIndex(repository.readBytes(file.id).getOrThrow().decodeToString())
                 ?.takeIf { it.people.isNotEmpty() }

@@ -1,5 +1,6 @@
 package dev.piko.shared.viewer
 
+import io.github.nihildigit.pikpak.FileStat
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -35,6 +36,19 @@ class PeopleIndexTest {
         )
         assertEquals(listOf("丁"), index.people.map { it.name })
         assertEquals(listOf("v"), index.people.single().videoIds)
+    }
+
+    @Test
+    fun `the newest index file wins and other files are ignored`() {
+        fun file(name: String, size: String = "10", kind: String = "drive#file", trashed: Boolean = false) =
+            FileStat(kind = kind, id = name, name = name, size = size, trashed = trashed)
+        val files = listOf(
+            file("people-20261129-030000.json"), file("people-20261130-030000.json"), file("people-20261201-030000.json", size = "0"),
+            file("people-20261202-030000.json", trashed = true), file("people-20261203-030000.json", kind = "drive#folder"),
+            file("查重清单-20261204-030000.txt"), file("z.json"),
+        )
+        assertEquals("people-20261130-030000.json", newestPeopleFile(files)?.name)
+        assertNull(newestPeopleFile(emptyList()))
     }
 
     @Test

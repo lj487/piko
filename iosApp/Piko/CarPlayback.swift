@@ -91,13 +91,61 @@ private enum CarShape: Int, CaseIterable {
     }
 }
 
+/// 没有自己选过的项目用车型的默认值。
+private enum CarModel: Int, CaseIterable {
+    case automatic, bmw, generic
+
+    var title: String {
+        switch self {
+        case .automatic: return "自动"
+        case .bmw: return "宝马"
+        case .generic: return "通用"
+        }
+    }
+}
+
+private struct CarDefaults {
+    let size: Int
+    let shape: CarShape
+    let subtitle: Int
+
+    static let generic = CarDefaults(size: 900, shape: .whole, subtitle: 1)
+    /// 实测一台宝马的 CarPlay 区域高 720 像素，封面框比 600 还小：像素不用多，把框填满、字放大更清楚
+    static let bmw = CarDefaults(size: 600, shape: .fill, subtitle: 2)
+}
+
+/// 最近十几秒走过的位置。车上来的定位可能不带速度误差，速度也可能填的是 0，用位置变化再核一遍。
+private final class MotionTrail {
+    private var points: [CLLocation] = []
+
+    /// 这十几秒的平均速度（米每秒）；还不够久、位置不准时为 nil。
+    func add(_ location: CLLocation) -> Double? {
+        if let last = points.last, location.timestamp <= last.timestamp || location.timestamp.timeIntervalSince(last.timestamp) > 8 {
+            points.removeAll()
+        }
+        points.append(location)
+        points.removeAll { location.timestamp.timeIntervalSince($0.timestamp) > 12 }
+        guard let first = points.first, first.horizontalAccuracy >= 0, first.horizontalAccuracy <= 30,
+              location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 30 else { return nil }
+        let seconds = location.timestamp.timeIntervalSince(first.timestamp)
+        return seconds >= 6 ? location.distance(from: first) / seconds : nil
+    }
+}
+
 private final class CarSession: NSObject, CLLocationManagerDelegate {
     private static let pictureKey = "viewer.carPicture"
     private static let sizeKey = "viewer.carSize"
     private static let shapeKey = "viewer.carShape"
+    private static let modelKey = "viewer.carModel"
+    private static let subtitleKey = "viewer.carSubtitle"
+    private static let rateKey = "viewer.carRate"
+    private static let wheelSeekKey = "viewer.carWheelSeek"
     private static let sizes = [600, 900, 1200]
-    private static let framesPerSecond = 24.0
+    private static let rates = [12, 24, 30]
+    private static let subtitleNames = ["小", "中", "大"]
+    private static let subtitleScales: [CGFloat] = [0.045, 0.057, 0.085]
     private static let skipSeconds = 15.0
+    private static let wheelSeconds = 30.0
     /// 播放器这么久没给新画面（后台、锁屏时系统会停掉），改成自己从文件里取
     private static let silentSeconds = 0.7
     private static let pausedLocationSeconds = 300.0
@@ -138,9 +186,10 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
 
     private var location: CLLocationManager?
     private var askedLocation = false
+    private var trail = MotionTrail()
+    private var fromCar = false
     private let button = UIButton(type: .system)
     private var buttonSince = CACurrentMediaTime()
-    private var buttonState = ""
 
     init(controller: AVPlayerViewController, player: AVPlayer, host: any IosCarPlaybackHost, title: String) {
         self.controller = controller
@@ -264,13 +313,24 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
             self?.seek(to: event.positionTime)
             return .success
         }
+        // 宝马等很多车的方向盘只有上一个下一个，可以改成快退快进
         add(center.nextTrackCommand) { [weak self] _ in
-            guard let self, self.host.hasNext else { return .noSuchContent }
+            guard let self else { return .commandFailed }
+            if self.wheelSeeks {
+                self.seek(by: Self.wheelSeconds)
+                return .success
+            }
+            guard self.host.hasNext else { return .noSuchContent }
             self.host.playNext()
             return .success
         }
         add(center.previousTrackCommand) { [weak self] _ in
-            guard let self, self.host.hasPrevious else { return .noSuchContent }
+            guard let self else { return .commandFailed }
+            if self.wheelSeeks {
+                self.seek(by: -Self.wheelSeconds)
+                return .success
+            }
+            guard self.host.hasPrevious else { return .noSuchContent }
             self.host.playPrevious()
             return .success
         }
@@ -287,8 +347,8 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
 
     private func updateQueueCommands() {
         let center = MPRemoteCommandCenter.shared()
-        center.nextTrackCommand.isEnabled = host.hasNext
-        center.previousTrackCommand.isEnabled = host.hasPrevious
+        center.nextTrackCommand.isEnabled = wheelSeeks || host.hasNext
+        center.previousTrackCommand.isEnabled = wheelSeeks || host.hasPrevious
     }
 
     private func seek(by seconds: Double) {
@@ -363,14 +423,48 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         set { UserDefaults.standard.set(newValue, forKey: Self.pictureKey) }
     }
 
+    private var carName: String {
+        AVAudioSession.sharedInstance().currentRoute.outputs.first { $0.portType == .carAudio }?.portName ?? ""
+    }
+
+    private func saved(_ key: String) -> Int? {
+        UserDefaults.standard.object(forKey: key) as? Int
+    }
+
+    private var model: CarModel {
+        saved(Self.modelKey).flatMap(CarModel.init(rawValue:)) ?? .automatic
+    }
+
+    private var isBmw: Bool {
+        switch model {
+        case .bmw: return true
+        case .generic: return false
+        case .automatic: return carName.lowercased().contains("bmw")
+        }
+    }
+
+    private var defaults: CarDefaults { isBmw ? .bmw : .generic }
+
     private var side: CGFloat {
-        let saved = UserDefaults.standard.integer(forKey: Self.sizeKey)
-        return CGFloat(Self.sizes.contains(saved) ? saved : 900)
+        let value = saved(Self.sizeKey) ?? defaults.size
+        return CGFloat(Self.sizes.contains(value) ? value : defaults.size)
     }
 
     private var shape: CarShape {
-        CarShape(rawValue: UserDefaults.standard.integer(forKey: Self.shapeKey)) ?? .whole
+        saved(Self.shapeKey).flatMap(CarShape.init(rawValue:)) ?? defaults.shape
     }
+
+    private var subtitleSize: Int {
+        let value = saved(Self.subtitleKey) ?? defaults.subtitle
+        return Self.subtitleScales.indices.contains(value) ? value : defaults.subtitle
+    }
+
+    private var rate: Int {
+        let value = saved(Self.rateKey) ?? 24
+        return Self.rates.contains(value) ? value : 24
+    }
+
+    private var wheelSeeks: Bool { UserDefaults.standard.bool(forKey: Self.wheelSeekKey) }
 
     private func slowTick() {
         guard !stopped else { return }
@@ -411,7 +505,7 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         attachOutput()
         guard frameTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
-        timer.schedule(deadline: .now(), repeating: 1 / Self.framesPerSecond, leeway: .milliseconds(1))
+        timer.schedule(deadline: .now(), repeating: 1 / Double(rate), leeway: .milliseconds(1))
         timer.setEventHandler { [weak self] in self?.frameTick() }
         timer.resume()
         frameTimer = timer
@@ -491,6 +585,7 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         let text = host.subtitleText()
         let canvas = shape.canvas(side)
         let fill = shape == .fill
+        let letters = Self.subtitleScales[subtitleSize]
         let direction = orientation
         let painter = UIApplication.shared.applicationState == .background ? backgroundContext : context
         let time = output.itemTime(forHostTime: now)
@@ -500,14 +595,14 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
             rendering = true
             renderQueue.async { [weak self] in
                 let image = CIImage(cvPixelBuffer: buffer).oriented(direction)
-                let frame = painter.createCGImage(image, from: image.extent).map { CarSession.compose($0, canvas, fill, text) }
+                let frame = painter.createCGImage(image, from: image.extent).map { CarSession.compose($0, canvas, fill, text, letters) }
                 DispatchQueue.main.async { self?.finish(frame) }
             }
         } else if let generator, player.rate > 0, now - lastOutputAt > Self.silentSeconds, now >= generatorRetryAt {
             rendering = true
             let request = [NSValue(time: player.currentTime())]
             generator.generateCGImagesAsynchronously(forTimes: request) { [weak self] _, picture, _, _, _ in
-                let frame = picture.map { CarSession.compose($0, canvas, fill, text) }
+                let frame = picture.map { CarSession.compose($0, canvas, fill, text, letters) }
                 DispatchQueue.main.async {
                     // 取不到就过几秒再试
                     if frame == nil { self?.generatorRetryAt = CACurrentMediaTime() + 5 }
@@ -526,7 +621,7 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
     }
 
     /// 黑底，画面按比例放中间或铺满，字幕放最下面（方形完整画面时正好在黑边里）。
-    private static func compose(_ picture: CGImage, _ canvas: CGSize, _ fill: Bool, _ text: String?) -> UIImage {
+    private static func compose(_ picture: CGImage, _ canvas: CGSize, _ fill: Bool, _ text: String?, _ letters: CGFloat) -> UIImage {
         let width = CGFloat(max(1, picture.width))
         let height = CGFloat(max(1, picture.height))
         let across = canvas.width / width
@@ -545,15 +640,15 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
                 width: size.width,
                 height: size.height
             ))
-            if let text, !text.isEmpty { draw(text, canvas) }
+            if let text, !text.isEmpty { draw(text, canvas, letters) }
         }
     }
 
-    private static func draw(_ text: String, _ canvas: CGSize) {
+    private static func draw(_ text: String, _ canvas: CGSize, _ letters: CGFloat) {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: canvas.width * 0.057, weight: .semibold),
+            .font: UIFont.systemFont(ofSize: canvas.width * letters, weight: .semibold),
             .foregroundColor: UIColor.white,
             .strokeColor: UIColor.black,
             .strokeWidth: -3.0,
@@ -592,6 +687,7 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
             manager.showsBackgroundLocationIndicator = true
         }
         location = manager
+        trail = MotionTrail()
         startUpdates(manager)
     }
 
@@ -623,12 +719,24 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard manager === location, !stopped, let last = locations.last else { return }
+        var speed = last.speed
+        var error = last.speedAccuracy
+        let measured = trail.add(last)
+        fromCar = last.sourceInformation?.isProducedByAccessory == true
+        if fromCar, error < 0 {
+            // 车给的定位不带速度误差：位置也没动才认
+            error = measured == nil ? -1 : 1
+            if let measured, speed >= 0 { speed = max(speed, measured) }
+        } else if let measured, measured > 5, speed >= 0 {
+            // 速度说没动、位置却走了很远：按在动算（小的漂移不管）
+            speed = max(speed, measured)
+        }
         host.location(
             now: CACurrentMediaTime(),
             precise: manager.accuracyAuthorization == .fullAccuracy,
             ageSeconds: -last.timestamp.timeIntervalSinceNow,
-            speed: last.speed,
-            speedAccuracy: last.speedAccuracy
+            speed: speed,
+            speedAccuracy: error
         )
         evaluate()
     }
@@ -644,6 +752,10 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         button.layer.cornerRadius = 8
         button.showsMenuAsPrimaryAction = true
         button.isHidden = true
+        // 每次打开时现做，开着的时候不会被换掉
+        button.menu = UIMenu(title: "", children: [UIDeferredMenuElement.uncached { [weak self] done in
+            done(self?.menuItems() ?? [])
+        }])
         controller?.view.addSubview(button)
     }
 
@@ -655,18 +767,16 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         if button.isHidden == visible { button.isHidden = !visible }
         guard visible else { return }
         button.frame = CGRect(x: view.bounds.width - view.safeAreaInsets.right - 76, y: view.bounds.height * 0.5 - 20, width: 64, height: 36)
-        let state = stateText()
-        guard state != buttonState else { return }
-        buttonState = state
+    }
+
+    private func menuItems() -> [UIMenuElement] {
         let wanted = pictureWanted
         let toggle = UIAction(title: wanted ? "✓ 停车小画面" : "停车小画面") { [weak self] _ in
             guard let self else { return }
             self.pictureWanted = !wanted
             self.evaluate()
-            self.buttonState = ""
-            self.updateButton()
         }
-        let status = UIAction(title: state, attributes: .disabled) { _ in }
+        let status = UIAction(title: stateText(), attributes: .disabled) { _ in }
         let nowSize = Int(side)
         let sizes = UIMenu(title: "清晰度", children: Self.sizes.map { size in
             UIAction(title: size == nowSize ? "✓ \(size)" : "\(size)") { [weak self] _ in self?.choose(size, for: CarSession.sizeKey) }
@@ -677,15 +787,35 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
                 self?.choose(item.rawValue, for: CarSession.shapeKey)
             }
         })
-        button.menu = UIMenu(title: "", children: [toggle, sizes, shapes, status])
+        let nowModel = model
+        let models = UIMenu(title: "车型", children: CarModel.allCases.map { item in
+            UIAction(title: item == nowModel ? "✓ " + item.title : item.title) { [weak self] _ in
+                self?.choose(item.rawValue, for: CarSession.modelKey, clearing: [CarSession.sizeKey, CarSession.shapeKey, CarSession.subtitleKey])
+            }
+        })
+        let nowLetters = subtitleSize
+        let letters = UIMenu(title: "字幕大小", children: Self.subtitleNames.enumerated().map { index, name in
+            UIAction(title: index == nowLetters ? "✓ " + name : name) { [weak self] _ in self?.choose(index, for: CarSession.subtitleKey) }
+        })
+        let nowRate = rate
+        let rates = UIMenu(title: "每秒张数", children: Self.rates.map { value in
+            UIAction(title: value == nowRate ? "✓ \(value)" : "\(value)") { [weak self] _ in self?.choose(value, for: CarSession.rateKey) }
+        })
+        let seeks = wheelSeeks
+        let wheel = UIAction(title: seeks ? "方向盘上一个/下一个：跳 30 秒" : "方向盘上一个/下一个：换视频") { [weak self] _ in
+            guard let self else { return }
+            UserDefaults.standard.set(!seeks, forKey: CarSession.wheelSeekKey)
+            self.updateQueueCommands()
+        }
+        return [status, toggle, models, sizes, shapes, letters, rates, wheel]
     }
 
-    private func choose(_ value: Int, for key: String) {
+    private func choose(_ value: Int, for key: String, clearing others: [String] = []) {
         UserDefaults.standard.set(value, forKey: key)
-        // 换了大小或形状，重新取画面
-        dropOutput()
-        buttonState = ""
-        updateButton()
+        others.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        // 换了设置，重新取画面
+        stopFrames()
+        evaluate()
     }
 
     private func stateText() -> String {
@@ -703,6 +833,7 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
             return (NowPlayingRate.canSkip ? "已停住，系统每秒收 \(deliveredPerSecond) 张" : "已停住；这个系统版本只能每秒约 2 张") + size
         }
         let left = Int(host.secondsUntilParked(now: CACurrentMediaTime()))
-        return left > 0 ? "停住了，再等 \(left) 秒" : "在走或定位不准，只放封面"
+        let source = (fromCar ? "，定位来自车" : "，定位来自手机") + (carName.isEmpty ? "" : "（\(carName)）")
+        return (left > 0 ? "停住了，再等 \(left) 秒" : "在走或定位不准，只放封面") + source
     }
 }

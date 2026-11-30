@@ -19,6 +19,8 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
     /// 每次回到前台自动问一次，取消了就等用户点按钮，不反复弹
     private var askOnActive = false
     private var leftAt: Date?
+    /// 验证期间要留着，不然可能中途被释放
+    private var context: LAContext?
 
     private var wanted: Bool { UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true }
 
@@ -39,8 +41,11 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
             result.done(enabled: false)
             return
         }
-        LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: enabled ? "打开验证" : "关闭验证") { ok, _ in
+        let context = LAContext()
+        self.context = context
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: enabled ? "打开验证" : "关闭验证") { ok, _ in
             DispatchQueue.main.async {
+                self.context = nil
                 if ok { UserDefaults.standard.set(enabled, forKey: Self.key) }
                 result.done(enabled: self.isEnabled())
             }
@@ -96,8 +101,11 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
             return
         }
         asking = true
-        LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "打开看片版") { ok, _ in
+        let context = LAContext()
+        self.context = context
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "打开看片版") { ok, _ in
             DispatchQueue.main.async {
+                self.context = nil
                 self.asking = false
                 if ok { self.hide() } else { self.cover?.offerRetry() }
             }

@@ -49,6 +49,9 @@ internal class IosSubtitleOverlay(
 
     val hasExternal: Boolean get() = selected != null
 
+    /** 现在画着的那句。 */
+    val currentText: String? get() = shownText
+
     init {
         label.numberOfLines = 0
         label.textAlignment = NSTextAlignmentCenter

@@ -10,12 +10,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.ComposeUIViewController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.data.auth.AppLanguage
+import dev.piko.data.repository.isPlayableVideo
 import dev.piko.shared.i18n.PikoLocale
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFile
 import dev.piko.shared.media.IosAvPlayerMediaBridge
+import dev.piko.shared.media.PlayableMediaInfo
 import dev.piko.shared.media.PreparedPlayback
 import dev.piko.shared.media.WrappedAvPlayerUrl
 import dev.piko.shared.media.player.ExternalSubtitle
@@ -25,6 +27,7 @@ import dev.piko.shared.media.player.isChineseSubtitle
 import dev.piko.shared.media.player.isTextSubtitleName
 import dev.piko.shared.notice.PikoErrorMapper
 import dev.piko.shared.state.launchOnAccountLeave
+import dev.piko.shared.viewer.ParkingLock
 import dev.piko.shared.viewer.subtitleOwners
 import dev.piko.ui.ClipFeedLinks
 import dev.piko.ui.LocalAppLanguage
@@ -41,6 +44,7 @@ import dev.piko.ui.screens.player.LocalPlayerLayoutPrefs
 import dev.piko.ui.screens.player.siblingMedia
 import dev.piko.ui.theme.PikoTheme
 import dev.piko.ui.theme.appearanceFlow
+import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -116,6 +120,16 @@ private class PlayerSession(
     private var subtitlesAutoSelected: Boolean = false
     private var subtitleOverlay: IosSubtitleOverlay? = null
     private var subtitleJob: Job? = null
+
+    // 车载与锁屏的“正在播放”、方向盘上一个下一个、投屏换地址
+    private var carDelegate: IosCarPlaybackDelegate? = null
+    private var carQueue: List<FileStat> = emptyList()
+    private var activePlaylist: List<FileStat> = emptyList()
+    private var externalJob: Job? = null
+    private var proxiedUrl: NSURL? = null
+    private var directUrl: NSURL? = null
+    private var usingDirect: Boolean = false
+    private var playAfterSeek: Boolean = true
 
     // 独立弹出信息流状态（iPad/宽屏从信息流顶栏点击「在独立窗口播放」时以全屏模态页呈现）
     private var clipFeedOpenState by mutableStateOf(false)
@@ -240,6 +254,16 @@ private class PlayerSession(
         monitorJob = null
         subtitleJob?.cancel()
         subtitleJob = null
+        externalJob?.cancel()
+        externalJob = null
+        carDelegate?.detach()
+        carDelegate = null
+        carQueue = emptyList()
+        activePlaylist = emptyList()
+        proxiedUrl = null
+        directUrl = null
+        usingDirect = false
+        playAfterSeek = true
         subtitleOverlay?.dispose()
         subtitleOverlay = null
         val center = NSNotificationCenter.defaultCenter
@@ -327,9 +351,12 @@ private class PlayerSession(
             try {
                 releasePlayer(flushProgress = true)?.let { previous ->
                     if (previous.presentingViewController != null || previous.presentedViewController != null) {
-                        suspendCancellableCoroutine<Unit> { continuation ->
-                            previous.dismissViewControllerAnimated(false) {
-                                if (continuation.isActive) continuation.resume(Unit)
+                        // 锁屏时换下一个，界面可能迟迟不回话：不等到底
+                        withTimeoutOrNull(MODAL_TRANSITION_TIMEOUT_MS) {
+                            suspendCancellableCoroutine<Unit> { continuation ->
+                                previous.dismissViewControllerAnimated(false) {
+                                    if (continuation.isActive) continuation.resume(Unit)
+                                }
                             }
                         }
                     }
@@ -435,7 +462,8 @@ private class PlayerSession(
                 val next = AVPlayerViewController()
                 next.player = avPlayer
                 next.allowsPictureInPicturePlayback = true
-                next.updatesNowPlayingInfoCenter = true
+                val car = IosCarPlaybackBridge.current()
+                next.updatesNowPlayingInfoCenter = car == null
                 next.modalPresentationStyle = UIModalPresentationFullScreen
                 val observer = PlayerDismissalObserver {
                     if (controller === next) {
@@ -522,8 +550,20 @@ private class PlayerSession(
                 lastReportedCloudSec = -1L
                 wasPlaying = false
                 subtitlesAutoSelected = false
+                proxiedUrl = url
+                directUrl = playback?.info?.let(::airPlayUrl)
+                activePlaylist = request.playlist
+                carQueue = request.playlist.filter { it.isPlayableVideo() }.takeIf { list -> list.any { it.id == request.fileId } }.orEmpty()
 
                 attachSessionObservers(next, item, ticket)
+                carDelegate = car
+                car?.attach(
+                    controller = next,
+                    player = avPlayer,
+                    host = CarHost(next, ticket),
+                    title = request.fileName.substringBeforeLast('.').ifBlank { request.fileName },
+                    artworkUrl = artworkUrl(request.fileId),
+                )
                 attachSubtitles(next, avPlayer, item, request.fileId, ticket)
                 monitorJob = scope.launch {
                     monitorPlaybackLoop(next, item, ticket, targetLog)
@@ -598,6 +638,10 @@ private class PlayerSession(
         subtitleJob = scope.launch {
             try {
                 val siblings = services.driveRepository.siblingMedia(fileId)
+                if (controller === playerController && ticket == generation) {
+                    if (carQueue.isEmpty()) carQueue = siblings.videos
+                    carDelegate?.queueChanged(artworkUrl(fileId))
+                }
                 val mine = siblings.subtitles
                     .filter { isTextSubtitleName(it.name) }
                     .filter { subtitle -> subtitleOwners(subtitle.name, siblings.videos) { it.name }.any { it.id == fileId } }
@@ -659,9 +703,11 @@ private class PlayerSession(
                     val deferredSeek = pendingInitialSeekMs
                     if (deferredSeek > 0L) {
                         pendingInitialSeekMs = 0L
+                        val resume = playAfterSeek
+                        playAfterSeek = true
                         PikoLog.d(TAG, "Resuming bridged iOS AVPlayer at ${deferredSeek}ms: $targetLog")
                         avPlayer.seekToTime(CMTimeMake(deferredSeek, 1000)) { _ ->
-                            if (controller === playerController && ticket == generation) {
+                            if (resume && controller === playerController && ticket == generation) {
                                 avPlayer.play()
                             }
                         }
@@ -693,6 +739,118 @@ private class PlayerSession(
                 MONITOR_POLL_MS
             }
             delay(pollInterval)
+        }
+    }
+
+    // --- 车载：上一个下一个 ---
+
+    private fun adjacent(step: Int): FileStat? {
+        val index = carQueue.indexOfFirst { it.id == activeFileId }
+        return if (index < 0) null else carQueue.getOrNull(index + step)
+    }
+
+    private fun playAdjacent(step: Int) {
+        val target = adjacent(step) ?: return
+        val queue = activePlaylist.ifEmpty { carQueue }
+        keepAwakeBriefly()
+        open(VideoPlayerRequest(target.id, target.name, localPath = null, playlist = queue))
+    }
+
+    /** 锁屏时换下一个，中间有几秒没有声音：请系统别在这时把应用停掉。 */
+    private fun keepAwakeBriefly() {
+        val application = UIApplication.sharedApplication
+        var task = UIBackgroundTaskInvalid
+        val finish = {
+            if (task != UIBackgroundTaskInvalid) {
+                application.endBackgroundTask(task)
+                task = UIBackgroundTaskInvalid
+            }
+        }
+        task = application.beginBackgroundTaskWithExpirationHandler { finish() }
+        scope.launch(Dispatchers.Main.immediate) {
+            delay(ADJACENT_BACKGROUND_MS)
+            finish()
+        }
+    }
+
+    private fun artworkUrl(fileId: String): String? =
+        (services.driveRepository.knownFile(fileId) ?: carQueue.firstOrNull { it.id == fileId })?.thumbnailLink?.takeIf { it.isNotBlank() }
+
+    // --- 投屏 ---
+
+    /** 平时走本机地址，电视和车取不到；投出去时换成网盘直链。转码流和它放不了的格式没有直链可换。 */
+    private fun airPlayUrl(info: PlayableMediaInfo): NSURL? {
+        if (!info.isOrigin || !info.currentUrl.startsWith("https://")) return null
+        if (info.name.substringAfterLast('.', "").lowercase() !in AIRPLAY_EXTENSIONS) return null
+        return NSURL.URLWithString(info.currentUrl)
+    }
+
+    private fun onExternalPlayback(active: Boolean, playerController: AVPlayerViewController, ticket: Long) {
+        externalJob?.cancel()
+        externalJob = scope.launch(Dispatchers.Main.immediate) {
+            // 换地址的那一下系统会短暂报“没在投”，收回来要等一等再信
+            if (!active) delay(EXTERNAL_RETURN_DELAY_MS)
+            if (controller !== playerController || ticket != generation || active == usingDirect) return@launch
+            val url = (if (active) directUrl else proxiedUrl) ?: return@launch
+            usingDirect = active
+            replaceItem(playerController, url, ticket)
+        }
+    }
+
+    private fun replaceItem(playerController: AVPlayerViewController, url: NSURL, ticket: Long) {
+        val avPlayer = playerController.player ?: return
+        flushActiveProgress(urgent = false, triggerFlush = false)
+        val seconds = CMTimeGetSeconds(avPlayer.currentTime())
+        val positionMs = if (seconds.isFinite() && seconds > 0.0) (seconds * 1_000.0).roundToLong() else 0L
+        val playing = avPlayer.rate > 0f || avPlayer.timeControlStatus != AVPlayerTimeControlStatusPaused
+        val item = AVPlayerItem.playerItemWithAsset(AVURLAsset.URLAssetWithURL(url, options = null))
+        val center = NSNotificationCenter.defaultCenter
+        activeObservers.forEach { center.removeObserver(it) }
+        activeObservers.clear()
+        monitorJob?.cancel()
+        subtitlesAutoSelected = false
+        pendingInitialSeekMs = positionMs
+        playAfterSeek = playing
+        avPlayer.replaceCurrentItemWithPlayerItem(item)
+        attachSessionObservers(playerController, item, ticket)
+        val targetLog = logFile(activeFileId, activeTitle)
+        PikoLog.d(TAG, "Switched AVPlayer source (external=$usingDirect): $targetLog")
+        monitorJob = scope.launch {
+            monitorPlaybackLoop(playerController, item, ticket, targetLog)
+        }
+        if (positionMs <= 0L && playing) avPlayer.play()
+    }
+
+    private inner class CarHost(
+        private val playerController: AVPlayerViewController,
+        private val ticket: Long,
+    ) : IosCarPlaybackHost {
+        private val lock = ParkingLock()
+        private val current: Boolean get() = controller === playerController && ticket == generation
+
+        override val hasNext: Boolean get() = current && adjacent(1) != null
+        override val hasPrevious: Boolean get() = current && adjacent(-1) != null
+
+        override fun playNext() {
+            if (current) playAdjacent(1)
+        }
+
+        override fun playPrevious() {
+            if (current) playAdjacent(-1)
+        }
+
+        override fun subtitleText(): String? = if (current) subtitleOverlay?.currentText else null
+
+        override fun location(now: Double, precise: Boolean, ageSeconds: Double, speed: Double, speedAccuracy: Double) {
+            lock.update(now, precise, ageSeconds, speed, speedAccuracy)
+        }
+
+        override fun parked(now: Double): Boolean = current && lock.isParked(now)
+
+        override fun secondsUntilParked(now: Double): Int = lock.secondsLeft(now) ?: -1
+
+        override fun externalPlayback(active: Boolean) {
+            if (current) onExternalPlayback(active, playerController, ticket)
         }
     }
 
@@ -781,6 +939,9 @@ private class PlayerSession(
         const val BACKGROUND_FLUSH_TIMEOUT_MS = 2_000L
         const val MODAL_TRANSITION_TIMEOUT_MS = 1_500L
         const val MAX_SUBTITLES = 6
+        const val EXTERNAL_RETURN_DELAY_MS = 8_000L
+        const val ADJACENT_BACKGROUND_MS = 20_000L
+        val AIRPLAY_EXTENSIONS = setOf("mp4", "m4v", "mov")
     }
 }
 

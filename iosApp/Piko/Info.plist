@@ -52,6 +52,8 @@
 	<true/>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>把下载好的图片与视频存进相册时需要访问照片库。</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>打开看片版时确认是你本人</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>连着 CarPlay 放视频时，用来判断车停住没有，停住才在车屏显示画面。位置不保存，也不发出去。</string>
 	<key>NSLocalNetworkUsageDescription</key>

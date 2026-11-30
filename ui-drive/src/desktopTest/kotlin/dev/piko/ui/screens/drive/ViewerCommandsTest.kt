@@ -2,6 +2,7 @@ package dev.piko.ui.screens.drive
 
 import dev.piko.shared.viewer.ViewOnlyGate
 import dev.piko.shared.viewer.ViewerMode
+import dev.piko.ui.navigation.MainTab
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
 import kotlin.test.AfterTest
@@ -21,6 +22,17 @@ class ViewerCommandsTest {
     @AfterTest
     fun leave() {
         ViewerMode.gate = null
+    }
+
+    @Test
+    fun `the app opens on people and only this build has those tabs`() {
+        assertEquals(listOf(MainTab.PEOPLE, MainTab.RECENT, MainTab.FILES, MainTab.SETTINGS), MainTab.shown)
+        assertEquals(MainTab.PEOPLE, MainTab.home)
+        assertEquals(MainTab.SETTINGS, MainTab.TRANSFERS.inBar)
+        ViewerMode.gate = null
+        assertEquals(listOf(MainTab.FILES, MainTab.TRANSFERS, MainTab.SETTINGS), MainTab.shown)
+        assertEquals(MainTab.FILES, MainTab.home)
+        assertEquals(MainTab.TRANSFERS, MainTab.TRANSFERS.inBar)
     }
 
     private val targets = listOf(

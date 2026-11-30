@@ -28,6 +28,7 @@ import dev.piko.shared.media.player.isTextSubtitleName
 import dev.piko.shared.notice.PikoErrorMapper
 import dev.piko.shared.state.launchOnAccountLeave
 import dev.piko.shared.viewer.ParkingLock
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.subtitleOwners
 import dev.piko.ui.ClipFeedLinks
 import dev.piko.ui.LocalAppLanguage
@@ -611,6 +612,10 @@ private class PlayerSession(
                     client = activeSessionClient,
                 )
             }
+            ViewerMode.data?.let { viewer ->
+                viewer.history.record(activeFileId, activeTitle, durMs, durMs, last = true)
+                if (viewer.settings.flow.value.playNext) playAdjacent(1)
+            }
         }
         activeObservers += center.addObserverForName(
             name = UIApplicationDidEnterBackgroundNotification,
@@ -877,6 +882,7 @@ private class PlayerSession(
                 services.mediaRepository.savePlaybackPositionAsync(activePositionKey, toSave)
             }
         }
+        ViewerMode.data?.history?.record(activeFileId, activeTitle, posMs, durMs, last = urgent)
         if (activeFileId.isNotBlank() && posMs >= PlayHistoryReporter.MIN_REPORT_POSITION_MILLIS && durMs > 0L) {
             val posSecLong = posMs / 1_000L
             if (urgent || posSecLong != lastReportedCloudSec) {

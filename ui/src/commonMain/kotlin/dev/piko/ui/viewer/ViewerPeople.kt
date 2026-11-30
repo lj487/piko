@@ -1,0 +1,150 @@
+package dev.piko.ui.viewer
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FormatListNumbered
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SortByAlpha
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.piko.shared.i18n.tr
+import dev.piko.shared.viewer.LoadProblem
+import dev.piko.shared.viewer.PeopleIndex
+import dev.piko.shared.viewer.PeopleSort
+import dev.piko.shared.viewer.PeopleState
+import dev.piko.shared.viewer.Person
+import dev.piko.shared.viewer.PersonKind
+import dev.piko.shared.viewer.ViewerData
+import dev.piko.shared.viewer.arrangePeople
+import dev.piko.ui.LocalPikoServices
+import dev.piko.ui.components.FullScreenLoading
+import dev.piko.ui.components.PikoEmptyState
+import dev.piko.ui.components.PikoScaffold
+import dev.piko.ui.components.PikoTopBar
+import dev.piko.ui.components.RefreshBox
+import dev.piko.ui.screens.drive.rememberFolderPoster
+import io.github.nihildigit.pikpak.FileKind
+import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.imageThumbnailUrlOf
+import kotlinx.coroutines.launch
+
+/** 人物墙：应用打开就是这一页。每个人一张竖版海报，收藏的在最前。 */
+@Composable
+internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person) -> Unit) {
+    val client by LocalPikoServices.current.clientManager.currentClient.collectAsStateWithLifecycle()
+    val state by data.people.state.collectAsStateWithLifecycle()
+    val covers by data.people.coverLinks.collectAsStateWithLifecycle()
+    val choices by data.settings.flow.collectAsStateWithLifecycle()
+    var query by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableStateOf<PersonKind?>(null) }
+    val scope = rememberCoroutineScope()
+    val grid = rememberLazyGridState()
+    LaunchedEffect(client?.account) { data.refreshPeople() }
+    ScrollToTop(scrollToTop, grid)
+    val refresh: () -> Unit = { scope.launch { data.refreshPeople(force = true) } }
+
+    PikoScaffold(topBar = { PikoTopBar(title = tr("人物", "People", "人物", "인물", "人物")) }) { padding ->
+        val index = state.index
+        val problem = state.problem
+        when {
+            index == null && problem != null && !state.refreshing -> ProblemPage(problem, padding, refresh)
+            index == null -> FullScreenLoading(Modifier.padding(padding))
+            index.people.isEmpty() -> PikoEmptyState(
+                title = tr("还没有人物", "No people yet", "人物がありません", "인물이 없습니다", "還沒有人物"),
+                description = (problem ?: LoadProblem.NO_INDEX).label,
+                actionText = tr("重试", "Retry", "再試行", "다시 시도", "重試"),
+                onActionClick = refresh,
+                modifier = Modifier.padding(padding).fillMaxSize(),
+            )
+            else -> RefreshBox(isRefreshing = state.refreshing, onRefresh = refresh, modifier = Modifier.padding(padding)) {
+                val kinds = remember(index) { PersonKind.entries.filter { it in index.kinds } }
+                val shownKind = kind?.takeIf { it in kinds }
+                val shown = remember(index, query, shownKind, choices.peopleSort, choices.favourites) {
+                    arrangePeople(index.people, query, shownKind, choices.peopleSort, choices.favourites)
+                }
+                PosterGrid(PaddingValues(), grid) {
+                    item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                singleLine = true,
+                                label = { Text(tr("找人物", "Find a person", "人物を検索", "인물 찾기", "找人物")) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            ChipRow {
+                                SortChip(peopleSorts(), choices.peopleSort) { sort -> data.settings.change { it.copy(peopleSort = sort) } }
+                                if (kinds.isNotEmpty()) {
+                                    Chip(tr("全部", "All", "すべて", "전체", "全部"), shownKind == null) { kind = null }
+                                    kinds.forEach { each -> Chip(each.label, shownKind == each) { kind = if (shownKind == each) null else each } }
+                                }
+                            }
+                            if (problem != null) ProblemLine(problem, refresh)
+                            Note(statusText(state, index, shown.size))
+                        }
+                    }
+                    items(shown, key = { it.id }) { person ->
+                        val card = remember(person, covers, index) { personCard(person, index, covers) }
+                        Poster(
+                            file = if (person.folderId != null) rememberFolderPoster(card) else card,
+                            starred = person.id in choices.favourites,
+                            onLongClick = { data.settings.toggleFavourite(person.id) },
+                        ) { onOpenPerson(person) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 头像；没有就用最新一个视频的海报或画面。 */
+private fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>): FileStat {
+    val latest = person.videoIds.firstOrNull()
+    val picture = person.avatarHash.ifBlank { index.posters[latest].orEmpty() }
+    return FileStat(
+        kind = FileKind.FOLDER,
+        id = person.folderId ?: person.id,
+        name = if (person.videoIds.isEmpty()) person.name else "${person.name}（${person.videoIds.size}）",
+        thumbnailLink = if (picture.isNotBlank()) imageThumbnailUrlOf(picture, large = true) else covers[latest].orEmpty(),
+    )
+}
+
+private fun peopleSorts() = listOf(
+    Triple(PeopleSort.LATEST, tr("最近更新", "Recently updated", "更新順", "최근 업데이트", "最近更新"), Icons.Outlined.Schedule),
+    Triple(PeopleSort.COUNT, tr("视频最多", "Most videos", "動画の多い順", "동영상 많은 순", "影片最多"), Icons.Outlined.FormatListNumbered),
+    Triple(PeopleSort.NAME, tr("按名字", "By name", "名前順", "이름순", "按名字"), Icons.Outlined.SortByAlpha),
+)
+
+private val PersonKind.label: String
+    get() = when (this) {
+        PersonKind.PERSON -> tr("人物", "People", "人物", "인물", "人物")
+        PersonKind.CODE -> tr("番号主演", "Coded titles", "品番の出演者", "품번 출연자", "番號主演")
+        PersonKind.WESTERN -> tr("欧美", "Western", "欧米", "서양", "歐美")
+        PersonKind.UNNAMED -> tr("未命名", "Unnamed", "名前なし", "이름 없음", "未命名")
+        PersonKind.OTHER -> tr("其他", "Other", "その他", "기타", "其他")
+    }
+
+private fun statusText(state: PeopleState, index: PeopleIndex, shown: Int): String = when {
+    index.fromFolders -> tr("先按“按人物”文件夹列出 · $shown 人", "Showing folders · $shown", "フォルダーを表示 · $shown", "폴더로 표시 · $shown", "先按「按人物」資料夾列出 · $shown 人")
+    state.checkedAt == 0L -> tr("手机上存着的 · 索引 ${index.updatedText} · $shown 人", "Saved copy · ${index.updatedText} · $shown", "保存済み · ${index.updatedText} · $shown", "저장된 사본 · ${index.updatedText} · $shown", "手機上存著的 · 索引 ${index.updatedText} · $shown 人")
+    else -> tr("索引 ${index.updatedText} · $shown 人", "Index ${index.updatedText} · $shown", "索引 ${index.updatedText} · $shown", "색인 ${index.updatedText} · $shown", "索引 ${index.updatedText} · $shown 人")
+}

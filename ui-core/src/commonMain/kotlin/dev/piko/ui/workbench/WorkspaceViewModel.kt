@@ -438,7 +438,7 @@ class WorkspaceViewModel(private val services: PikoServices, private val account
     }
     var lastNavigation: List<Screen> = listOf(Screen.Home)
         private set
-    var lastMainTab: MainTab = MainTab.FILES
+    var lastMainTab: MainTab = MainTab.home
         private set
 
     fun rememberNavigation(screens: List<Screen>, tab: MainTab) {

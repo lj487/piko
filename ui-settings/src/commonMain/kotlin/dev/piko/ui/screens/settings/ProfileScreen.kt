@@ -140,6 +140,8 @@ fun ProfileScreen(
     modifier: Modifier = Modifier,
     /** 宽窗口里「我的」与详情页并排、盖住导航栏时才有：这时它是列表栏，退出两栏由它负责。 */
     onBackClick: (() -> Unit)? = null,
+    /** 看片版：换掉下面两组用不上的入口。 */
+    viewerRows: (@Composable () -> Unit)? = null,
 ) {
     val account = rememberAccountSummary()
     val saved = account.saved
@@ -209,8 +211,9 @@ fun ProfileScreen(
 
             AccountSwitcher()
 
+            viewerRows?.invoke()
             // 最近添加、星标与播放历史是看内容的入口，排在前面；分享、回收站与设置是管理，排在后面
-            SettingsGroup(null) {
+            if (viewerRows == null) SettingsGroup(null) {
                 SettingsNavigationRow(
                     icon = DriveLibrary.RECENT.icon,
                     selectedIcon = DriveLibrary.RECENT.selectedIcon,
@@ -234,7 +237,7 @@ fun ProfileScreen(
                 )
             }
 
-            SettingsGroup(null) {
+            if (viewerRows == null) SettingsGroup(null) {
                 SettingsNavigationRow(
                     icon = Icons.Outlined.FolderShared,
                     selectedIcon = Icons.Filled.FolderShared,

@@ -57,7 +57,6 @@ internal val NavKeyConfiguration = SavedStateConfiguration {
             subclass(Screen.VideoPlayer::class)
             subclass(Screen.DocumentReader::class)
             subclass(Screen.HtmlViewer::class)
-            subclass(Screen.People::class)
             subclass(Screen.Person::class)
         }
     }

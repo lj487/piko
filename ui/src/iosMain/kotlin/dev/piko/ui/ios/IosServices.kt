@@ -21,6 +21,7 @@ import dev.piko.shared.storage.SandboxPaths
 import dev.piko.shared.sync.PortableSyncCipher
 import dev.piko.shared.upload.createIosUploadSources
 import dev.piko.shared.viewer.ViewOnlyGate
+import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.PikoServices
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -100,7 +102,7 @@ fun createIosServices(
             .drop(1)
             .collect { (cap, days) -> cacheManager.applyPolicy(cap, days) }
     }
-    return PikoServices(
+    val services = PikoServices(
         platformPreferences = preferences,
         clientManager = clientManager,
         mediaRepository = mediaRepository,
@@ -114,4 +116,17 @@ fun createIosServices(
         syncCipher = PortableSyncCipher(),
         metaTube = MetaTubeService(preferences, cacheStore, appScope) { createIosAuxiliaryHttpClient() },
     )
+    val viewer = ViewerData(
+        cache = FilePikoCacheStore(SandboxPaths.resolveDirectory(directories.caches, "viewer")),
+        kept = FilePikoCacheStore(SandboxPaths.resolveDirectory(directories.support, "viewer")),
+        scope = appScope,
+        client = { services.clientManager.currentClient.value },
+        repository = { services.driveRepository },
+        lock = IosViewerLock,
+    )
+    ViewerMode.data = viewer
+    appScope.launch {
+        clientManager.currentClient.map { it?.account }.distinctUntilChanged().collect { account -> account?.let { viewer.open(it) } }
+    }
+    return services
 }

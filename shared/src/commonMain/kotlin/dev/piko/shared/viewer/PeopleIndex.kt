@@ -16,6 +16,22 @@ import kotlinx.serialization.json.JsonPrimitive
 const val LIBRARY_FOLDER = "_片库"
 private const val PEOPLE_ROOT = "按人物"
 private const val MAX_INDEX_BYTES = 8L * 1024 * 1024
+private const val BYTE_ORDER_MARK = '\uFEFF'
+private val STAMP = Regex("[0-9]{8}-[0-9]{6}")
+
+/** 人物的分类，一个人可以占几类。索引里没写的归 [OTHER]，只在“全部”里出现。 */
+enum class PersonKind(val wire: String) {
+    PERSON("person"),
+    CODE("code"),
+    WESTERN("western"),
+    UNNAMED("unnamed"),
+    OTHER(""),
+    ;
+
+    companion object {
+        fun of(wire: String): PersonKind? = entries.firstOrNull { it != OTHER && it.wire == wire }
+    }
+}
 
 /**
  * 一个人物。[videoIds] 是属于这个人的视频，文件实际在哪个文件夹都行；
@@ -28,6 +44,9 @@ class Person(
     val avatarHash: String = "",
     val videoIds: List<String> = emptyList(),
     val folderId: String? = null,
+    val kinds: Set<PersonKind> = setOf(PersonKind.OTHER),
+    /** 最近一个视频的时间（ISO 8601，只拿来比先后），不知道为空串。 */
+    val latest: String = "",
 )
 
 class PeopleIndex(
@@ -35,61 +54,115 @@ class PeopleIndex(
     /** 视频文件 ID → 海报图片的 GCID。 */
     val posters: Map<String, String> = emptyMap(),
     val updated: String = "",
+    /** 最近添加的视频，新的在前。 */
+    val recent: List<String> = emptyList(),
+    /** 有字幕的视频；null 是索引里没有这一项。 */
+    val subtitled: Set<String>? = null,
 ) {
     val fromFolders: Boolean get() = people.any { it.folderId != null }
+    val kinds: Set<PersonKind> get() = people.flatMapTo(mutableSetOf()) { it.kinds } - PersonKind.OTHER
+
+    /** 索引写成的时间，`20261130-030000` 显示成 `2026-11-30 03:00`。认不出的原样。 */
+    val updatedText: String
+        get() = if (STAMP.matches(updated)) {
+            updated.run { "${substring(0, 4)}-${substring(4, 6)}-${substring(6, 8)} ${substring(9, 11)}:${substring(11, 13)}" }
+        } else {
+            updated.take(16)
+        }
+
     fun person(id: String): Person? = people.firstOrNull { it.id == id }
+
+    fun withVideo(fileId: String): Person? = people.firstOrNull { fileId in it.videoIds }
 }
 
 /**
  * 读索引。格式：
- * `{"version":1,"updated":"…","people":[{"id":"…","name":"…","avatar":"GCID","videos":["文件 ID",…]}],"posters":{"文件 ID":"GCID"}}`
+ * `{"version":1,"updated":"…","people":[{"id":"…","name":"…","avatar":"GCID","kinds":["person"],"latest":"…","videos":["文件 ID",…]}],
+ *  "posters":{"文件 ID":"GCID"},"recent":["文件 ID",…],"subtitled":["文件 ID",…]}`
  *
- * 不认识的字段略过；缺 id、缺名字或没有视频的人物略过。不是第 1 版或读不懂时返回 null。
+ * 第 1 版以内只加字段：不认识的略过，缺的当没有，新旧应用都能读；要改已有字段的意思才升版本。
+ * 缺 id、缺名字或没有视频的人物略过。不是第 1 版或读不懂时返回 null。
  */
 fun parsePeopleIndex(text: String): PeopleIndex? {
-    val root = runCatching { Json.parseToJsonElement(text.removePrefix("﻿")) }.getOrNull() as? JsonObject ?: return null
-    if ((root["version"] as? JsonPrimitive)?.content != "1") return null
+    val root = indexRoot(text) ?: return null
+    if (root["version"].number() != 1) return null
     val people = (root["people"] as? JsonArray)?.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
         val id = item["id"].text().trim()
         val name = item["name"].text().trim()
-        val videos = (item["videos"] as? JsonArray).orEmpty().map { it.text() }.filter { it.isNotBlank() }.distinct()
-        if (id.isEmpty() || name.isEmpty() || videos.isEmpty()) null else Person(id, name, item["avatar"].text(), videos)
+        val videos = item["videos"].ids()
+        if (id.isEmpty() || name.isEmpty() || videos.isEmpty()) return@mapNotNull null
+        val kinds = (item["kinds"] as? JsonArray).orEmpty().mapNotNull { PersonKind.of(it.text()) }.toSet()
+        Person(id, name, item["avatar"].text(), videos, kinds = kinds.ifEmpty { setOf(PersonKind.OTHER) }, latest = item["latest"].text())
     } ?: return null
     val posters = (root["posters"] as? JsonObject).orEmpty().mapValues { it.value.text() }.filterValues { it.isNotBlank() }
-    return PeopleIndex(people.distinctBy { it.id }, posters, root["updated"].text())
+    return PeopleIndex(
+        people = people.distinctBy { it.id },
+        posters = posters,
+        updated = root["updated"].text(),
+        recent = root["recent"].ids(),
+        subtitled = (root["subtitled"] as? JsonArray)?.ids()?.toSet(),
+    )
 }
 
+/** 是索引，但版本比这个应用认得的新：要更新应用。 */
+fun isNewerIndex(text: String): Boolean = (indexRoot(text)?.get("version").number() ?: 0) > 1
+
+private fun indexRoot(text: String): JsonObject? =
+    runCatching { Json.parseToJsonElement(text.trimStart(BYTE_ORDER_MARK)) }.getOrNull() as? JsonObject
+
 private fun JsonElement?.text(): String = (this as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+
+private fun JsonElement?.number(): Int? = (this as? JsonPrimitive)?.content?.toIntOrNull()
+
+private fun JsonElement?.ids(): List<String> =
+    (this as? JsonArray).orEmpty().map { it.text() }.filter { it.isNotBlank() }.distinct()
 
 /** 索引文件叫 `people-20261130-030000.json`，时间就在名字里，取最新的一份。 */
 internal fun newestPeopleFile(files: List<FileStat>): FileStat? = files
     .filter { !it.isFolder && !it.trashed && it.name.startsWith("people-") && it.name.endsWith(".json") && it.sizeBytes in 1..MAX_INDEX_BYTES }
     .maxByOrNull { it.name }
 
-/** 有索引用索引；还没有时，拿“按人物”下面的文件夹当人物。只读网盘。 */
-suspend fun loadPeople(client: PikPakClient, repository: PikoDriveRepository): PeopleIndex {
+/** 读到的人物和来历。[raw] 是索引原文，拿去存在手机上；按文件夹列的没有原文，[problem] 说明为什么没用索引。 */
+class LoadedPeople(val index: PeopleIndex, val fileName: String = "", val raw: String? = null, val problem: LoadProblem? = null)
+
+/**
+ * 有索引用索引；还没有时，拿“按人物”下面的文件夹当人物。只读网盘。
+ *
+ * [knownFile] 是手机上存着的那一份的文件名：网盘里最新的还是它就不再下载，返回 null。
+ */
+suspend fun loadPeople(client: PikPakClient, repository: PikoDriveRepository, knownFile: String = ""): LoadedPeople? {
     val root = client.listFiles("")
     val library = root.singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER }
-    if (library != null) {
-        val file = newestPeopleFile(client.listFiles(library.id))
-        if (file != null) {
-            parsePeopleIndex(repository.readBytes(file.id).getOrThrow().decodeToString())
-                ?.takeIf { it.people.isNotEmpty() }
-                ?.let { return it }
-        }
+    val file = library?.let { newestPeopleFile(client.listFiles(it.id)) }
+    var problem = LoadProblem.NO_INDEX
+    if (file != null) {
+        if (file.name == knownFile) return null
+        val text = repository.readBytes(file.id).getOrThrow().decodeToString()
+        val index = parsePeopleIndex(text)
+        if (index != null && index.people.isNotEmpty()) return LoadedPeople(index, file.name, text)
+        problem = if (isNewerIndex(text)) LoadProblem.NEWER_INDEX else LoadProblem.BAD_INDEX
     }
-    val folders = root.firstOrNull { it.isFolder && !it.trashed && it.name == PEOPLE_ROOT } ?: return PeopleIndex(emptyList())
-    return PeopleIndex(
-        client.listFiles(folders.id)
-            .filter { it.isFolder && !it.trashed && !it.name.startsWith("_") }
-            .map { Person(id = it.id, name = it.name, folderId = it.id) },
-    )
+    val folders = root.firstOrNull { it.isFolder && !it.trashed && it.name == PEOPLE_ROOT }
+        ?: return LoadedPeople(PeopleIndex(emptyList()), problem = problem)
+    val people = client.listFiles(folders.id)
+        .filter { it.isFolder && !it.trashed && !it.name.startsWith("_") }
+        .map { Person(id = it.id, name = it.name, folderId = it.id, kinds = setOf(PersonKind.PERSON), latest = it.modifiedTime) }
+    return LoadedPeople(PeopleIndex(people), problem = problem)
 }
 
 /** 这个人的视频。已经删掉、进了回收站的不列；按修改时间新的在前。 */
 suspend fun loadVideos(client: PikPakClient, person: Person): List<FileStat> {
     val files = person.folderId?.let { client.listFiles(it) } ?: client.batchGetFiles(person.videoIds)
-    return files.filter { !it.isFolder && !it.trashed && it.isPlayableVideo() }
+    return files.filter { it.isWatchable() }
         .sortedWith(compareByDescending<FileStat> { it.modifiedTime }.thenBy { it.name })
 }
+
+/** 按给的先后列出这些视频，已经没了的略过。 */
+suspend fun loadVideosById(client: PikPakClient, ids: List<String>): List<FileStat> {
+    if (ids.isEmpty()) return emptyList()
+    val found = client.batchGetFiles(ids).filter { it.isWatchable() }.associateBy { it.id }
+    return ids.mapNotNull { found[it] }
+}
+
+private fun FileStat.isWatchable(): Boolean = !isFolder && !trashed && isPlayableVideo()

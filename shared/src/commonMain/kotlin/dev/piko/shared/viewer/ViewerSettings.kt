@@ -1,0 +1,91 @@
+package dev.piko.shared.viewer
+
+import dev.piko.shared.data.PikoCacheStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.put
+
+/** 人物页的选择和收藏。 */
+data class ViewerChoices(
+    val peopleSort: PeopleSort = PeopleSort.LATEST,
+    val videoSort: VideoSort = VideoSort.NEW,
+    val favourites: Set<String> = emptySet(),
+    /** 放完一个接着放下一个。 */
+    val playNext: Boolean = true,
+)
+
+/** 存在应用私有目录的一个文件里，不上传、不同步。按账号分开。 */
+class ViewerSettings(private val store: PikoCacheStore, private val scope: CoroutineScope) {
+    private val choices = MutableStateFlow(ViewerChoices())
+    private val saving = Mutex()
+    private var account = ""
+
+    val flow: StateFlow<ViewerChoices> = choices.asStateFlow()
+
+    suspend fun open(account: String) {
+        if (account == this.account) return
+        val loaded = store.read(key(account))?.let(::parseChoices) ?: ViewerChoices()
+        this.account = account
+        choices.value = loaded
+    }
+
+    fun change(block: (ViewerChoices) -> ViewerChoices) {
+        choices.update(block)
+        val target = account
+        if (target.isEmpty()) return
+        scope.launch {
+            saving.withLock {
+                if (target != account) return@withLock
+                try {
+                    store.write(key(target), choicesText(choices.value))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 下次改动时再存
+                }
+            }
+        }
+    }
+
+    fun toggleFavourite(personId: String) = change {
+        it.copy(favourites = if (personId in it.favourites) it.favourites - personId else it.favourites + personId)
+    }
+
+    companion object {
+        internal fun key(account: String) = "choices-${accountKey(account)}.json"
+    }
+}
+
+internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
+    put("version", 1)
+    put("peopleSort", choices.peopleSort.name)
+    put("videoSort", choices.videoSort.name)
+    put("playNext", choices.playNext)
+    put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
+}.toString()
+
+internal fun parseChoices(text: String): ViewerChoices? {
+    val root = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return null
+    fun word(key: String) = (root[key] as? JsonPrimitive)?.content.orEmpty()
+    val defaults = ViewerChoices()
+    return ViewerChoices(
+        peopleSort = PeopleSort.entries.firstOrNull { it.name == word("peopleSort") } ?: defaults.peopleSort,
+        videoSort = VideoSort.entries.firstOrNull { it.name == word("videoSort") } ?: defaults.videoSort,
+        favourites = (root["favourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),
+        playNext = word("playNext").toBooleanStrictOrNull() ?: defaults.playNext,
+    )
+}

@@ -1,0 +1,146 @@
+package dev.piko.ui.viewer
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.piko.shared.i18n.tr
+import dev.piko.shared.viewer.LoadProblem
+import dev.piko.shared.viewer.ViewerData
+import dev.piko.shared.viewer.Watched
+import dev.piko.ui.LocalPikoServices
+import dev.piko.ui.components.PikoDialog
+import dev.piko.ui.components.PikoDialogConfirm
+import dev.piko.ui.components.PikoEmptyState
+import dev.piko.ui.components.PikoScaffold
+import dev.piko.ui.components.PikoTopBar
+import io.github.nihildigit.pikpak.FileKind
+import io.github.nihildigit.pikpak.FileStat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private const val ROW_ITEMS = 30
+
+/** 最近：接着看、看过的（这台手机上的记录）、最近添加（索引里的）。 */
+@Composable
+internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, List<FileStat>) -> Unit) {
+    val client by LocalPikoServices.current.clientManager.currentClient.collectAsStateWithLifecycle()
+    val state by data.people.state.collectAsStateWithLifecycle()
+    val history by data.history.flow.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val grid = rememberLazyGridState()
+    var attempt by remember { mutableIntStateOf(0) }
+    var problem by remember { mutableStateOf<LoadProblem?>(null) }
+    // null 是还没问到；问到了却没有的，是已经删掉的
+    var files by remember(client?.account) { mutableStateOf<Map<String, FileStat?>>(emptyMap()) }
+    var forgetting by remember { mutableStateOf<Watched?>(null) }
+    ScrollToTop(scrollToTop, grid)
+    LaunchedEffect(client?.account) { data.refreshPeople() }
+
+    val index = state.index
+    val resume = remember(history) { history.filter { it.resumable }.take(ROW_ITEMS) }
+    val seen = remember(history, resume) { history.filter { it !in resume }.take(ROW_ITEMS) }
+    val added = remember(index) { index?.recent.orEmpty().take(60) }
+    val wanted = remember(resume, seen, added) { (resume.map { it.fileId } + seen.map { it.fileId } + added).distinct() }
+    LaunchedEffect(client?.account, wanted, attempt) {
+        val missing = wanted.filter { it !in files }
+        if (missing.isEmpty()) return@LaunchedEffect
+        try {
+            problem = null
+            val found = data.videosById(missing).associateBy { it.id }
+            files = files + missing.associateWith { found[it] }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            problem = data.failed(e)
+        }
+    }
+    // 还没问到时先按记录里的名字摆出来，没网也看得到；已经删掉的不摆
+    fun card(entry: Watched): FileStat? = when {
+        entry.fileId in files -> files[entry.fileId]
+        else -> FileStat(kind = FileKind.FILE, id = entry.fileId, name = entry.name)
+    }
+    fun play(file: FileStat, person: String) {
+        scope.launch {
+            val (owner, playlist) = playlistOf(data, file, person)
+            data.history.playingFrom(owner, if (owner.isEmpty()) emptyList() else playlist.map { it.id })
+            onPlay(file, playlist)
+        }
+    }
+
+    PikoScaffold(topBar = { PikoTopBar(title = tr("最近", "Recent", "最近", "최근", "最近")) }) { padding ->
+        val failed = problem
+        if (resume.isEmpty() && seen.isEmpty() && added.isEmpty()) {
+            PikoEmptyState(
+                title = tr("还没有看过的", "Nothing watched yet", "まだ視聴履歴がありません", "아직 본 것이 없습니다", "還沒有看過的"),
+                description = tr("看过的会记在这台手机上", "What you watch is kept on this phone only", "視聴履歴はこの端末にだけ保存されます", "시청 기록은 이 기기에만 저장됩니다", "看過的會記在這台手機上"),
+                modifier = Modifier.padding(padding).fillMaxSize(),
+            )
+            return@PikoScaffold
+        }
+        PosterGrid(padding, grid) {
+            if (failed != null) {
+                item(key = "problem", span = { GridItemSpan(maxLineSpan) }) { ProblemLine(failed) { attempt++ } }
+            }
+            listOf(
+                Triple("resume", tr("接着看", "Continue watching", "続きから再生", "이어 보기", "接著看"), resume),
+                Triple("seen", tr("看过的", "Watched", "視聴済み", "본 것", "看過的"), seen),
+            ).forEach { (key, title, entries) ->
+                if (entries.isNotEmpty()) {
+                    item(key = "$key-title", span = { GridItemSpan(maxLineSpan) }) { SectionTitle(title) }
+                    item(key = key, span = { GridItemSpan(maxLineSpan) }) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(entries.mapNotNull { entry -> card(entry)?.let { entry to it } }, key = { it.first.fileId }) { (entry, file) ->
+                                Poster(
+                                    file = file.withPoster(index),
+                                    modifier = Modifier.width(116.dp),
+                                    progress = if (entry.finished) 1f else entry.progress,
+                                    onLongClick = { forgetting = entry },
+                                ) { play(file, entry.person) }
+                            }
+                        }
+                    }
+                }
+            }
+            val fresh = added.mapNotNull { files[it] }
+            if (fresh.isNotEmpty()) {
+                item(key = "added-title", span = { GridItemSpan(maxLineSpan) }) { SectionTitle(tr("最近添加", "Recently added", "最近追加", "최근 추가", "最近新增")) }
+                items(fresh, key = { "added-${it.id}" }) { file ->
+                    Poster(file.withPoster(index), progress = history.progressOf(file.id)) { play(file, "") }
+                }
+            }
+        }
+    }
+    forgetting?.let { entry ->
+        PikoDialog(
+            onDismissRequest = { forgetting = null },
+            title = { Text(tr("从观看记录里去掉？", "Remove from history?", "履歴から削除しますか？", "기록에서 삭제할까요?", "從觀看記錄裡去掉？")) },
+            text = { Text(tr("只去掉这台手机上的记录，不动网盘里的视频。", "Only this phone's record is removed. The video stays in the drive.", "この端末の記録だけを削除します。動画は残ります。", "이 기기의 기록만 삭제됩니다. 동영상은 그대로입니다.", "只去掉這台手機上的記錄，不動網盤裡的影片。")) },
+            confirmButton = {
+                PikoDialogConfirm(tr("去掉", "Remove", "削除", "삭제", "去掉"), onClick = {
+                    data.history.forget(entry.fileId)
+                    forgetting = null
+                })
+            },
+            dismissButton = { TextButton(onClick = { forgetting = null }) { Text(tr("取消", "Cancel", "キャンセル", "취소", "取消")) } },
+        )
+    }
+}

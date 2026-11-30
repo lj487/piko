@@ -93,9 +93,9 @@ import dev.piko.ui.components.sidePanelFits
 import dev.piko.ui.components.trackInputModality
 import dev.piko.ui.navigation.MainTab
 import dev.piko.ui.navigation.Screen
-import dev.piko.ui.people.PeopleScreen
-import dev.piko.ui.people.PersonScreen
 import dev.piko.ui.navigation.isWorkspaceSurface
+import dev.piko.ui.viewer.ViewerPersonScreen
+import dev.piko.ui.viewer.ViewerTab
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.LocalWindowCaption
 import dev.piko.ui.platform.LocalWindowResizing
@@ -224,6 +224,7 @@ fun PikoMainScaffold(
     if (services.driveRepository.currentAccount != account) return
 
     val workspaceUiStates = rememberSaveableStateHolder()
+    val viewerStates = rememberSaveableStateHolder()
     val workspaceContexts by workspaceModel.contexts.contextsFlow.collectAsStateWithLifecycle()
     val retainedWorkIds = remember { mutableSetOf<Long>() }
     LaunchedEffect(workspaceContexts.map { it.id }) {
@@ -280,13 +281,6 @@ fun PikoMainScaffold(
     val openDriveRequested by services.openDriveRequested.collectAsStateWithLifecycle()
     val fileHighlightRequested by services.fileHighlightRequested.collectAsStateWithLifecycle()
     val openTransfersRequested by services.openTransfersRequested.collectAsStateWithLifecycle()
-    val openPeopleRequested by services.openPeopleRequested.collectAsStateWithLifecycle()
-    LaunchedEffect(openPeopleRequested) {
-        if (openPeopleRequested) {
-            if (backStack.lastOrNull() != Screen.People) backStack.add(Screen.People)
-            services.consumeOpenPeopleRequest()
-        }
-    }
     LaunchedEffect(fileHighlightRequested) {
         val request = fileHighlightRequested ?: return@LaunchedEffect
         if (request.account != account || services.driveRepository.currentAccount != account) return@LaunchedEffect
@@ -586,12 +580,14 @@ fun PikoMainScaffold(
         )
     }
 
+    var viewerScrollToTop by remember { mutableIntStateOf(0) }
     fun onTabClick(tab: MainTab) {
         if (tab == MainTab.FILES) workspaceModel.goToDrive()
         if (tab == currentTab) {
             when (tab) {
                 MainTab.FILES -> filesScrollToTop++
                 MainTab.TRANSFERS -> transfersScrollToTop++
+                MainTab.PEOPLE, MainTab.RECENT -> viewerScrollToTop++
                 MainTab.SETTINGS -> Unit
             }
         }
@@ -797,6 +793,18 @@ fun PikoMainScaffold(
                                             addressDestinations = nav.tabDestinations().drop(1) + nav.pageDestinations(),
                                             feedFrame = feedFrame,
                                             onSelectMainTab = { currentTab = it },
+                                            viewerTab = { tab ->
+                                                viewerStates.SaveableStateProvider(tab.name) {
+                                                    ViewerTab(
+                                                        tab = tab,
+                                                        scrollToTop = viewerScrollToTop,
+                                                        onOpenPerson = { backStack.add(Screen.Person(it.id, it.name)) },
+                                                        onPlay = { file, playlist -> nav.playVideo(file, playlist) },
+                                                        onOpenTransfers = nav::openTransfers,
+                                                        onOpenPane = nav::openProfilePane,
+                                                    )
+                                                }
+                                            },
                                             onTabClick = ::onTabClick,
                                             onMeasuredContentSize = { if (latestResizing) pendingContentSize = it else contentSize = it },
                                             onPlayVideo = { file, playlist -> nav.playVideo(file, playlist) },
@@ -865,14 +873,8 @@ fun PikoMainScaffold(
                                             onOpenSpaceMap = nav::openSpaceMapFromDrive,
                                         )
                                     }
-                                    entry<Screen.People> {
-                                        PeopleScreen(
-                                            onBack = nav::popBack,
-                                            onOpenPerson = { backStack.add(Screen.Person(it.id, it.name)) },
-                                        )
-                                    }
                                     entry<Screen.Person> { screen ->
-                                        PersonScreen(
+                                        ViewerPersonScreen(
                                             personId = screen.personId,
                                             personName = screen.personName,
                                             onBack = nav::popBack,

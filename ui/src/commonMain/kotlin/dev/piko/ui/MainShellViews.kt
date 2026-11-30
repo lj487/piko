@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.SwapVerticalCircle
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Palette
@@ -105,6 +107,7 @@ import dev.piko.ui.components.PikoDialogConfirm
 import dev.piko.ui.components. connectedToggleShapes
 import dev.piko.ui.components.TooltipIconButton
 import dev.piko.ui.i18n.stringResource
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.navigation.MainTab
 import dev.piko.ui.navigation.Screen
 import dev.piko.ui.platform.LocalPikoPlatform
@@ -198,6 +201,7 @@ internal fun MainHomeContent(
     feedFrame: @Composable (@Composable () -> Unit) -> Unit,
     onSelectMainTab: (MainTab) -> Unit,
     onTabClick: (MainTab) -> Unit,
+    viewerTab: @Composable (MainTab) -> Unit,
     onMeasuredContentSize: (IntSize) -> Unit,
     onPlayVideo: (FileStat, List<FileStat>) -> Unit,
     onOpenDocument: (FileStat) -> Unit = {},
@@ -278,8 +282,10 @@ internal fun MainHomeContent(
                         onNavigateToVideoPlayer = onPlayLocal,
                     )
                 }
+                MainTab.PEOPLE, MainTab.RECENT -> viewerTab(tab)
                 MainTab.SETTINGS -> {
                     ProfileScreen(
+                        viewerRows = if (ViewerMode.active) ({ viewerTab(tab) }) else null,
                         onLogout = onLogout,
                         onOpenPane = onOpenProfilePane,
                         selectedPane = null,
@@ -291,8 +297,8 @@ internal fun MainHomeContent(
     }
 
     Box(Modifier.fillMaxSize()) {
-        BackHandler(enabled = currentTab != MainTab.FILES && !feedFullScreen) {
-            onSelectMainTab(MainTab.FILES)
+        BackHandler(enabled = currentTab != MainTab.home && !feedFullScreen) {
+            onSelectMainTab(if (currentTab.inBar != currentTab) currentTab.inBar else MainTab.home)
         }
 
         val activeContextId by workspaceModel.contexts.activeContextId.collectAsStateWithLifecycle()
@@ -318,9 +324,9 @@ internal fun MainHomeContent(
                 containerColor = if (sidebarMode) MaterialTheme.colorScheme.frame else MaterialTheme.colorScheme.background,
                 navigationItems = {
                     val activeTransferCount = if (sidebarMode) 0 else rememberActiveTransferCount()
-                    MainTab.entries.forEach { tab ->
-                        val selected = currentTab == tab
-                        val badgeCount = activeTransferCount.takeIf { tab == MainTab.TRANSFERS && !selected && it > 0 }
+                    MainTab.shown.forEach { tab ->
+                        val selected = currentTab.inBar == tab
+                        val badgeCount = activeTransferCount.takeIf { tab == MainTab.TRANSFERS.inBar && !selected && it > 0 }
                         NavigationSuiteItem(
                             selected = selected,
                             onClick = { onTabClick(tab) },
@@ -583,6 +589,8 @@ private fun buildMainPaletteItems(
 }
 
 internal fun MainTab.icon(selected: Boolean) = when (this) {
+    MainTab.PEOPLE -> if (selected) Icons.Filled.People else Icons.Outlined.People
+    MainTab.RECENT -> if (selected) Icons.Filled.History else Icons.Outlined.History
     MainTab.FILES -> if (selected) Icons.Filled.Folder else Icons.Outlined.Folder
     MainTab.TRANSFERS -> if (selected) Icons.Filled.SwapVerticalCircle else Icons.Outlined.SwapVerticalCircle
     MainTab.SETTINGS -> if (selected) Icons.Filled.Person else Icons.Outlined.Person

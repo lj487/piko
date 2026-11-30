@@ -1,0 +1,156 @@
+package dev.piko.shared.viewer
+
+import dev.piko.shared.data.PikoCacheStore
+import io.github.nihildigit.pikpak.FileStat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+
+/** 人物墙要显示的东西。[index] 为 null 是还没有任何能显示的。 */
+class PeopleState(
+    val index: PeopleIndex? = null,
+    /** 这一份索引的文件名；按文件夹列的为空串。 */
+    val fileName: String = "",
+    /** 上一次从网盘核对的时间，毫秒；只是从手机上读出来的为 0。 */
+    val checkedAt: Long = 0,
+    val refreshing: Boolean = false,
+    val problem: LoadProblem? = null,
+)
+
+/**
+ * 人物索引：先给手机上存着的旧的，再在后台看网盘有没有新的；没网时照样能看旧的。
+ * 索引原文存在缓存目录，系统清掉就重新下。一个人的视频列表看过也存一份。
+ */
+class PeopleStore(
+    private val cache: PikoCacheStore,
+    private val now: () -> Long,
+    /** 读网盘：参数是手机上那一份的文件名，没有新的返回 null。 */
+    private val load: suspend (knownFile: String) -> LoadedPeople?,
+    private val videos: suspend (Person) -> List<FileStat>,
+    /** 按文件 ID 取文件，没了的不在结果里。 */
+    private val files: suspend (List<String>) -> List<FileStat> = { emptyList() },
+    private val onProblem: (LoadProblem) -> Unit = {},
+) {
+    private val states = MutableStateFlow(PeopleState())
+    private val covers = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val turn = Mutex()
+    private var account: String? = null
+    private var coversFor: PeopleIndex? = null
+
+    val state: StateFlow<PeopleState> = states.asStateFlow()
+
+    /** 没有头像的人物先用最新一个视频的画面：视频文件 ID → 缩略图地址。 */
+    val coverLinks: StateFlow<Map<String, String>> = covers.asStateFlow()
+
+    /** 打开人物页时叫一次。[force] 是用户要求刷新；不然十分钟内核对过就不再去。 */
+    suspend fun open(account: String, force: Boolean = false) = turn.withLock {
+        if (account != this.account) {
+            this.account = account
+            states.value = cached(account) ?: PeopleState()
+            covers.value = cache.read(coversKey(account))?.let(::parseCovers).orEmpty()
+            coversFor = null
+        }
+        val before = states.value
+        if (!force && before.index != null && now() - before.checkedAt < FRESH) return@withLock
+        states.value = PeopleState(before.index, before.fileName, before.checkedAt, refreshing = true, problem = null)
+        try {
+            val loaded = load(if (before.index?.fromFolders == false) before.fileName else "")
+            // 已经有索引时，不让“网盘里暂时没有”或“读不懂”把它换成文件夹
+            val keep = loaded == null || (loaded.raw == null && before.index != null && !before.index.fromFolders)
+            states.value = if (keep) {
+                PeopleState(before.index, before.fileName, now(), problem = loaded?.problem)
+            } else {
+                PeopleState(loaded!!.index, loaded.fileName, now(), problem = loaded.problem)
+            }
+            if (!keep && loaded?.raw != null) save(account, loaded.fileName, loaded.raw)
+            loaded?.problem?.takeIf { it != LoadProblem.NO_INDEX }?.let(onProblem)
+        } catch (e: CancellationException) {
+            states.value = before
+            throw e
+        } catch (e: Exception) {
+            val problem = problemOf(e)
+            onProblem(problem)
+            states.value = PeopleState(before.index, before.fileName, before.checkedAt, problem = problem)
+        }
+    }
+
+    /** 给没有头像的人物找画面。认识的不再问，一次索引只做一遍；问不到就先没有画面。 */
+    suspend fun loadCovers() {
+        val index = states.value.index ?: return
+        val owner = account ?: return
+        if (coversFor === index || index.fromFolders) return
+        val wanted = index.people.filter { it.avatarHash.isBlank() && index.posters[it.videoIds.first()] == null }.map { it.videoIds.first() }.distinct()
+        val known = covers.value
+        val missing = wanted.filter { it !in known }
+        try {
+            val found = missing.chunked(COVER_BATCH).flatMap { files(it) }.filter { it.thumbnailLink.isNotBlank() }.associate { it.id to it.thumbnailLink }
+            if (owner != account) return
+            coversFor = index
+            if (missing.isEmpty() && known.size == wanted.size) return
+            val now = wanted.mapNotNull { id -> (found[id] ?: known[id])?.let { id to it } }.toMap()
+            covers.value = now
+            cache.write(coversKey(owner), coversText(now))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onProblem(problemOf(e))
+        }
+    }
+
+    /** 手机上存着的这个人的视频，没有为 null。 */
+    suspend fun savedVideos(person: Person): List<FileStat>? =
+        cache.read(videosKey(person))?.let { text -> runCatching { Json.decodeFromString(FILES, text) }.getOrNull() }
+
+    suspend fun freshVideos(person: Person): List<FileStat> {
+        val files = videos(person)
+        try {
+            cache.write(videosKey(person), Json.encodeToString(FILES, files))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 存不下不影响看
+        }
+        return files
+    }
+
+    private fun videosKey(person: Person) = "videos-${accountKey(account.orEmpty())}-${accountKey(person.id)}.json"
+
+    private suspend fun cached(account: String): PeopleState? {
+        val text = cache.read(indexKey(account)) ?: return null
+        val fileName = text.substringBefore('\n')
+        val index = parsePeopleIndex(text.substringAfter('\n', "")) ?: return null
+        return PeopleState(index, fileName)
+    }
+
+    private suspend fun save(account: String, fileName: String, raw: String) {
+        try {
+            cache.write(indexKey(account), "$fileName\n$raw")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 存不下就下次再下载
+        }
+    }
+
+    companion object {
+        private const val FRESH = 10 * 60_000L
+        private const val COVER_BATCH = 100
+        private val FILES = ListSerializer(FileStat.serializer())
+
+        internal fun indexKey(account: String) = "people-${accountKey(account)}.txt"
+        internal fun coversKey(account: String) = "covers-${accountKey(account)}.txt"
+    }
+}
+
+/** 一行一个：文件 ID、空格、地址。 */
+internal fun coversText(covers: Map<String, String>): String = covers.entries.joinToString("\n") { "${it.key} ${it.value}" }
+
+internal fun parseCovers(text: String): Map<String, String> = text.lineSequence()
+    .map { it.substringBefore(' ') to it.substringAfter(' ', "") }
+    .filter { (id, link) -> id.isNotBlank() && link.startsWith("https://") }
+    .toMap()

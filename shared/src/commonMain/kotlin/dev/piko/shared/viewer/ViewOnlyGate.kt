@@ -23,6 +23,10 @@ object ViewerMode {
 
     val active: Boolean get() = gate != null
 
+    /** 人物、观看记录这些看片版自己的数据，和 [gate] 一起在 iOS 入口里设。 */
+    @Volatile
+    var data: ViewerData? = null
+
     const val REFUSED = "只看模式：看片版不改网盘"
 }
 

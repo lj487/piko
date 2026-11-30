@@ -117,7 +117,7 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
 }
 
 /** 头像；没有就用最新一个视频的海报或画面。 */
-private fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>): FileStat {
+internal fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>): FileStat {
     val latest = person.videoIds.firstOrNull()
     val picture = person.avatarHash.ifBlank { index.posters[latest].orEmpty() }
     return FileStat(
@@ -134,7 +134,7 @@ private fun peopleSorts() = listOf(
     Triple(PeopleSort.NAME, tr("按名字", "By name", "名前順", "이름순", "按名字"), Icons.Outlined.SortByAlpha),
 )
 
-private val PersonKind.label: String
+internal val PersonKind.label: String
     get() = when (this) {
         PersonKind.PERSON -> tr("人物", "People", "人物", "인물", "人物")
         PersonKind.CODE -> tr("番号主演", "Coded titles", "品番の出演者", "품번 출연자", "番號主演")
@@ -143,7 +143,7 @@ private val PersonKind.label: String
         PersonKind.OTHER -> tr("其他", "Other", "その他", "기타", "其他")
     }
 
-private fun statusText(state: PeopleState, index: PeopleIndex, shown: Int): String = when {
+internal fun statusText(state: PeopleState, index: PeopleIndex, shown: Int): String = when {
     index.fromFolders -> tr("先按“按人物”文件夹列出 · $shown 人", "Showing folders · $shown", "フォルダーを表示 · $shown", "폴더로 표시 · $shown", "先按「按人物」資料夾列出 · $shown 人")
     state.checkedAt == 0L -> tr("已存着的 · 索引 ${index.updatedText} · $shown 人", "Saved copy · ${index.updatedText} · $shown", "保存済み · ${index.updatedText} · $shown", "저장된 사본 · ${index.updatedText} · $shown", "已存著的 · 索引 ${index.updatedText} · $shown 人")
     else -> tr("索引 ${index.updatedText} · $shown 人", "Index ${index.updatedText} · $shown", "索引 ${index.updatedText} · $shown", "색인 ${index.updatedText} · $shown", "索引 ${index.updatedText} · $shown 人")

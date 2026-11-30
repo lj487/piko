@@ -48,23 +48,14 @@ import dev.piko.ui.components.iconBarItem
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
 
-/** 一个人的全部视频，不管文件在哪个文件夹。先显示已存着的，再换成网盘现在的。 */
+internal class PersonVideos(val videos: List<FileStat>?, val problem: LoadProblem?, val retry: () -> Unit)
+
+/** 先给设备上存着的，再换成网盘现在的。 */
 @Composable
-fun ViewerPersonScreen(
-    personId: String,
-    personName: String,
-    onBack: () -> Unit,
-    onPlay: (file: FileStat, playlist: List<FileStat>) -> Unit,
-) {
-    val data = ViewerMode.data ?: return
-    val state by data.people.state.collectAsStateWithLifecycle()
-    val choices by data.settings.flow.collectAsStateWithLifecycle()
-    val history by data.history.flow.collectAsStateWithLifecycle()
+internal fun rememberPersonVideos(data: ViewerData, personId: String): PersonVideos {
     var attempt by remember(personId) { mutableIntStateOf(0) }
     var videos by remember(personId) { mutableStateOf<List<FileStat>?>(null) }
     var problem by remember(personId) { mutableStateOf<LoadProblem?>(null) }
-    var onlyUnwatched by rememberSaveable(personId) { mutableStateOf(false) }
-    var onlySubtitled by rememberSaveable(personId) { mutableStateOf(false) }
     LaunchedEffect(personId, attempt) {
         try {
             problem = null
@@ -79,9 +70,27 @@ fun ViewerPersonScreen(
             problem = data.failed(e)
         }
     }
+    return PersonVideos(videos, problem) { attempt++ }
+}
+
+/** 一个人的全部视频，不管文件在哪个文件夹。先显示已存着的，再换成网盘现在的。 */
+@Composable
+fun ViewerPersonScreen(
+    personId: String,
+    personName: String,
+    onBack: () -> Unit,
+    onPlay: (file: FileStat, playlist: List<FileStat>) -> Unit,
+) {
+    val data = ViewerMode.data ?: return
+    val state by data.people.state.collectAsStateWithLifecycle()
+    val choices by data.settings.flow.collectAsStateWithLifecycle()
+    val history by data.history.flow.collectAsStateWithLifecycle()
+    val loaded = rememberPersonVideos(data, personId)
+    var onlyUnwatched by rememberSaveable(personId) { mutableStateOf(false) }
+    var onlySubtitled by rememberSaveable(personId) { mutableStateOf(false) }
     val index = state.index
-    val all = videos
-    val retry = { attempt++; Unit }
+    val all = loaded.videos
+    val retry = loaded.retry
     val starred = personId in choices.favourites
     val star = iconBarItem(
         icon = if (starred) Icons.Filled.Star else Icons.Outlined.StarOutline,
@@ -91,7 +100,7 @@ fun ViewerPersonScreen(
         key = "favourite",
     )
     PikoScaffold(topBar = { PikoTopBar(title = personName, onBackClick = onBack, actions = listOf(star)) }) { padding ->
-        val failed = problem
+        val failed = loaded.problem
         if (all == null) {
             if (failed != null) ProblemPage(failed, padding, retry) else FullScreenLoading(Modifier.padding(padding))
             return@PikoScaffold
@@ -143,7 +152,7 @@ fun ViewerPersonScreen(
 }
 
 /** 从哪个开始连着放：这里面最近没看完的；没有就第一个没看过的；都看过就从头。 */
-private fun startAt(shown: List<FileStat>, history: List<Watched>): Pair<FileStat, String>? {
+internal fun startAt(shown: List<FileStat>, history: List<Watched>): Pair<FileStat, String>? {
     if (shown.isEmpty()) return null
     val byId = shown.associateBy { it.id }
     history.firstOrNull { it.resumable && it.fileId in byId }?.let {

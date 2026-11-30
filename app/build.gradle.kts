@@ -55,7 +55,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "dev.piko"
+        applicationId = "dev.piko.viewer"
         minSdk = 26
         targetSdk = 37
         versionCode = appVersionCode.get()
@@ -83,9 +83,8 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            if (releaseSigningConfigured) {
-                signingConfig = signingConfigs.getByName("release")
-            }
+            // 看片版个人自用：没给正式密钥时用本机的调试密钥签
+            signingConfig = signingConfigs.getByName(if (releaseSigningConfigured) "release" else "debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -141,6 +140,9 @@ dependencies {
 
     // 播放后端：预编译的 libmpv 与 FFmpeg（含 arm64/armv7/x86_64）
     implementation(libs.libmpv.android)
+
+    // 电视登录的二维码
+    implementation(libs.zxing.core)
 
     // AndroidX & Lifecycle
     implementation(libs.androidx.core.ktx)
@@ -231,7 +233,6 @@ abstract class VerifyMergedManifestPermissionsTask : DefaultTask() {
             "android.permission.POST_NOTIFICATIONS",
             "android.permission.FOREGROUND_SERVICE",
             "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
-            "android.permission.REQUEST_INSTALL_PACKAGES",
             "android.permission.USE_BIOMETRIC",
             dynamicReceiverPermission,
         )
@@ -328,7 +329,7 @@ val verifyDebugManifestPermissions = tasks.register<VerifyMergedManifestPermissi
     packagedManifestsDir.set(
         tasks.named<ProcessPackagedManifestTask>("processDebugManifestForPackage").flatMap { it.packageManifests },
     )
-    applicationId.set("dev.piko.debug")
+    applicationId.set("dev.piko.viewer.debug")
     allowDebuggable.set(true)
 }
 
@@ -341,7 +342,7 @@ val verifyReleaseManifestPermissions = tasks.register<VerifyMergedManifestPermis
     packagedManifestsDir.set(
         tasks.named<ProcessPackagedManifestTask>("processReleaseManifestForPackage").flatMap { it.packageManifests },
     )
-    applicationId.set("dev.piko")
+    applicationId.set("dev.piko.viewer")
     allowDebuggable.set(false)
 }
 

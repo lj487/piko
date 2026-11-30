@@ -27,6 +27,10 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import dev.piko.shared.data.InstantMagnetRepository
 import dev.piko.shared.data.PikoClientManager
+import dev.piko.shared.network.createJvmGatedClients
+import dev.piko.shared.viewer.ViewOnlyGate
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.startViewerData
 import java.io.File
 import dev.piko.shared.download.DownloadService
 import dev.piko.shared.download.PikoDownloadCoordinator
@@ -140,6 +144,8 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        // 看片版：先立闸门，后面的偏好、网络与界面都照它来
+        val gate = ViewOnlyGate().also { ViewerMode.gate = it }
         instance = this
         installLog()
 
@@ -156,6 +162,19 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
             scope = appScope,
             transportMemoryBudgetBytes = baseTransportBudgetBytes,
             restoreLocallyImmediately = true,
+            gated = createJvmGatedClients(
+                gate,
+                OkHttp,
+                api = { engine { config { dispatcher(okhttp3.Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 64 }) } } },
+                cdn = {
+                    engine {
+                        config {
+                            protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+                            dispatcher(okhttp3.Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 16 })
+                        }
+                    }
+                },
+            ),
         )
         val clipCache = FileClipCache(File(cacheDir, "piko/clip-cache"))
         val mediaRepository = PikoMediaRepository(
@@ -221,6 +240,13 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
                     }
                 }
             },
+        )
+        startViewerData(
+            clientManager = clientManager,
+            repository = { services.driveRepository },
+            cache = FilePikoCacheStore(File(cacheDir, "viewer").path),
+            kept = FilePikoCacheStore(File(noBackupFilesDir, "viewer").path),
+            scope = appScope,
         )
         appScope.launch {
             combine(sessionManager.cacheMaxBytesFlow, sessionManager.cacheMaxAgeDaysFlow) { cap, days -> cap to days }

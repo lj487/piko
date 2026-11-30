@@ -68,7 +68,8 @@ import dev.piko.shared.state.InstantSheetState
 import dev.piko.shared.state.TorrentMagnet
 import dev.piko.shared.state.extractLinks
 import dev.piko.shared.upload.UploadSelection
-import dev.piko.ui.PikoApp
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.ui.viewer.tv.TvApp
 import dev.piko.ui.PikoServices
 import dev.piko.ui.hasBackgroundWork
 import dev.piko.ui.fileWorkChanges
@@ -127,7 +128,7 @@ class MainActivity : ComponentActivity() {
         val initialSnapshot = app.sessionManager.currentSnapshot
         val legacyEink = initialSnapshot.themeSeed.equals(SeedTheme.EINK.name, ignoreCase = true)
         val initialAppearance = Appearance(
-            mode = ThemeMode.entries.find { it.name.equals(initialSnapshot.themeMode, ignoreCase = true) } ?: ThemeMode.SYSTEM,
+            mode = ThemeMode.entries.find { it.name.equals(initialSnapshot.themeMode, ignoreCase = true) } ?: ThemeMode.DARK,
             seed = SeedTheme.colorEntries.find { it.name == initialSnapshot.themeSeed },
             dynamicColorAvailable = app.platform.supportsDynamicColor,
             pureBlack = initialSnapshot.pureBlack,
@@ -186,15 +187,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } else {
-                PikoApp(
-                    onLanguageChanged = ::applyLanguage,
+                TvApp(
                     services = app.services,
                     platform = app.platform,
                     appearance = appearance,
-                    videoPlayer = videoPlayer,
+                    qr = ::tvQr,
+                    player = videoPlayer.content,
                 )
-                AskForNotificationsOnFirstWork(app.services)
-                if (isHeightCompact()) HideStatusBarWhileShort()
             }
         }
     }
@@ -243,7 +242,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntentNow(intent: Intent?) {
-        if (intent == null) return
+        // 看片版不收链接、不上传
+        if (intent == null || ViewerMode.active) return
         if (intent.getBooleanExtra(EXTRA_OPEN_TRANSFERS, false)) {
             PikoApplication.instance.services.requestOpenTransfers()
             return

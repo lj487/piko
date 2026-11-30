@@ -31,6 +31,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import dev.piko.shared.media.player.isPlayerSubtitleName
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.platform.LocalPikoPlatform
 import kotlinx.coroutines.Dispatchers
@@ -179,7 +180,7 @@ fun MediampVideoPlayerScreen(
     var listenMode by rememberSaveable(initialFileId) { mutableStateOf(false) }
     val showListen = !state.isImage && (state.isAudioFile || listenMode)
 
-    LaunchedEffect(initialFileId) {
+    if (ViewerMode.active) ViewerPlaylistEffect(state, driveRepo, remember(initialFileId) { ViewerMode.data?.queue.orEmpty() }) else LaunchedEffect(initialFileId) {
         val siblings = driveRepo.siblingMedia(initialFileId)
         siblingVideos = siblings.videos
         state.playlist = playlistOf(siblingVideos, app.sessionManager, siblings.subtitles, currentFileId = initialFileId)
@@ -559,6 +560,10 @@ fun MediampVideoPlayerScreen(
             } else {
                 MpvVideoSurface(backend, Modifier.fillMaxSize())
 
+                if (ViewerMode.active) {
+                    TvPlayerControls(state, onExit = onBackClick)
+                    return@Box
+                }
                 val platform = LocalPikoPlatform.current
                 val scrubFrameCache = rememberScrubFrameCache(
                     state = state,

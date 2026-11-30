@@ -43,6 +43,7 @@ cmpNavigation3 = "1.2.0"
 cmpMaterialIcons = "1.7.3"
 mediamp = "0.5.3"
 libmpv = "1.0.0"
+zxing = "3.5.3"
 
 junit = "4.13.2"
 # 测试 APK 与应用同进程，AGP 把 androidTest 的传递依赖严格钉到应用运行时类路径的版本。
@@ -71,6 +72,7 @@ cmp-material-icons-extended = { module = "org.jetbrains.compose.material:materia
 pikpak-kotlin = { module = "io.github.nihildigit:pikpak-kotlin", version.ref = "pikpakSdk" }
 windows-touch = { module = "dev.nihildigit:compose-windows-touch", version.ref = "windowsTouch" }
 mediamp-all = { module = "org.openani.mediamp:mediamp-all", version.ref = "mediamp" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 libmpv-android = { module = "dev.jdtech.mpv:libmpv", version.ref = "libmpv" }
 mediamp-source-ktxio = { module = "org.openani.mediamp:mediamp-source-ktxio", version.ref = "mediamp" }
 

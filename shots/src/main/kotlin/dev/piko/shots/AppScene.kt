@@ -484,7 +484,14 @@ class AppScene private constructor(
                             PlayerPreview(env, mode, player, platform)
                         } else {
                             CompositionLocalProvider(LocalWindowCaption provides if (caption) ShotWindowCaption else null) {
-                                PikoApp(env.services, platform, Appearance(mode = mode), host)
+                                if (System.getenv("PIKO_SHOT_TV") == "1") {
+                                    dev.piko.ui.viewer.tv.TvApp(
+                                        env.services, platform, Appearance(mode = dev.piko.ui.theme.ThemeMode.DARK),
+                                        qr = { dev.piko.ui.viewer.tv.TvQr(21) { x, y -> (x * 7 + y * 3) % 2 == 0 } },
+                                    ) { screen, _ -> androidx.compose.material3.Text("播放 ${screen.fileName}") }
+                                } else {
+                                    PikoApp(env.services, platform, Appearance(mode = mode), host)
+                                }
                             }
                         }
                     }

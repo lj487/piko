@@ -3,7 +3,8 @@
 个人自用的修改版，改自 [NihilDigit/piko](https://github.com/NihilDigit/piko) 的 `84e41cd`（2026-11-28），之后只挑有用的提交，见 [UPSTREAM.md](UPSTREAM.md)。原作者与许可证不变：AGPL-3.0-or-later，见 [LICENSE](../LICENSE)。
 本分支（`viewer`）的全部改动都公开在这里，不代表原作者；用这个版本遇到的问题请不要去找原作者。
 
-只有 iOS 入口会打开看片版（`IosServices.kt` 里设置 `ViewerMode.gate`）；其他平台的行为不变。
+三个入口都打开看片版：iOS（`IosServices.kt`）、Windows 桌面（`desktopApp/.../Main.kt`）、安卓电视（`app/.../PikoApplication.kt`），
+都在最前面设 `ViewerMode.gate`，再把带闸门的客户端交给 `PikoClientManager`；没交就直接报错，不会用没有闸门的。
 
 ## 改了什么
 
@@ -37,6 +38,24 @@
   车给的定位不带速度误差时，再用十几秒的位置变化核一遍才认。用了系统内部字段，系统换了名字就降到每秒约两张。来源见 [THIRD-PARTY-CARPLAY.md](THIRD-PARTY-CARPLAY.md)。
 - **投屏**：AirPlay 到电视时换成网盘直链（mp4、m4v、mov 原画），收回来换回本机地址接着放。转码流和别的格式投不了；外挂字幕投不过去。
 - **请求放慢**：每秒最多 8 个。
+
+## Windows 和电视
+
+- **共用**：闸门客户端 `JvmGatedClients.kt`，数据装配 `ViewerStart.kt`；观看记录、连续播放写在共用的 `PlayerScreenState`，
+  按人物页顺序接着放和逐部找字幕在 `ViewerPlaylist.kt`。没有开屏验证、车载。都不更新、不收链接、不上传。
+- **Windows**：名字 PikoViewer，数据在 `~/.piko-viewer`（免安装版在程序目录的 `data`），和原版互不影响。播放器和字幕是原版的 mpv。
+- **电视**（`ui/.../ui/viewer/tv/`、`TvPlayerControls.kt`）：包名 `dev.piko.viewer`，安卓 8 以上，只用遥控器。打开就是人物海报；
+  播放时左右快进退、确认键暂停、上下键出控制条，能切字幕、音轨、画质（含原画）、倍速和列表。扫码或账号密码登录。界面里没有删除。
+- **测试**：`JvmGatedClientsTest`（真实 SDK 走一遍，写操作一个都发不出）、两边的 `ViewerEntryTest`、`ViewerPlaylistTest`、`TvPlayerKeysTest`。
+
+本机编（JDK 25，安卓要 SDK 37.1）：
+
+```powershell
+./gradlew :desktopApp:createReleaseDistributable :desktopApp:packageReleaseMsi "-PpikoDesktopVersion=<版本>"
+./gradlew :app:testDebugUnitTest :app:assembleRelease   # 没给正式密钥时用本机调试密钥签
+```
+
+PATH 里有带引号的条目时安卓单测的进程起不来，换成干净的 PATH 再跑。
 
 ## 构建
 

@@ -34,6 +34,7 @@
 - `Destinations.kt`：`MainTab` 多了人物、最近两页；`MainTab.shown`、`home`、`inBar` 决定导航栏和第一页。
 - `MainShellViews.kt`、`PikoMainScaffold.kt`：标签页内容和人物页交给 `ViewerTab`、`ViewerPersonScreen`。
 - `ProfileScreen.kt`：`viewerRows` 换掉用不上的两组入口。
+- 桌面 `Main.kt`、安卓 `PikoApplication.kt`：同样设闸门并传 `gated`；`PlayerScreenState.kt`、`VideoPlayerWindow.kt`、`MediampVideoPlayerScreen.kt` 各有一两行接看片版；`MainActivity.kt` 换成 `TvApp`。
 - `IosServices.kt`：设 `ViewerMode.gate`（闸门）和 `ViewerMode.data`。**没设闸门就不是看片版，合并时这一行不能丢。**
 - 其余用 `ViewerMode.active` 判断的地方：`grep -rn ViewerMode --include=*.kt`。
 

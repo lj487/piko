@@ -117,7 +117,8 @@ class AndroidPikoPlatform(
 
     // 开屏检查时才建，不挡 Application.onCreate
     private val lazyUpdater by lazy(updater)
-    override val updater: AppUpdateService get() = lazyUpdater
+    // 看片版不更新：原版的更新会把它换成原版
+    override val updater: AppUpdateService? get() = if (dev.piko.shared.viewer.ViewerMode.active) null else lazyUpdater
 
     override val supportsDynamicColor: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 

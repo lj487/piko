@@ -50,32 +50,57 @@ private enum NowPlayingRate {
     }
 }
 
-/// 系统来取封面的次数：取一次就是真的传出去一张。
+/// 系统来取封面的次数和要的大小：取一次就是真的传出去一张。
 private final class DeliveryCount: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
+    private var largest = CGSize.zero
 
-    func add() {
+    func add(_ size: CGSize) {
         lock.lock()
         count += 1
+        if size.width * size.height > largest.width * largest.height { largest = size }
         lock.unlock()
     }
 
-    func take() -> Int {
+    func take() -> (count: Int, size: CGSize) {
         lock.lock()
         defer {
             count = 0
+            largest = .zero
             lock.unlock()
         }
-        return count
+        return (count, largest)
+    }
+}
+
+/// 送上车屏的画面形状。
+private enum CarShape: Int, CaseIterable {
+    case whole, fill, wide
+
+    var title: String {
+        switch self {
+        case .whole: return "完整画面（方形，留黑边）"
+        case .fill: return "铺满方形（裁两边）"
+        case .wide: return "宽屏 16:9"
+        }
+    }
+
+    func canvas(_ side: CGFloat) -> CGSize {
+        self == .wide ? CGSize(width: side, height: (side * 9 / 16).rounded()) : CGSize(width: side, height: side)
     }
 }
 
 private final class CarSession: NSObject, CLLocationManagerDelegate {
     private static let pictureKey = "viewer.carPicture"
+    private static let sizeKey = "viewer.carSize"
+    private static let shapeKey = "viewer.carShape"
+    private static let sizes = [600, 900, 1200]
     private static let framesPerSecond = 24.0
-    private static let side: CGFloat = 600
     private static let skipSeconds = 15.0
+    /// 播放器这么久没给新画面（后台、锁屏时系统会停掉），改成自己从文件里取
+    private static let silentSeconds = 0.7
+    private static let pausedLocationSeconds = 300.0
 
     private let player: AVPlayer
     private weak var controller: AVPlayerViewController?
@@ -100,9 +125,16 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
     private var orientation = CGImagePropertyOrientation.up
     private let renderQueue = DispatchQueue(label: "piko.car.render", qos: .userInitiated)
     private let context = CIContext()
+    /// 在后台系统不让用显卡，用处理器画
+    private let backgroundContext = CIContext(options: [.useSoftwareRenderer: true])
     private var rendering = false
+    private var generator: AVAssetImageGenerator?
+    private var generatorRetryAt = 0.0
+    private var lastOutputAt = 0.0
     private let delivered = DeliveryCount()
     private var deliveredPerSecond = 0
+    private var requestedSize = CGSize.zero
+    private var pausedSince: Double?
 
     private var location: CLLocationManager?
     private var askedLocation = false
@@ -297,8 +329,8 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         // 没在送画面时只放封面，不留着最后一帧
         if let image = (frameTimer != nil ? lastFrame : nil) ?? cover {
             let counter = delivered
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
-                counter.add()
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { size in
+                counter.add(size)
                 return image
             }
         }
@@ -331,9 +363,25 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         set { UserDefaults.standard.set(newValue, forKey: Self.pictureKey) }
     }
 
+    private var side: CGFloat {
+        let saved = UserDefaults.standard.integer(forKey: Self.sizeKey)
+        return CGFloat(Self.sizes.contains(saved) ? saved : 900)
+    }
+
+    private var shape: CarShape {
+        CarShape(rawValue: UserDefaults.standard.integer(forKey: Self.shapeKey)) ?? .whole
+    }
+
     private func slowTick() {
         guard !stopped else { return }
-        deliveredPerSecond = delivered.take()
+        let taken = delivered.take()
+        deliveredPerSecond = taken.count
+        if taken.count > 0 { requestedSize = taken.size }
+        if player.rate == 0 {
+            if pausedSince == nil { pausedSince = CACurrentMediaTime() }
+        } else {
+            pausedSince = nil
+        }
         checkExternal()
         evaluate()
         if frameTimer == nil { publish() }
@@ -349,14 +397,14 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         host.externalPlayback(active: now)
     }
 
-    /// 连着 CarPlay、开着开关、应用在前台、没投出去、确认停住，缺一样都不送。
+    /// 连着 CarPlay、开着开关、没投出去、确认停住，就送。前台、小窗、后台都一样。
     private func evaluate() {
         guard !stopped else { return }
-        let wanted = carConnected && pictureWanted
+        // 暂停久了就不再占着定位
+        let idle = pausedSince.map { CACurrentMediaTime() - $0 > Self.pausedLocationSeconds } ?? false
+        let wanted = carConnected && pictureWanted && !idle
         if wanted { startLocation() } else { stopLocation() }
-        let ready = wanted && UIApplication.shared.applicationState == .active && !external
-            && host.parked(now: CACurrentMediaTime())
-        if ready { startFrames() } else { stopFrames() }
+        if wanted && !external && host.parked(now: CACurrentMediaTime()) { startFrames() } else { stopFrames() }
     }
 
     private func startFrames() {
@@ -371,9 +419,7 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
 
     private func stopFrames() {
         lastFrame = nil
-        if let output, let outputItem { outputItem.remove(output) }
-        output = nil
-        outputItem = nil
+        dropOutput()
         guard let timer = frameTimer else { return }
         timer.cancel()
         frameTimer = nil
@@ -381,15 +427,26 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         publish(fast: true)
     }
 
+    private func dropOutput() {
+        if let output, let outputItem { outputItem.remove(output) }
+        output = nil
+        outputItem = nil
+        generator?.cancelAllCGImageGeneration()
+        generator = nil
+    }
+
     private func attachOutput() {
         guard let item = player.currentItem, item.status == .readyToPlay, item !== outputItem else { return }
-        if let output, let outputItem { outputItem.remove(output) }
+        dropOutput()
+        let side = self.side
         let track = item.tracks.compactMap { $0.assetTrack }.first { $0.mediaType == .video }
         let size = track?.naturalSize ?? item.presentationSize
         orientation = Self.orientation(of: track?.preferredTransform ?? .identity)
         var attributes: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
         if size.width > 0, size.height > 0 {
-            let scale = min(1, Self.side / max(size.width, size.height))
+            // 铺满要按短边够大来取
+            let reference = shape == .fill ? min(size.width, size.height) : max(size.width, size.height)
+            let scale = min(1, side / reference)
             attributes[kCVPixelBufferWidthKey as String] = max(2, Int((size.width * scale).rounded()))
             attributes[kCVPixelBufferHeightKey as String] = max(2, Int((size.height * scale).rounded()))
         }
@@ -397,6 +454,19 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         item.add(next)
         output = next
         outputItem = item
+        lastOutputAt = CACurrentMediaTime()
+        generatorRetryAt = 0
+        // 转码流（m3u8）没法单独取画面
+        if let asset = item.asset as? AVURLAsset,
+           asset.url.isFileURL || ["mp4", "m4v", "mov"].contains(asset.url.pathExtension.lowercased()) {
+            let maker = AVAssetImageGenerator(asset: asset)
+            maker.appliesPreferredTrackTransform = true
+            let limit = shape == .fill ? side * 2 : side
+            maker.maximumSize = CGSize(width: limit, height: limit)
+            maker.requestedTimeToleranceBefore = CMTime(seconds: 0.15, preferredTimescale: 600)
+            maker.requestedTimeToleranceAfter = CMTime(seconds: 0.15, preferredTimescale: 600)
+            generator = maker
+        }
     }
 
     /// 手机竖着拍的视频存成横的，方向记在变换里。
@@ -412,70 +482,92 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
     private func frameTick() {
         guard !stopped, frameTimer != nil else { return }
         let now = CACurrentMediaTime()
-        guard host.parked(now: now), UIApplication.shared.applicationState == .active, !external else {
+        guard host.parked(now: now), !external else {
             evaluate()
             return
         }
         attachOutput()
         guard !rendering, let output else { return }
-        let time = output.itemTime(forHostTime: now)
-        guard output.hasNewPixelBuffer(forItemTime: time),
-              let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return }
-        rendering = true
         let text = host.subtitleText()
+        let canvas = shape.canvas(side)
+        let fill = shape == .fill
         let direction = orientation
-        renderQueue.async { [weak self] in
-            let image = self?.render(buffer, direction, text)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.rendering = false
-                guard !self.stopped, self.frameTimer != nil, let image else { return }
-                self.lastFrame = image
-                self.publish(fast: true)
+        let painter = UIApplication.shared.applicationState == .background ? backgroundContext : context
+        let time = output.itemTime(forHostTime: now)
+        if output.hasNewPixelBuffer(forItemTime: time),
+           let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
+            lastOutputAt = now
+            rendering = true
+            renderQueue.async { [weak self] in
+                let image = CIImage(cvPixelBuffer: buffer).oriented(direction)
+                let frame = painter.createCGImage(image, from: image.extent).map { CarSession.compose($0, canvas, fill, text) }
+                DispatchQueue.main.async { self?.finish(frame) }
+            }
+        } else if let generator, player.rate > 0, now - lastOutputAt > Self.silentSeconds, now >= generatorRetryAt {
+            rendering = true
+            let request = [NSValue(time: player.currentTime())]
+            generator.generateCGImagesAsynchronously(forTimes: request) { [weak self] _, picture, _, _, _ in
+                let frame = picture.map { CarSession.compose($0, canvas, fill, text) }
+                DispatchQueue.main.async {
+                    // 取不到就过几秒再试
+                    if frame == nil { self?.generatorRetryAt = CACurrentMediaTime() + 5 }
+                    self?.finish(frame)
+                }
             }
         }
     }
 
-    /// 方形黑底，画面按比例放中间，字幕放最下面（横的视频正好在黑边里）。
-    private func render(_ buffer: CVPixelBuffer, _ direction: CGImagePropertyOrientation, _ text: String?) -> UIImage? {
-        let side = Self.side
-        var image = CIImage(cvPixelBuffer: buffer).oriented(direction)
-        let longest = max(image.extent.width, image.extent.height)
-        guard longest > 0 else { return nil }
-        let scale = side / longest
-        image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let cut = context.createCGImage(image, from: image.extent) else { return nil }
-        let size = CGSize(width: cut.width, height: cut.height)
+    private func finish(_ frame: UIImage?) {
+        rendering = false
+        // 画这一帧的时候车可能动了
+        guard !stopped, frameTimer != nil, let frame, host.parked(now: CACurrentMediaTime()) else { return }
+        lastFrame = frame
+        publish(fast: true)
+    }
+
+    /// 黑底，画面按比例放中间或铺满，字幕放最下面（方形完整画面时正好在黑边里）。
+    private static func compose(_ picture: CGImage, _ canvas: CGSize, _ fill: Bool, _ text: String?) -> UIImage {
+        let width = CGFloat(max(1, picture.width))
+        let height = CGFloat(max(1, picture.height))
+        let across = canvas.width / width
+        let down = canvas.height / height
+        let scale = fill ? max(across, down) : min(across, down)
+        let size = CGSize(width: width * scale, height: height * scale)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
-        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { drawing in
+        return UIGraphicsImageRenderer(size: canvas, format: format).image { drawing in
             UIColor.black.setFill()
-            drawing.fill(CGRect(x: 0, y: 0, width: side, height: side))
-            UIImage(cgImage: cut).draw(in: CGRect(x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height))
-            if let text, !text.isEmpty { Self.draw(text, side: side) }
+            drawing.fill(CGRect(origin: .zero, size: canvas))
+            UIImage(cgImage: picture).draw(in: CGRect(
+                x: (canvas.width - size.width) / 2,
+                y: (canvas.height - size.height) / 2,
+                width: size.width,
+                height: size.height
+            ))
+            if let text, !text.isEmpty { draw(text, canvas) }
         }
     }
 
-    private static func draw(_ text: String, side: CGFloat) {
+    private static func draw(_ text: String, _ canvas: CGSize) {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 34, weight: .semibold),
+            .font: UIFont.systemFont(ofSize: canvas.width * 0.057, weight: .semibold),
             .foregroundColor: UIColor.white,
             .strokeColor: UIColor.black,
             .strokeWidth: -3.0,
             .paragraphStyle: style,
         ]
         let line = NSAttributedString(string: text, attributes: attributes)
-        let width = side - 24
+        let width = canvas.width - 24
         let height = min(line.boundingRect(
-            with: CGSize(width: width, height: side / 2),
+            with: CGSize(width: width, height: canvas.height / 2),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             context: nil
-        ).height.rounded(.up), side / 2)
+        ).height.rounded(.up), canvas.height / 2)
         line.draw(
-            with: CGRect(x: 12, y: side - height - 10, width: width, height: height),
+            with: CGRect(x: 12, y: canvas.height - height - 10, width: width, height: height),
             options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
             context: nil
         )
@@ -494,6 +586,11 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         manager.distanceFilter = kCLDistanceFilterNone
         manager.activityType = .automotiveNavigation
         manager.pausesLocationUpdatesAutomatically = false
+        // 小窗和后台也要知道车停没停。没声明后台定位时打开它会闪退
+        if (Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("location") == true {
+            manager.allowsBackgroundLocationUpdates = true
+            manager.showsBackgroundLocationIndicator = true
+        }
         location = manager
         startUpdates(manager)
     }
@@ -570,7 +667,25 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
             self.updateButton()
         }
         let status = UIAction(title: state, attributes: .disabled) { _ in }
-        button.menu = UIMenu(title: "", children: [toggle, status])
+        let nowSize = Int(side)
+        let sizes = UIMenu(title: "清晰度", children: Self.sizes.map { size in
+            UIAction(title: size == nowSize ? "✓ \(size)" : "\(size)") { [weak self] _ in self?.choose(size, for: CarSession.sizeKey) }
+        })
+        let nowShape = shape
+        let shapes = UIMenu(title: "画面", children: CarShape.allCases.map { item in
+            UIAction(title: item == nowShape ? "✓ " + item.title : item.title) { [weak self] _ in
+                self?.choose(item.rawValue, for: CarSession.shapeKey)
+            }
+        })
+        button.menu = UIMenu(title: "", children: [toggle, sizes, shapes, status])
+    }
+
+    private func choose(_ value: Int, for key: String) {
+        UserDefaults.standard.set(value, forKey: key)
+        // 换了大小或形状，重新取画面
+        dropOutput()
+        buttonState = ""
+        updateButton()
     }
 
     private func stateText() -> String {
@@ -584,7 +699,8 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         guard location.accuracyAuthorization == .fullAccuracy else { return "要打开“精确位置”，现在只放封面" }
         if external { return "正在投屏，不送小画面" }
         if frameTimer != nil {
-            return NowPlayingRate.canSkip ? "已停住，系统每秒收 \(deliveredPerSecond) 张" : "已停住；这个系统版本只能每秒约 2 张"
+            let size = requestedSize == .zero ? "" : "，要 \(Int(requestedSize.width))×\(Int(requestedSize.height))"
+            return (NowPlayingRate.canSkip ? "已停住，系统每秒收 \(deliveredPerSecond) 张" : "已停住；这个系统版本只能每秒约 2 张") + size
         }
         let left = Int(host.secondsUntilParked(now: CACurrentMediaTime()))
         return left > 0 ? "停住了，再等 \(left) 秒" : "在走或定位不准，只放封面"

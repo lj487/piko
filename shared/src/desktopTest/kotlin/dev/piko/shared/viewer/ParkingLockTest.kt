@@ -24,8 +24,8 @@ class ParkingLockTest {
     }
 
     @Test
-    fun `it opens only after two still minutes`() {
-        feed(120)
+    fun `it opens only after ten still seconds`() {
+        feed(10)
         assertFalse(lock.isParked(now))
         assertEquals(2, lock.secondsLeft(now))
         feed(1)
@@ -34,22 +34,22 @@ class ParkingLockTest {
     }
 
     @Test
-    fun `a red light does not open it`() {
+    fun `a short stop does not open it`() {
         feed(30, speed = 12.0)
-        feed(90)
+        feed(9)
         assertFalse(lock.isParked(now))
         feed(5, speed = 8.0)
-        feed(119)
+        feed(9)
         assertFalse(lock.isParked(now))
     }
 
     @Test
     fun `moving locks at once and the wait starts over`() {
-        feed(130)
+        feed(20)
         assertTrue(lock.isParked(now))
         feed(1, speed = 2.1)
         assertFalse(lock.isParked(now))
-        feed(120)
+        feed(10)
         assertFalse(lock.isParked(now))
         feed(1)
         assertTrue(lock.isParked(now))
@@ -61,18 +61,18 @@ class ParkingLockTest {
         feed(3, speed = 1.5)
         assertTrue(lock.isParked(now))
         feed(1, speed = 5.0)
-        feed(100)
+        feed(8)
         feed(1, speed = 1.5)
-        feed(100)
+        feed(8)
         assertFalse(lock.isParked(now))
     }
 
     @Test
     fun `losing the position closes it`() {
         feed(130)
-        assertTrue(lock.isParked(now + 5.0))
-        assertFalse(lock.isParked(now + 5.1))
-        now += 6.0
+        assertTrue(lock.isParked(now + 8.0))
+        assertFalse(lock.isParked(now + 8.1))
+        now += 9.0
         feed(1)
         assertFalse(lock.isParked(now))
     }
@@ -80,10 +80,10 @@ class ParkingLockTest {
     @Test
     fun `readings that cannot be trusted do not count`() {
         feed(130)
-        feed(6, speed = -1.0)
+        feed(9, speed = -1.0)
         assertFalse(lock.isParked(now))
         lock.reset()
-        feed(200, error = 1.6)
+        feed(200, error = 2.6)
         assertFalse(lock.isParked(now))
         feed(200, error = -1.0)
         assertFalse(lock.isParked(now))

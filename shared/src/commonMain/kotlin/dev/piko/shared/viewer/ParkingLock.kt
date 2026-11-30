@@ -3,7 +3,7 @@ package dev.piko.shared.viewer
 /**
  * 车屏小画面的停车锁：只有确认车停住了才放画面，拿不准一律不放。没有关掉它的开关。
  *
- * - 一有速度就锁，要连续停满 [STILL_SECONDS] 秒才开，等红灯一般不会开；
+ * - 一有速度就锁，连续停满 [STILL_SECONDS] 秒才开；
  * - 没有精确定位、定位不新、速度读不出或误差大，都不算停住；中断超过 [GAP_SECONDS] 秒就重新数。
  */
 class ParkingLock {
@@ -20,7 +20,7 @@ class ParkingLock {
             reset()
             return
         }
-        val fresh = ageSeconds >= -1.0 && ageSeconds <= GAP_SECONDS
+        val fresh = ageSeconds >= -1.0 && ageSeconds <= MAX_AGE_SECONDS
         if (!fresh || !(speed >= 0.0) || !(speedAccuracy >= 0.0) || speedAccuracy > MAX_SPEED_ERROR) return
         val last = lastGood
         if (last == null || now - last > GAP_SECONDS || now < last) reset()
@@ -62,8 +62,9 @@ class ParkingLock {
     }
 
     companion object {
-        const val STILL_SECONDS = 120.0
-        const val GAP_SECONDS = 5.0
+        const val STILL_SECONDS = 10.0
+        const val GAP_SECONDS = 8.0
+        const val MAX_AGE_SECONDS = 5.0
 
         /** 7.2 公里每小时 */
         const val MOVING_SPEED = 2.0
@@ -71,7 +72,7 @@ class ParkingLock {
         /** 3.6 公里每小时 */
         const val STILL_SPEED = 1.0
 
-        /** 5.4 公里每小时 */
-        const val MAX_SPEED_ERROR = 1.5
+        /** 9 公里每小时 */
+        const val MAX_SPEED_ERROR = 2.5
     }
 }

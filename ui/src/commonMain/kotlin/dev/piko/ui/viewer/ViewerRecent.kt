@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 
 private const val ROW_ITEMS = 30
 
-/** 最近：接着看、看过的（这台手机上的记录）、最近添加（索引里的）。 */
+/** 最近：接着看、看过的（这台设备上的记录）、最近添加（索引里的）。 */
 @Composable
 internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, List<FileStat>) -> Unit) {
     val client by LocalPikoServices.current.clientManager.currentClient.collectAsStateWithLifecycle()
@@ -91,7 +91,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
         if (resume.isEmpty() && seen.isEmpty() && added.isEmpty()) {
             PikoEmptyState(
                 title = tr("还没有看过的", "Nothing watched yet", "まだ視聴履歴がありません", "아직 본 것이 없습니다", "還沒有看過的"),
-                description = tr("看过的会记在这台手机上", "What you watch is kept on this phone only", "視聴履歴はこの端末にだけ保存されます", "시청 기록은 이 기기에만 저장됩니다", "看過的會記在這台手機上"),
+                description = tr("看过的会记在这台设备上", "What you watch is kept on this device only", "視聴履歴はこの端末にだけ保存されます", "시청 기록은 이 기기에만 저장됩니다", "看過的會記在這台裝置上"),
                 modifier = Modifier.padding(padding).fillMaxSize(),
             )
             return@PikoScaffold
@@ -133,7 +133,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
         PikoDialog(
             onDismissRequest = { forgetting = null },
             title = { Text(tr("从观看记录里去掉？", "Remove from history?", "履歴から削除しますか？", "기록에서 삭제할까요?", "從觀看記錄裡去掉？")) },
-            text = { Text(tr("只去掉这台手机上的记录，不动网盘里的视频。", "Only this phone's record is removed. The video stays in the drive.", "この端末の記録だけを削除します。動画は残ります。", "이 기기의 기록만 삭제됩니다. 동영상은 그대로입니다.", "只去掉這台手機上的記錄，不動網盤裡的影片。")) },
+            text = { Text(tr("只去掉这台设备上的记录，不动网盘里的视频。", "Only this phone's record is removed. The video stays in the drive.", "この端末の記録だけを削除します。動画は残ります。", "이 기기의 기록만 삭제됩니다. 동영상은 그대로입니다.", "只去掉這台裝置上的記錄，不動網盤裡的影片。")) },
             confirmButton = {
                 PikoDialogConfirm(tr("去掉", "Remove", "削除", "삭제", "去掉"), onClick = {
                     data.history.forget(entry.fileId)

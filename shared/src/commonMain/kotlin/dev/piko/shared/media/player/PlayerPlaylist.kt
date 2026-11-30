@@ -226,7 +226,7 @@ private const val OTHER_SECTION_KEY = "other"
 private fun stemOf(name: String): String = name.substringBeforeLast('.').ifEmpty { name }
 
 /** 解析器认不出的文件用它：剥掉公共前后缀，剩下能区分彼此的那一段。 */
-internal fun distinctLabels(names: List<String>): List<String> =
+fun distinctLabels(names: List<String>): List<String> =
     names.zip(distinctSpans(names)) { name, span ->
         val stem = stemOf(name)
         val middle = span?.let { name.substring(it) } ?: stem

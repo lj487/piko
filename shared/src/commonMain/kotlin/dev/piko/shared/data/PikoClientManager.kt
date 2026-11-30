@@ -6,6 +6,7 @@ import dev.piko.shared.log.logFailure
 import dev.piko.shared.state.PhoneLoginFormat
 import dev.piko.shared.util.PikoLock
 import dev.piko.shared.util.withPikoLock
+import dev.piko.shared.viewer.ViewerMode
 import io.github.nihildigit.pikpak.AuthClientProfile
 import io.github.nihildigit.pikpak.DeviceAuthorization
 import io.github.nihildigit.pikpak.DeviceAuthorizationException
@@ -211,6 +212,8 @@ class PikoClientManager(
     private var reconnectJob: Job? = null
 
     init {
+        // 看片版绝不能用 SDK 自建的、没有闸门的客户端
+        check(!ViewerMode.active || gated != null || httpClient != null) { "看片版没有接上闸门" }
         if (restoreLocallyImmediately) {
             val client = runBlocking(Dispatchers.IO) { restoreLocalAccount() }
             if (client != null) scope.launch { validateRestoredClient(client) }

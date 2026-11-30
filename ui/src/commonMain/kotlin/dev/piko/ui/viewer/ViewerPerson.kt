@@ -48,7 +48,7 @@ import dev.piko.ui.components.iconBarItem
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
 
-/** 一个人的全部视频，不管文件在哪个文件夹。先显示手机上存着的，再换成网盘现在的。 */
+/** 一个人的全部视频，不管文件在哪个文件夹。先显示已存着的，再换成网盘现在的。 */
 @Composable
 fun ViewerPersonScreen(
     personId: String,

@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
@@ -53,7 +54,19 @@ import dev.piko.ui.screens.drive.PosterCard
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.imageThumbnailUrlOf
 
-/** 竖版海报的网格，手机上一行三张。 */
+/** 手机上一行三张；窗口越宽海报越大。 */
+private object PosterCells : GridCells {
+    override fun Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
+        val least = when {
+            availableSize < 600.dp.roundToPx() -> 108.dp
+            availableSize < 1000.dp.roundToPx() -> 140.dp
+            else -> 168.dp
+        }
+        return with(GridCells.Adaptive(least)) { calculateCrossAxisCellSizes(availableSize, spacing) }
+    }
+}
+
+/** 竖版海报的网格。 */
 @Composable
 internal fun PosterGrid(
     padding: PaddingValues,
@@ -61,7 +74,7 @@ internal fun PosterGrid(
     content: LazyGridScope.() -> Unit,
 ) {
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(108.dp),
+        columns = PosterCells,
         state = state,
         contentPadding = PaddingValues(12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

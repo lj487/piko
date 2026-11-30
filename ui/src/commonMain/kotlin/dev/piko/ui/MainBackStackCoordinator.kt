@@ -151,6 +151,7 @@ internal class MainBackStackCoordinator(
             videoPlayer.openImage.invoke(ImageViewerRequest(images = imagePeers, initialIndex = startIndex))
             return
         }
+        dev.piko.shared.viewer.ViewerMode.data?.queue = playlist
         when (videoPlayer) {
             is VideoPlayerHost.InApp -> backStack.add(Screen.VideoPlayer(file.id, file.name, localPath, startMillis))
             is VideoPlayerHost.Detached -> videoPlayer.open(VideoPlayerRequest(file.id, file.name, localPath, playlist, startMillis))

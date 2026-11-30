@@ -11,10 +11,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.Volatile
 import kotlin.time.Clock
 import kotlin.time.Instant
 
-/** 打开应用要先验证的那把锁，由 iOS 入口实现。 */
+/** 打开应用要先验证的那把锁，由 iOS 入口实现；别的平台没有。 */
 interface ViewerLock {
     val enabled: Boolean
 
@@ -50,6 +51,11 @@ class ViewerData(
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
     private val opening = Mutex()
+
+    /** 从哪一页开始放的，那一页的视频和顺序；播放器照它接着放。 */
+    @Volatile
+    var queue: List<FileStat> = emptyList()
+
     val problems = ViewerProblems(now)
     val history = WatchHistory(kept, scope, now)
     val settings = ViewerSettings(kept, scope)

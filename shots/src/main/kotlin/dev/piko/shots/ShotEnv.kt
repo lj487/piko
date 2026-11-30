@@ -17,6 +17,9 @@ import dev.piko.shared.download.PikoDownloadCoordinator
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.media.FileClipCache
 import dev.piko.shared.media.PikoMediaRepository
+import dev.piko.shared.viewer.ViewOnlyGate
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.startViewerData
 import dev.piko.ui.PikoServices
 import dev.piko.ui.platform.DiskSpace
 import dev.piko.ui.platform.DownloadLocationPicker
@@ -245,6 +248,17 @@ class ShotEnv(
 
     init {
         logInstalled
+        // 看片版：PIKO_SHOT_VIEWER=1 时带闸门、按人物文件夹列出，看人物、最近和人物页
+        val viewer = System.getenv("PIKO_SHOT_VIEWER") == "1"
+        if (viewer) {
+            ViewerMode.gate = ViewOnlyGate()
+            val root = server.addFolder("按人物")
+            server.addFolder("_待删除")
+            for (i in 1..24) {
+                val person = server.addFolder("人物 %02d".format(i), parentId = root.id)
+                for (n in 1..6) server.addFile("影片 %02d-%d.mp4".format(i, n), 900 * MB, parentId = person.id)
+            }
+        }
         val clientManager = PikoClientManager(MemorySessionStore(ACCOUNT, login), scope, server.httpClient())
         val media = PikoMediaRepository(clientManager, preferences, clipCache = FileClipCache(File(dir, "clip-cache")))
         services = PikoServices(
@@ -262,6 +276,15 @@ class ShotEnv(
             uploadSources = DesktopPikoUploadSources(),
             cacheStore = FilePikoCacheStore(File(dir, "cache").path),
         )
+        if (viewer) {
+            startViewerData(
+                clientManager,
+                { services.driveRepository },
+                FilePikoCacheStore(File(dir, "viewer-cache").path),
+                FilePikoCacheStore(File(dir, "viewer").path),
+                scope,
+            )
+        }
     }
 
     override fun close() {

@@ -71,7 +71,7 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
             SettingsNavigationRow(
                 icon = Icons.Outlined.SwapVerticalCircle,
                 title = tr("下载任务", "Downloads", "ダウンロード", "다운로드", "下載任務"),
-                supporting = tr("存到这台手机上的视频", "Videos saved to this phone", "この端末に保存した動画", "이 기기에 저장한 동영상", "存到這台手機上的影片"),
+                supporting = tr("存到这台设备上的视频", "Videos saved to this device", "この端末に保存した動画", "이 기기에 저장한 동영상", "存到這台裝置上的影片"),
                 onClick = onOpenTransfers,
             )
             SettingsNavigationRow(
@@ -130,7 +130,7 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
             SettingsNavigationRow(
                 icon = Icons.Outlined.DeleteSweep,
                 title = tr("清空观看记录", "Clear watch history", "視聴履歴を消去", "시청 기록 지우기", "清空觀看記錄"),
-                supporting = tr("这台手机上有 ${history.size} 条", "${history.size} on this phone", "この端末に ${history.size} 件", "이 기기에 ${history.size}개", "這台手機上有 ${history.size} 條"),
+                supporting = tr("这台设备上有 ${history.size} 条", "${history.size} on this device", "この端末に ${history.size} 件", "이 기기에 ${history.size}개", "這台裝置上有 ${history.size} 條"),
                 onClick = { clearing = true },
                 trailingIcon = null,
                 enabled = history.isNotEmpty(),

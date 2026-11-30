@@ -21,6 +21,7 @@ import java.nio.file.Path
  *
  * 下载目录的默认值（`~/Downloads/Piko`）不跟着走：那是用户的文件，不是程序的数据。
  */
+// 看片版的根目录叫 ~/.piko-viewer，不和原版的 ~/.piko 共用
 object PikoHome {
     private class Resolved(val root: Path, val isDefault: Boolean, val portableFallback: PortableFallback? = null)
 
@@ -81,7 +82,7 @@ object PikoHome {
             return Path.of(it).toAbsolutePath().normalize()
         }
         if (isDefault && osName.startsWith("Windows", ignoreCase = true) && !localAppData.isNullOrBlank()) {
-            return Path.of(localAppData, "PikoCache", "download-cache").toAbsolutePath().normalize()
+            return Path.of(localAppData, "PikoViewerCache", "download-cache").toAbsolutePath().normalize()
         }
         return root.resolve("download-cache")
     }
@@ -90,7 +91,7 @@ object PikoHome {
         System.getProperty("piko.home")?.takeIf { it.isNotBlank() }?.let {
             return Resolved(Path.of(it).toAbsolutePath().normalize(), isDefault = false)
         }
-        val default = Path.of(System.getProperty("user.home"), ".piko")
+        val default = Path.of(System.getProperty("user.home"), ".piko-viewer")
         val portable = portableRoot() ?: return Resolved(default, isDefault = true)
         val problem = writeProblem(portable) ?: return Resolved(portable, isDefault = false)
         return Resolved(default, isDefault = true, portableFallback = PortableFallback(portable, problem))

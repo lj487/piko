@@ -13,6 +13,7 @@ import androidx.compose.runtime.snapshotFlow
 import dev.piko.data.auth.PlayerGestureDefaults
 import dev.piko.data.repository.isPlayableAudio
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.log.logFile
 import dev.piko.shared.media.AUTO_QUALITY
 import dev.piko.shared.media.MediaService
@@ -1031,6 +1032,7 @@ class PlayerScreenState(
             return
         }
         persistAsync(key, pos, dur)
+        recordWatched(id, currentTitle, pos, dur, last = urgent)
         val sessionClient = playbackAccountClient
         if (id.isNotBlank() && sessionClient != null) {
             repository.enqueuePlayHistory(
@@ -1382,7 +1384,8 @@ class PlayerScreenState(
                         client = sessionClient,
                     )
                 }
-                nextEntry?.let(::playEntry)
+                if (verified) recordWatched(id, currentTitle, dur, dur, last = true)
+                if (ViewerMode.data?.settings?.flow?.value?.playNext != false) nextEntry?.let(::playEntry)
             }
 
             is PlaybackBackendEvent.Error -> onPlaybackError(event.detail)
@@ -1549,6 +1552,7 @@ class PlayerScreenState(
                 val verified = hasVerifiedProgressForFile || (startedThisAttempt && resumePositionVerified)
                 if (verified) {
                     persist(positionKey, currentPosition(), currentDuration())
+                    recordWatched(fileId, title, currentPosition(), currentDuration(), last = false)
                 }
                 reportPlayPeriodic()
             }
@@ -1560,6 +1564,7 @@ class PlayerScreenState(
                     val pos = currentPosition()
                     val dur = currentDuration()
                     persist(positionKey, pos, dur)
+                    if (!released) recordWatched(fileId, title, pos, dur, last = true)
                     val sessionClient = playbackAccountClient
                     if (!released && !isImage && fileId.isNotBlank() && sessionClient != null) {
                         repository.enqueuePlayHistory(
@@ -1604,6 +1609,12 @@ class PlayerScreenState(
         durationMillis > 0L && positionMillis >= durationMillis - NEAR_END_MILLIS -> 0L
         positionMillis > MIN_PERSIST_MILLIS -> positionMillis
         else -> null
+    }
+
+    /** 看片版的观看记录，只存在本机。 */
+    private fun recordWatched(id: String, name: String, positionMillis: Long, durationMillis: Long, last: Boolean) {
+        if (isImage) return
+        ViewerMode.data?.history?.record(id, name, positionMillis, durationMillis, last)
     }
 
     private fun persistAsync(key: String, positionMillis: Long, durationMillis: Long) {
@@ -1900,7 +1911,12 @@ class PlayerScreenState(
         lateSubtitlesJob = scope.launch {
             val loaded = withTimeoutOrNull(LATE_PLAYLIST_WAIT_MILLIS) { snapshotFlow { isPlaylistLoaded }.first { it } }
             if (loaded != true || fileId != targetFileId || released) return@launch
-            val refs = currentEntry?.subtitles.orEmpty()
+            // 看片版换到下一部之后才去它的文件夹里找字幕，等一会
+            val refs = if (ViewerMode.active) {
+                withTimeoutOrNull(LATE_PLAYLIST_WAIT_MILLIS) { snapshotFlow { currentEntry?.subtitles.orEmpty() }.first { it.isNotEmpty() } }.orEmpty()
+            } else {
+                currentEntry?.subtitles.orEmpty()
+            }
             if (refs.isEmpty()) return@launch
             for (ref in refs) {
                 if (fileId != targetFileId || released) return@launch

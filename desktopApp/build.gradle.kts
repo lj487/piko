@@ -279,10 +279,11 @@ tasks.matching { it.name == "desktopProcessResources" || it.name == "assembleDes
     dependsOn(packageWindowsUpdateApplier)
 }
 
+// 看片版用自己的名字和标识，装在原版旁边，互不覆盖。
 // 升级唯一标识：换了它，已安装版本会被当成另一个产品。切勿修改。
 // 可覆写只为在本机测试 MSI 更新：另起一个产品，不碰已安装的 Piko
-val msiUpgradeUuid = providers.gradleProperty("pikoDesktopUpgradeUuid").getOrElse("6d8d332e-f0f4-4ee0-bc2d-fb3ebf3d4267")
-val desktopPackageName = providers.gradleProperty("pikoDesktopPackageName").getOrElse("Piko")
+val msiUpgradeUuid = providers.gradleProperty("pikoDesktopUpgradeUuid").getOrElse("3f0c9a52-7d1e-4b7a-9d5b-2a6f1c8e4d90")
+val desktopPackageName = providers.gradleProperty("pikoDesktopPackageName").getOrElse("PikoViewer")
 // 写进 HKCU 的名字（通知的 AUMID、打开方式的 ProgID、Capabilities）由它派生，见 ShellIdentity。测试包用包名，
 // 本机跑安装冒烟时不改、不删装着的 Piko 的登记；正式包不传，名字与发过的版本相同
 val shellId = desktopPackageName
@@ -363,7 +364,7 @@ compose.desktop {
             targetFormats(TargetFormat.Msi, TargetFormat.Dmg)
             packageName = desktopPackageName
             packageVersion = desktopPackageVersion
-            vendor = "NihilDigit"
+            vendor = "Piko Viewer (modified from NihilDigit/piko)"
             // jpackage 把它写进 exe 的 FileDescription，任务管理器与「默认应用」拿它当应用名显示，所以只写名字。
             // MSI 按 en-us 生成，数据库代码页 1252 容不下汉字，WiX 报 LGHT0311，也只能用 ASCII
             description = desktopPackageName

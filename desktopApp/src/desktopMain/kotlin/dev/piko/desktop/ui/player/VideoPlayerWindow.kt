@@ -106,6 +106,8 @@ import dev.piko.ui.screens.player.CustomizablePlayerTopBar
 import dev.piko.ui.screens.player.PlayerWindowActions
 import dev.piko.ui.screens.player.rememberScrubFrameCache
 import dev.piko.ui.screens.player.playlistOf
+import dev.piko.ui.screens.player.ViewerPlaylistEffect
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.screens.player.siblingMedia
 import dev.piko.ui.theme.Appearance
 import dev.piko.ui.theme.LocalWindowVisible
@@ -517,7 +519,7 @@ private fun VideoPlayerContent(
     }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(request, requestGeneration) {
+    if (ViewerMode.active) ViewerPlaylistEffect(state, services.driveRepository, request.playlist) else LaunchedEffect(request, requestGeneration) {
         // 主界面给的只有视频，字幕文件总要自己列一次目录取；传入 currentFileId 以在单文件队列时回落到当前文件夹队列
         val siblings = services.driveRepository.siblingMedia(request.fileId)
         if (siblingVideos.isEmpty()) siblingVideos = siblings.videos

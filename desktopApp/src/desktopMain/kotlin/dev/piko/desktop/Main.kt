@@ -29,6 +29,10 @@ import androidx.compose.ui.semantics.Role
 import dev.piko.ui.components.PikoDialog
 import dev.piko.ui.components.PikoDialogConfirm
 import dev.piko.shared.PikoHome
+import dev.piko.shared.network.createJvmGatedClients
+import dev.piko.shared.viewer.ViewOnlyGate
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.startViewerData
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -152,6 +156,8 @@ fun main(args: Array<String>) {
     dev.piko.shared.media.player.SubtitleEncoding.install(dev.piko.shared.media.player.JvmSubtitleTextTranscoder)
     dev.piko.shared.media.reader.DocumentTextDecoder.install(dev.piko.shared.media.reader.JvmDocumentCharsetDecoder)
     // 最先做：之后任何一处碰到 JNA / SQLite JDBC 都会让它们按当时的属性初始化
+    // 看片版：先立闸门，后面的偏好、网络与界面都照它来
+    ViewerMode.gate = ViewOnlyGate()
     useBundledJnaDispatch()
     useBundledSqlite()
     val sqliteNativesDir = PikoHome.root.resolve("cache/natives").toFile()
@@ -227,6 +233,7 @@ fun main(args: Array<String>) {
     // 外面送来的链接交给添加链接面板，四条路进来：启动参数、后来的进程转交、macOS 的 openURI 与 openFiles。
     // 记一行日志，只记哪一类、从哪条路来，不记链接本身：安装冒烟据此确认系统真把链接交给了 Piko
     fun deliverIncoming(args: List<String>, via: String): Boolean {
+        if (ViewerMode.active) return false
         val torrentCount = args.count(::isTorrentPath)
         val link = magnetIn(args)
         if (link == null) {
@@ -891,9 +898,23 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
     // 进程级作用域，与 Android 的 appScope 对应：下载与会话刷新不随某个窗口的组合结束
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val desktopTransportBudget = (Runtime.getRuntime().maxMemory() / 8L).coerceAtMost(512L * 1024 * 1024)
+    val gate = checkNotNull(ViewerMode.gate) { "看片版没有装闸门" }
     val clientManager = PikoClientManager(
         sessionStore = desktopSessionStore(),
         scope = appScope,
+        gated = createJvmGatedClients(
+            gate,
+            OkHttp,
+            api = { engine { config { dispatcher(okhttp3.Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 64 }) } } },
+            cdn = {
+                engine {
+                    config {
+                        protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+                        dispatcher(okhttp3.Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 })
+                    }
+                }
+            },
+        ),
         transportMemoryBudgetBytes = PikoMemoryGovernor.Shared.policy.value.cacheBudget(desktopTransportBudget),
     )
     appScope.launch {
@@ -954,7 +975,7 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
             .drop(1)
             .collect { (cap, days) -> cacheManager.applyPolicy(cap, days) }
     }
-    return PikoServices(
+    val services = PikoServices(
         platformPreferences = preferences,
         clientManager = clientManager,
         mediaRepository = mediaRepository,
@@ -980,6 +1001,14 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
             }
         },
     )
+    startViewerData(
+        clientManager = clientManager,
+        repository = { services.driveRepository },
+        cache = FilePikoCacheStore(PikoHome.root.resolve("cache/viewer").toString()),
+        kept = FilePikoCacheStore(PikoHome.root.resolve("viewer").toString()),
+        scope = appScope,
+    )
+    return services
 }
 
 /**

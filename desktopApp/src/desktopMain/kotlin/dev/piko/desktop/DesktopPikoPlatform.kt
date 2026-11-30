@@ -77,6 +77,7 @@ import dev.piko.ui.platform.UploadPicker
 import dev.piko.ui.platform.VideoPreviewSupport
 import dev.piko.ui.adaptive.FormFactor
 import dev.piko.ui.theme.MotionStyle
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.theme.PikoMotionScale
 import java.awt.Desktop
 import java.awt.KeyboardFocusManager
@@ -118,7 +119,8 @@ class DesktopPikoPlatform(
     override val appVersion: String = System.getProperty("jpackage.app-version") ?: "dev"
 
     // Flatpak 里为 null：更新归 flatpak 管，自己也写不进 /app，界面据此不给检查更新的入口
-    override val updater: DesktopAppUpdater? = DesktopAppUpdater.create()
+    // 看片版不更新：原版的更新会把它换成原版
+    override val updater: DesktopAppUpdater? = if (ViewerMode.active) null else DesktopAppUpdater.create()
 
     // Windows 没有 Monet 那样的整套取色，强调色只有一个值，撑不起 M3 的色调方案
     override val supportsDynamicColor: Boolean = false
@@ -457,6 +459,7 @@ class DesktopPikoPlatform(
 
     // macOS 经 NSWorkspace.setDefaultApplicationAtURL 设默认应用；开发版与便携版由 state 报 Unavailable，设置页不显示入口
     override val linkAssociation: LinkAssociation? = when {
+        ViewerMode.active -> null
         WinRTSupport.isWindows -> WindowsLinkAssociation
         isMacOs -> MacLinkAssociation
         isLinux -> LinuxLinkAssociation

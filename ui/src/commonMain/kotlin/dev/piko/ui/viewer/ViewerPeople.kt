@@ -145,6 +145,6 @@ private val PersonKind.label: String
 
 private fun statusText(state: PeopleState, index: PeopleIndex, shown: Int): String = when {
     index.fromFolders -> tr("先按“按人物”文件夹列出 · $shown 人", "Showing folders · $shown", "フォルダーを表示 · $shown", "폴더로 표시 · $shown", "先按「按人物」資料夾列出 · $shown 人")
-    state.checkedAt == 0L -> tr("手机上存着的 · 索引 ${index.updatedText} · $shown 人", "Saved copy · ${index.updatedText} · $shown", "保存済み · ${index.updatedText} · $shown", "저장된 사본 · ${index.updatedText} · $shown", "手機上存著的 · 索引 ${index.updatedText} · $shown 人")
+    state.checkedAt == 0L -> tr("已存着的 · 索引 ${index.updatedText} · $shown 人", "Saved copy · ${index.updatedText} · $shown", "保存済み · ${index.updatedText} · $shown", "저장된 사본 · ${index.updatedText} · $shown", "已存著的 · 索引 ${index.updatedText} · $shown 人")
     else -> tr("索引 ${index.updatedText} · $shown 人", "Index ${index.updatedText} · $shown", "索引 ${index.updatedText} · $shown", "색인 ${index.updatedText} · $shown", "索引 ${index.updatedText} · $shown 人")
 }

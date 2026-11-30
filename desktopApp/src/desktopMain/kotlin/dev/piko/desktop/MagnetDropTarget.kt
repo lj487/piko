@@ -56,6 +56,11 @@ fun MagnetDropTarget(
     onInvalidTorrent: () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
+    if (dev.piko.shared.viewer.ViewerMode.active) {
+        // 看片版不收链接也不上传
+        content()
+        return
+    }
     var isHovering by remember { mutableStateOf(false) }
     val target = remember(onMagnet, onUpload, onInvalidTorrent) {
         object : DragAndDropTarget {

@@ -16,14 +16,14 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.concurrent.Volatile
 
-/** 看片版的总开关。只有 iOS 入口会设置 [gate]；没设置时各处照原样。 */
+/** 看片版的总开关。iOS、桌面和安卓入口都在最前面设置 [gate]；没设置时各处照原样。 */
 object ViewerMode {
     @Volatile
     var gate: ViewOnlyGate? = null
 
     val active: Boolean get() = gate != null
 
-    /** 人物、观看记录这些看片版自己的数据，和 [gate] 一起在 iOS 入口里设。 */
+    /** 人物、观看记录这些看片版自己的数据，和 [gate] 一起在入口里设。 */
     @Volatile
     var data: ViewerData? = null
 

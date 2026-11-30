@@ -684,7 +684,7 @@ private fun MainSidebar(
                 val journalState by LocalPikoServices.current.driveRepository.changes.state.collectAsStateWithLifecycle()
                 val undoableCount = journalState.available.size
                 SectionLabel(tr("库", "Library", "ライブラリ", "라이브러리", "資料庫"))
-                for (entry in LibraryEntries) {
+                for (entry in LibraryEntries.filter { !ViewerMode.active || it.screen !in setOf(Screen.MyShares, Screen.OperationHistory) }) {
                     val library = entry.library
                     val targetScreen = entry.screen ?: library?.let { Screen.Library(it.id) }
                     SidebarItem(
@@ -704,7 +704,20 @@ private fun MainSidebar(
 
 @Composable
 private fun MainTabSwitch(currentTab: MainTab?, onTabClick: (MainTab) -> Unit, collapsed: Boolean) {
-    val tabs = if (ViewerMode.active) MainTab.shown - MainTab.SETTINGS + MainTab.TRANSFERS else listOf(MainTab.FILES, MainTab.TRANSFERS)
+    if (ViewerMode.active) {
+        // 看片版的四页竖着排，一排放不下
+        MainTab.shown.forEach { tab ->
+            SidebarItem(
+                icon = tab.icon(false),
+                selectedIcon = tab.icon(true),
+                label = tab.title,
+                selected = tab == currentTab?.inBar,
+                onClick = { onTabClick(tab) },
+            )
+        }
+        return
+    }
+    val tabs = listOf(MainTab.FILES, MainTab.TRANSFERS)
     val snail by LocalPikoServices.current.preferences.snailModeFlow.collectAsStateWithLifecycle(initialValue = SnailMode())
     val shortcutModifier = LocalPikoPlatform.current.shortcutModifier
     if (collapsed) {

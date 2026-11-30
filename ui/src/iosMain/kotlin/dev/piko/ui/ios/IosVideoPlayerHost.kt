@@ -845,6 +845,10 @@ private class PlayerSession(
             lock.update(now, precise, ageSeconds, speed, speedAccuracy)
         }
 
+        override fun shake(now: Double, amount: Double, allowed: Boolean) {
+            lock.shake(now, amount, allowed)
+        }
+
         override fun parked(now: Double): Boolean = current && lock.isParked(now)
 
         override fun secondsUntilParked(now: Double): Int = lock.secondsLeft(now) ?: -1

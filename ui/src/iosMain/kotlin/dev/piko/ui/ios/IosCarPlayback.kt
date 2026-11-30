@@ -16,6 +16,9 @@ interface IosCarPlaybackHost {
 
     /** 收到一次定位，见 [dev.piko.shared.viewer.ParkingLock]。 */
     fun location(now: Double, precise: Boolean, ageSeconds: Double, speed: Double, speedAccuracy: Double)
+
+    /** 这一秒手机的晃动（重力加速度的倍数，读不到为负数）和允许了精确定位没有。 */
+    fun shake(now: Double, amount: Double, allowed: Boolean)
     fun parked(now: Double): Boolean
 
     /** 还要停多少秒；正在走或定位不行时为 -1。 */

@@ -2,6 +2,7 @@ import AVFoundation
 import AVKit
 import CoreImage
 import CoreLocation
+import CoreMotion
 import MediaPlayer
 import ObjectiveC
 import PikoKit
@@ -188,6 +189,10 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
     private var askedLocation = false
     private var trail = MotionTrail()
     private var fromCar = false
+    private let motion = CMMotionManager()
+    private var shakeSquares = 0.0
+    private var shakeCount = 0
+    private var shakeAmount = -1.0
     private let button = UIButton(type: .system)
     private var buttonSince = CACurrentMediaTime()
 
@@ -476,10 +481,33 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         } else {
             pausedSince = nil
         }
+        reportShake()
         checkExternal()
         evaluate()
         if frameTimer == nil { publish() }
         updateButton()
+    }
+
+    /// 速度读不出时（地下车库）停车锁靠它判断
+    private func reportShake() {
+        guard let manager = location else { return }
+        let status = manager.authorizationStatus
+        let allowed = (status == .authorizedWhenInUse || status == .authorizedAlways) && manager.accuracyAuthorization == .fullAccuracy
+        let amount = shakeCount >= 10 ? (shakeSquares / Double(shakeCount)).squareRoot() : -1
+        shakeSquares = 0
+        shakeCount = 0
+        shakeAmount = amount
+        host.shake(now: CACurrentMediaTime(), amount: amount, allowed: allowed)
+    }
+
+    private func startMotion() {
+        guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
+        motion.deviceMotionUpdateInterval = 0.04
+        motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
+            guard let self, let force = data?.userAcceleration else { return }
+            self.shakeSquares += force.x * force.x + force.y * force.y + force.z * force.z
+            self.shakeCount += 1
+        }
     }
 
     private func checkExternal() {
@@ -688,6 +716,7 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         }
         location = manager
         trail = MotionTrail()
+        startMotion()
         startUpdates(manager)
     }
 
@@ -707,6 +736,7 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
 
     private func stopLocation() {
         guard let manager = location else { return }
+        motion.stopDeviceMotionUpdates()
         manager.stopUpdatingLocation()
         manager.delegate = nil
         location = nil
@@ -834,6 +864,7 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         }
         let left = Int(host.secondsUntilParked(now: CACurrentMediaTime()))
         let source = (fromCar ? "，定位来自车" : "，定位来自手机") + (carName.isEmpty ? "" : "（\(carName)）")
-        return (left > 0 ? "停住了，再等 \(left) 秒" : "在走或定位不准，只放封面") + source
+            + (shakeAmount < 0 ? "" : String(format: "，晃动 %.4f", shakeAmount))
+        return (left > 0 ? "停住了，再等 \(left) 秒" : "在走，或者还确认不了停住，只放封面") + source
     }
 }

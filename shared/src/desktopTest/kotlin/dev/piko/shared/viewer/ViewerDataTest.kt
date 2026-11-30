@@ -1,6 +1,8 @@
 package dev.piko.shared.viewer
 
+import dev.piko.shared.data.DriveAppearancePrefs
 import dev.piko.shared.data.PikoCacheStore
+import dev.piko.shared.data.ThumbnailClarity
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakException
 import kotlinx.coroutines.CoroutineScope
@@ -331,6 +333,22 @@ class ViewerDataTest {
         assertEquals(ViewerChoices(PeopleSort.NAME, VideoSort.NEW, setOf("b"), playNext = false), again.flow.value)
         assertEquals(ViewerChoices(), parseChoices("""{"peopleSort":"?","videoSort":1,"favourites":"x"}"""))
         assertNull(parseChoices("x"))
+    }
+
+    // --- 封面 ---
+
+    @Test
+    fun `covers are sharp here and only here, unless data saving was chosen`() {
+        val standard = DriveAppearancePrefs()
+        val saving = standard.copy(thumbnailClarity = ThumbnailClarity.LOW)
+        assertEquals(standard, standard.forViewer())
+        ViewerMode.gate = ViewOnlyGate()
+        try {
+            assertEquals(ThumbnailClarity.HIGH, standard.forViewer().thumbnailClarity)
+            assertEquals(saving, saving.forViewer())
+        } finally {
+            ViewerMode.gate = null
+        }
     }
 
     // --- 原因和诊断 ---

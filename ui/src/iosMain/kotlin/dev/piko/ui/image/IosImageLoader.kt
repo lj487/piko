@@ -15,8 +15,9 @@ import kotlinx.coroutines.launch
 import okio.Path.Companion.toPath
 import platform.Foundation.NSURL
 
-private const val IOS_IMAGE_DISK_CACHE_BYTES = 256L * 1024L * 1024L
-private const val IOS_IMAGE_BASE_MEMORY_BYTES = 32L * 1024L * 1024L
+// 看片版：封面用 720 宽的，一张约 0.1 MB、解码后约 1.2 MB，缓存跟着放大
+private const val IOS_IMAGE_DISK_CACHE_BYTES = 768L * 1024L * 1024L
+private const val IOS_IMAGE_BASE_MEMORY_BYTES = 96L * 1024L * 1024L
 
 internal fun createIosLocalImageGuardInterceptor(
     maxBytes: Long = MAX_LOCAL_IMAGE_BYTES,

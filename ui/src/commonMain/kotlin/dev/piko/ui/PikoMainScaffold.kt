@@ -96,6 +96,7 @@ import dev.piko.ui.navigation.Screen
 import dev.piko.ui.navigation.isWorkspaceSurface
 import dev.piko.ui.viewer.ViewerPersonScreen
 import dev.piko.ui.viewer.ViewerTab
+import dev.piko.shared.viewer.forViewer
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.LocalWindowCaption
 import dev.piko.ui.platform.LocalWindowResizing
@@ -691,7 +692,7 @@ fun PikoMainScaffold(
             CompositionLocalProvider(
                 LocalFramed provides sidebarMode,
                 LocalPlayerLayoutPrefs provides playerLayoutPrefs,
-                LocalDriveAppearancePrefs provides driveAppearancePrefs,
+                LocalDriveAppearancePrefs provides driveAppearancePrefs.forViewer(),
             ) {
                 Row(Modifier.fillMaxSize().then(frameModifier)) {
                     if (sidebarMode) {

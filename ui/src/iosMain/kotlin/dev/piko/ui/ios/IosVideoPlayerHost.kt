@@ -27,8 +27,10 @@ import dev.piko.shared.media.player.isChineseSubtitle
 import dev.piko.shared.media.player.isTextSubtitleName
 import dev.piko.shared.notice.PikoErrorMapper
 import dev.piko.shared.state.launchOnAccountLeave
+import dev.piko.shared.data.ThumbnailClarity
 import dev.piko.shared.viewer.ParkingLock
 import dev.piko.shared.viewer.ViewerMode
+import dev.piko.ui.components.resolveThumbnailModelForClarity
 import dev.piko.shared.viewer.subtitleOwners
 import dev.piko.ui.ClipFeedLinks
 import dev.piko.ui.LocalAppLanguage
@@ -781,6 +783,7 @@ private class PlayerSession(
 
     private fun artworkUrl(fileId: String): String? =
         (services.driveRepository.knownFile(fileId) ?: carQueue.firstOrNull { it.id == fileId })?.thumbnailLink?.takeIf { it.isNotBlank() }
+            ?.let { resolveThumbnailModelForClarity(it, ThumbnailClarity.HIGH) as? String }
 
     // --- 投屏 ---
 

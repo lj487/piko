@@ -614,7 +614,8 @@ private class PlayerSession(
             }
             ViewerMode.data?.let { viewer ->
                 viewer.history.record(activeFileId, activeTitle, durMs, durMs, last = true)
-                if (viewer.settings.flow.value.playNext) playAdjacent(1)
+                // 小窗里换下一个会没有画面只剩声音，不换
+                if (viewer.settings.flow.value.playNext && !pipActive) playAdjacent(1)
             }
         }
         activeObservers += center.addObserverForName(

@@ -111,7 +111,7 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
     private func show(in scene: UIWindowScene) {
         if window == nil {
             let window = UIWindow(windowScene: scene)
-            window.windowLevel = .alert + 1
+            window.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue + 1)
             window.rootViewController = CoverController { [weak self] in self?.ask() }
             self.window = window
         }

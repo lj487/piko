@@ -704,7 +704,7 @@ private fun MainSidebar(
 
 @Composable
 private fun MainTabSwitch(currentTab: MainTab?, onTabClick: (MainTab) -> Unit, collapsed: Boolean) {
-    val tabs = listOf(MainTab.FILES, MainTab.TRANSFERS)
+    val tabs = if (ViewerMode.active) MainTab.shown - MainTab.SETTINGS + MainTab.TRANSFERS else listOf(MainTab.FILES, MainTab.TRANSFERS)
     val snail by LocalPikoServices.current.preferences.snailModeFlow.collectAsStateWithLifecycle(initialValue = SnailMode())
     val shortcutModifier = LocalPikoPlatform.current.shortcutModifier
     if (collapsed) {

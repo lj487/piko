@@ -65,9 +65,9 @@ class PeopleStore(
             states.value = if (keep) {
                 PeopleState(before.index, before.fileName, now(), problem = loaded?.problem)
             } else {
-                PeopleState(loaded!!.index, loaded.fileName, now(), problem = loaded.problem)
+                PeopleState(loaded.index, loaded.fileName, now(), problem = loaded.problem)
             }
-            if (!keep && loaded?.raw != null) save(account, loaded.fileName, loaded.raw)
+            if (!keep && loaded.raw != null) save(account, loaded.fileName, loaded.raw)
             loaded?.problem?.takeIf { it != LoadProblem.NO_INDEX }?.let(onProblem)
         } catch (e: CancellationException) {
             states.value = before

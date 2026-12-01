@@ -1539,11 +1539,21 @@ private final class PanelView: UIView {
         frame = area
         if area.width > area.height {
             let width = min(380, area.width * 0.5)
-            sheet.frame = CGRect(x: area.width - width - max(8, insets.right), y: 8, width: width, height: area.height - 8 - max(8, insets.bottom))
+            let height = min(area.height - 8 - max(8, insets.bottom), needed(width))
+            sheet.frame = CGRect(x: area.width - width - max(8, insets.right), y: 8, width: width, height: height)
         } else {
-            let height = min(460, area.height * 0.6)
+            let height = min(460, area.height * 0.6, needed(area.width - 16))
             sheet.frame = CGRect(x: 8, y: area.height - height - max(8, insets.bottom), width: area.width - 16, height: height)
         }
+    }
+
+    /// 内容要多高；列表有多高给多高。
+    private func needed(_ width: CGFloat) -> CGFloat {
+        if content is UITableView { return .greatestFiniteMagnitude }
+        let fitted = content.systemLayoutSizeFitting(
+            CGSize(width: max(0, width - 32), height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+        )
+        return ceil(fitted.height) + 4 + 44 + 8 + 16
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {

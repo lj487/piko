@@ -37,6 +37,7 @@
 - `MainShellViews.kt`、`PikoMainScaffold.kt`：标签页内容和人物页交给 `ViewerTab`、`ViewerPersonScreen`。
 - `ProfileScreen.kt`：`viewerRows` 换掉用不上的两组入口。
 - `IosServices.kt`：设 `ViewerMode.gate`（闸门）和 `ViewerMode.data`。**没设闸门就不是看片版，合并时这一行不能丢。**
+- `DriveTreeIndex.kt`、`SqliteTreeStore.kt`：各多一个只读的 `realNodes`，看片版的目录从这里取（`viewer/TreeSource.kt`）；表结构变了要跟着改。
 - 其余用 `ViewerMode.active` 判断的地方：`grep -rn ViewerMode --include=*.kt`。
 
 ## 记录

@@ -32,6 +32,8 @@ import dev.piko.shared.data.ThumbnailClarity
 import dev.piko.shared.viewer.ParkingLock
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.media.player.PlayerGestureConfig
+import dev.piko.shared.viewer.player.DirectMemory
+import dev.piko.shared.viewer.player.NetKind
 import dev.piko.shared.viewer.player.OwnPlayer
 import dev.piko.shared.viewer.player.PlayerTouch
 import dev.piko.shared.viewer.player.PlayerTouchSink
@@ -55,8 +57,11 @@ import dev.piko.ui.screens.player.LocalPlayerLayoutPrefs
 import dev.piko.ui.screens.player.siblingMedia
 import dev.piko.ui.theme.PikoTheme
 import dev.piko.ui.theme.appearanceFlow
+import io.github.nihildigit.pikpak.ApiRequestPriority
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
+import io.github.nihildigit.pikpak.getFile
+import io.github.nihildigit.pikpak.withApiPriority
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +88,7 @@ import platform.darwin.NSObject
 import platform.darwin.NSObjectProtocol
 import kotlin.coroutines.resume
 import kotlin.math.roundToLong
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
@@ -168,6 +174,14 @@ private class PlayerSession(
     /** 这一部不投屏时也由系统直接放；卡住、放不了就改回本机地址，不再试。 */
     private var preferDirect: Boolean = false
     private var externalActive: Boolean = false
+
+    /** 直接放时本机地址不急着备好，快卡住了才去备。 */
+    private var backing: Job? = null
+    private var backingTries: Int = 0
+
+    /** 这一次直接放算过顺不顺了。 */
+    private var directJudged: Boolean = false
+    private val directMemory = DirectMemory(IosPlayerMarks) { Clock.System.now().toEpochMilliseconds() }
 
     /** 还没放起来时该从哪里开始，换地址时用。 */
     private var startHintMs: Long = 0L
@@ -350,6 +364,10 @@ private class PlayerSession(
         usingDirect = false
         preferDirect = false
         externalActive = false
+        backing?.cancel()
+        backing = null
+        backingTries = 0
+        directJudged = false
         playAfterSeek = true
         subtitleOverlay?.dispose()
         subtitleOverlay = null
@@ -485,13 +503,17 @@ private class PlayerSession(
                     null
                 }
 
-                val url: NSURL? = if (!request.localPath.isNullOrBlank()) {
-                    bridgeHandle = IosAvPlayerMediaBridge.Shared.wrapLocalTsFile(request.localPath)
+                val localPath = request.localPath?.takeIf { it.isNotBlank() } ?: downloaded(request)
+                val quick = if (localPath == null) quickLink(sessionClient, request) else null
+                val url: NSURL? = if (localPath != null) {
+                    bridgeHandle = IosAvPlayerMediaBridge.Shared.wrapLocalTsFile(localPath)
                     if (bridgeHandle != null) {
                         NSURL.URLWithString(bridgeHandle.playbackUrl)
                     } else {
-                        NSURL.fileURLWithPath(request.localPath)
+                        NSURL.fileURLWithPath(localPath)
                     }
+                } else if (quick != null) {
+                    quick
                 } else {
                     val result = services.mediaRepository.preparePlayback(request.fileId)
                         .logFailure(TAG, "Failed to prepare playback for $targetLog")
@@ -547,7 +569,7 @@ private class PlayerSession(
                     }
                     cloudPosJob?.cancel()
                     val candidate = (cloud ?: localSaved)?.takeIf { it > RESUME_THRESHOLD_MILLIS } ?: 0L
-                    val knownDurationMs = (prepared?.info?.durationSeconds ?: 0L) * 1_000L
+                    val knownDurationMs = (prepared?.info?.durationSeconds ?: knownSeconds(request)) * 1_000L
                     if (knownDurationMs > 0L && candidate >= knownDurationMs - NEAR_END_MILLIS) 0L else candidate
                 }
 
@@ -567,7 +589,7 @@ private class PlayerSession(
                 val deferInitialSeek = resumeStartMs > 0L && isBridgedHls
 
                 // 系统自己从网盘取，数据不在应用里转两手：省电，不烫
-                val straight = prepared?.info?.let(::airPlayUrl)?.takeIf { !isBridgedHls && ViewerMode.data?.settings?.flow?.value?.directPlay == true }
+                val straight = quick ?: prepared?.info?.let(::airPlayUrl)?.takeIf { !isBridgedHls && maySkipProxy(request.fileName) }
                 val asset = AVURLAsset.URLAssetWithURL(straight ?: url, options = null)
                 val item = AVPlayerItem.playerItemWithAsset(asset)
                 val avPlayer = AVPlayer.playerWithPlayerItem(item)
@@ -614,13 +636,13 @@ private class PlayerSession(
                 activeTitle = request.fileName
                 activeRequest = request
                 everPlayed = false
-                activeDurationMs = (playback?.info?.durationSeconds ?: 0L) * 1_000L
+                activeDurationMs = (playback?.info?.durationSeconds ?: knownSeconds(request)) * 1_000L
                 pendingInitialSeekMs = if (deferInitialSeek) resumeStartMs else 0L
                 lastReportedCloudSec = -1L
                 wasPlaying = false
                 subtitlesAutoSelected = false
-                proxiedUrl = url
-                directUrl = playback?.info?.let(::airPlayUrl)
+                proxiedUrl = url.takeIf { quick == null }
+                directUrl = quick ?: playback?.info?.let(::airPlayUrl)
                 preferDirect = straight != null
                 usingDirect = straight != null
                 startHintMs = resumeStartMs
@@ -661,6 +683,75 @@ private class PlayerSession(
                 if (ticket == generation && showing == null) dropWaiting(dismiss = true)
             }
         }
+    }
+
+    // --- 直接放 ---
+
+    private fun netKind(): NetKind = if (ViewerMode.data?.onWifi == true) NetKind.WIFI else NetKind.OTHER
+
+    private fun maySkipProxy(name: String): Boolean =
+        ViewerMode.data?.settings?.flow?.value?.directPlay == true && name.substringAfterLast('.', "").lowercase() in AIRPLAY_EXTENSIONS && directMemory.allows(netKind())
+
+    /** 下载链接比完整的播放信息取得快，分到的节点也稳。取不到、太慢为 null，照原来的办法。 */
+    private suspend fun quickLink(client: PikPakClient?, request: VideoPlayerRequest): NSURL? {
+        if (client == null || request.fileId.isBlank() || !maySkipProxy(request.fileName)) return null
+        return try {
+            withTimeoutOrNull(QUICK_LINK_MS) {
+                withApiPriority(ApiRequestPriority.INTERACTIVE) { client.getFile(request.fileId, "FETCH").downloadUrl }
+            }?.takeIf { it.startsWith("https://") }?.let { NSURL.URLWithString(it) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** 备好本机地址：直接放快卡住时才做。 */
+    private fun prepareBacking(current: Showing, ticket: Long) {
+        if (backing?.isActive == true || backingTries >= BACKING_TRIES || proxiedUrl != null || activeFileId.isBlank()) return
+        val fileId = activeFileId
+        backingTries++
+        backing = scope.launch(Dispatchers.Main.immediate) {
+            var prepared: PreparedPlayback? = null
+            var bridge: WrappedAvPlayerUrl? = null
+            try {
+                prepared = services.mediaRepository.preparePlayback(fileId).getOrNull() ?: return@launch
+                val raw = (prepared.proxyUrl ?: prepared.info.currentUrl).takeIf { it.isNotBlank() } ?: return@launch
+                bridge = IosAvPlayerMediaBridge.Shared.wrap(
+                    url = raw,
+                    durationSeconds = prepared.info.durationSeconds.takeIf { it > 0L } ?: DEFAULT_HLS_DURATION_SECONDS,
+                    forceHlsTs = !prepared.info.isOrigin,
+                )
+                val url = NSURL.URLWithString(bridge.playbackUrl)
+                if (url == null || showing !== current || ticket != generation || playback != null) return@launch
+                playback = prepared
+                wrappedUrl = bridge
+                proxiedUrl = url
+                prepared = null
+                bridge = null
+            } finally {
+                bridge?.close()
+                prepared?.close()
+            }
+        }
+    }
+
+    /** 下到手机上、系统又放得了的：完整的才用。 */
+    private suspend fun downloaded(request: VideoPlayerRequest): String? {
+        if (request.fileId.isBlank() || request.fileName.substringAfterLast('.', "").lowercase() !in LOCAL_EXTENSIONS) return null
+        val file = request.playlist.firstOrNull { it.id == request.fileId } ?: services.driveRepository.knownFile(request.fileId) ?: return null
+        return try {
+            withTimeoutOrNull(LOCAL_LOOKUP_MS) { services.downloadManager.findCompletedLocalPath(file) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun knownSeconds(request: VideoPlayerRequest): Long {
+        val file = request.playlist.firstOrNull { it.id == request.fileId } ?: services.driveRepository.knownFile(request.fileId)
+        return file?.params?.get("duration")?.toDoubleOrNull()?.toLong() ?: 0L
     }
 
     private suspend fun fail(message: String) {
@@ -859,14 +950,30 @@ private class PlayerSession(
     ) {
         var lastPeriodicPersistAt = TimeSource.Monotonic.markNow()
         var waitingSince: TimeSource.Monotonic.ValueTimeMark? = null
+        var steadySince: TimeSource.Monotonic.ValueTimeMark? = null
         while (scope.isActive && showing === current && ticket == generation) {
             val avPlayer = current.player
             if (preferDirect && usingDirect && !externalActive) {
                 val waiting = avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
                 if (!waiting) waitingSince = null else if (waitingSince == null) waitingSince = TimeSource.Monotonic.markNow()
-                val stuck = (waitingSince?.elapsedNow()?.inWholeMilliseconds ?: 0L) >= DIRECT_STALL_MS
+                val waited = waitingSince?.elapsedNow()?.inWholeMilliseconds ?: 0L
+                val broken = item.status == AVPlayerItemStatusFailed
+                if (waited >= DIRECT_WORRY_MS || broken) prepareBacking(current, ticket)
+                if (waiting) {
+                    steadySince = null
+                } else if (avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+                    val since = steadySince ?: TimeSource.Monotonic.markNow().also { steadySince = it }
+                    if (!directJudged && since.elapsedNow().inWholeMilliseconds >= DIRECT_STEADY_MS) {
+                        directJudged = true
+                        directMemory.worked(netKind())
+                    }
+                }
                 val fallback = proxiedUrl
-                if ((stuck || item.status == AVPlayerItemStatusFailed) && fallback != null) {
+                if ((waited >= DIRECT_STALL_MS || broken) && fallback != null) {
+                    if (!directJudged) {
+                        directJudged = true
+                        directMemory.stalled(netKind())
+                    }
                     preferDirect = false
                     usingDirect = false
                     replaceItem(current, fallback, ticket)
@@ -895,7 +1002,8 @@ private class PlayerSession(
                 AVPlayerItemStatusFailed -> {
                     pendingInitialSeekMs = 0L
                     val request = activeRequest
-                    if (current.own != null && !everPlayed && request != null) {
+                    // 直接放不了的，本机地址还在备，等它
+                    if (current.own != null && !everPlayed && request != null && backing?.isActive != true) {
                         // 自绘的里面没放起来，换系统播放器再试一次
                         PikoLog.w(TAG, "Own player could not start, using the system player: $targetLog")
                         start(request, system = true)
@@ -1324,7 +1432,17 @@ private class PlayerSession(
 
         /** 直接放卡住多久就改回本机地址。 */
         const val DIRECT_STALL_MS = 8_000L
+
+        /** 等了这么久就先把本机地址备上。 */
+        const val DIRECT_WORRY_MS = 2_000L
+
+        /** 直接放着好好的放了这么久，就算顺。 */
+        const val DIRECT_STEADY_MS = 45_000L
+        const val QUICK_LINK_MS = 3_000L
+        const val LOCAL_LOOKUP_MS = 1_000L
+        const val BACKING_TRIES = 3
         val AIRPLAY_EXTENSIONS = setOf("mp4", "m4v", "mov")
+        val LOCAL_EXTENSIONS = AIRPLAY_EXTENSIONS + setOf("ts", "m2ts", "mts")
     }
 }
 

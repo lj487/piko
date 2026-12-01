@@ -125,7 +125,7 @@ class ViewerWork(
     private val cacheStore = cache
     private val turn = Mutex()
     private var account = ""
-    val catalog = DriveCatalog.of(client, cache, now)
+    val catalog = DriveCatalog.of(client, cache, RepositoryTree(repository), now)
     val avbase = Avbase(cache, web, now)
     val tpdb = Tpdb(web) { secrets?.read(TPDB_KEY) }
     val imports = ImportJobs(kept, now, cloud = { importCloud() }, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { similar(it) })

@@ -56,20 +56,24 @@ class CatalogView(val rows: Map<String, CatalogRow>) {
 private val LIBRARY_ROOTS = setOf("按人物", "日本番号", "欧美片商", "其他")
 
 /**
- * 全盘目录：第一次整个列一遍（一页五百个），以后只取变化。存在缓存目录，丢了就再列一遍。
- * 只留文件夹、视频和字幕。
+ * 全盘目录，只留文件夹、视频和字幕。[tree] 列全了就用它；还没列全时自己列一遍（一页五百个），以后只取变化，
+ * 存在缓存目录，丢了就再列一遍。
  */
 class DriveCatalog(
     private val cache: PikoCacheStore,
     private val now: () -> Long,
     /** 取 since 之后的变化，一页一页给，返回下次从哪里取。since 为空是整个列一遍。 */
     private val changes: suspend (since: String, onPage: suspend (List<FileStat>) -> Unit) -> String,
+    private val tree: TreeSource? = null,
 ) {
     private val turn = Mutex()
     private var account = ""
     private var rows: Map<String, CatalogRow>? = null
     private var since = ""
     private var checkedAt = 0L
+    private var treeVersion: String? = null
+    private var treeRows: Map<String, CatalogRow>? = null
+    private var read = false
 
     /** 最新的目录。[fresh] 以内核对过的不再去网盘；还没列过、又取不到时抛出来。 */
     suspend fun view(account: String, fresh: Long = FRESH): CatalogView = turn.withLock {
@@ -78,6 +82,13 @@ class DriveCatalog(
             rows = null
             since = ""
             checkedAt = 0
+            read = false
+            treeVersion = null
+            treeRows = null
+        }
+        fromTree(account, fresh)?.let { return@withLock CatalogView(it) }
+        if (!read) {
+            read = true
             cache.read(key(account))?.let(::parseCatalog)?.let { (time, saved) ->
                 since = time
                 rows = saved
@@ -94,6 +105,21 @@ class DriveCatalog(
             }
         }
         CatalogView(rows.orEmpty())
+    }
+
+    private suspend fun fromTree(account: String, fresh: Long): Map<String, CatalogRow>? {
+        val source = tree ?: return null
+        val version = source.sync(account, force = fresh <= 0) ?: return null
+        treeRows?.takeIf { version == treeVersion }?.let { return it }
+        val found = source.rows().associateBy { it.id }
+        if (found.isEmpty()) return null
+        treeRows = found
+        treeVersion = version
+        // 自己那份不用了，不占内存
+        rows = null
+        since = ""
+        read = false
+        return found
     }
 
     private suspend fun update(known: Map<String, CatalogRow>?) {
@@ -131,10 +157,10 @@ class DriveCatalog(
         private const val FRESH = 60_000L
         internal fun key(account: String) = "catalog-${accountKey(account)}.txt"
 
-        fun of(client: () -> PikPakClient?, cache: PikoCacheStore, now: () -> Long) = DriveCatalog(cache, now) { since, onPage ->
+        fun of(client: () -> PikPakClient?, cache: PikoCacheStore, tree: TreeSource?, now: () -> Long) = DriveCatalog(cache, now, { since, onPage ->
             val drive = client() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
             drive.consumeFileChanges(since) { onPage(it.files) }.syncTime
-        }
+        }, tree)
     }
 }
 

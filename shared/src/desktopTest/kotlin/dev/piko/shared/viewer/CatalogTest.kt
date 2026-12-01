@@ -109,6 +109,65 @@ class CatalogTest {
         Unit
     }
 
+    private class Tree(var version: String? = "1", var files: List<FileStat> = emptyList()) : TreeSource {
+        val synced = mutableListOf<Boolean>()
+        var read = 0
+        var broken = false
+        override suspend fun sync(account: String, force: Boolean): String? {
+            synced += force
+            if (broken) error("offline")
+            return version.takeIf { account == "me" }
+        }
+
+        override fun rows(): List<CatalogRow> {
+            read++
+            return files.map(::rowOf)
+        }
+    }
+
+    @Test
+    fun `a complete tree is used as it is and read once per version`() = runBlocking {
+        val memory = Memory()
+        val drive = Drive(listOf(base))
+        val tree = Tree(files = base.filter { !it.trashed })
+        val catalog = DriveCatalog(memory, { 0 }, drive.changes, tree)
+        assertEquals(setOf("a1", "d1", "k1"), catalog.view("me").videos.map { it.first.id }.toSet())
+        catalog.view("me", fresh = 0)
+        assertEquals(1, tree.read)
+        assertEquals(listOf(false, true), tree.synced)
+        tree.version = "2"
+        tree.files = tree.files.filter { it.id != "a1" }
+        assertFalse("a1" in catalog.view("me").rows)
+        assertEquals(2, tree.read)
+        assertTrue(drive.asked.isEmpty() && memory.files.isEmpty())
+        tree.broken = true
+        assertFailsWith<IllegalStateException> { catalog.view("me", fresh = 0) }
+        Unit
+    }
+
+    @Test
+    fun `until the tree is complete the own list is used`() = runBlocking {
+        val memory = Memory()
+        var now = 0L
+        val drive = Drive(listOf(base))
+        val tree = Tree(version = null)
+        val catalog = DriveCatalog(memory, { now }, drive.changes, tree)
+        assertEquals(3, catalog.view("me").videos.size)
+        now += 120_000
+        drive.pages = emptyList()
+        catalog.view("me")
+        assertEquals(listOf("", "T1"), drive.asked)
+        assertEquals(0, tree.read)
+        tree.version = "1"
+        tree.files = base.filter { !it.trashed && it.id != "k1" }
+        assertEquals(setOf("a1", "d1"), catalog.view("me").videos.map { it.first.id }.toSet())
+        // 又用不上了：接着存着的那一份
+        tree.version = null
+        now += 120_000
+        assertEquals(3, catalog.view("me").videos.size)
+        assertEquals("T2", drive.asked.last())
+    }
+
     @Test
     fun `a saved catalogue that cannot be read is listed again`() {
         for (text in listOf("", "2\u0001T", "1", "1\u0001", "1\u0001T\nbad", "1\u0001T\na\u0001b\u0001c\u0001f\u0001x\u0001\u0001\u00010\u00010\u00010")) assertNull(parseCatalog(text), text)

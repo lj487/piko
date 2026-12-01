@@ -400,6 +400,14 @@ internal class SqliteTreeStore(
         }
         return DriveTreeIndex.FolderChildren(files, coverage)
     }
+    /** 看片版的目录：真实存在、名字合意的文件夹和文件，不带归档里的。 */
+    fun realNodes(wanted: (name: String, folder: Boolean) -> Boolean): List<FileStat> {
+        val out = ArrayList<FileStat>()
+        if (!closed) rows("SELECT name,folder,payload,duration FROM tree_nodes WHERE generation=0 AND virtual=0") {
+            if (wanted(it.string(0)!!, it.long(1) == 1L)) out += decode(it.string(2)!!).enrichWithContentMetadata(null, it.long(3))
+        }
+        return out
+    }
     fun vaultEntries(folder: String): List<VaultEntry>? {
         if (closed || scalar("SELECT folder FROM tree_vault_state WHERE generation=0 AND folder=?", listOf(folder)) == null) return null
         val result = ArrayList<VaultEntry>()

@@ -25,7 +25,13 @@ internal class SkiaPicture(private val image: Image, override val faces: List<Fa
     override val light: Double by lazy {
         val small = draw(PixelBox(0, 0, width, height), SAMPLE, SAMPLE)
         try {
-            val pixels = Bitmap.makeFromImage(small).use { it.readPixels() } ?: return@lazy 0.0
+            // iOS 上这些类没有 use，自己关
+            val bitmap = Bitmap.makeFromImage(small)
+            val pixels = try {
+                bitmap.readPixels()
+            } finally {
+                bitmap.close()
+            } ?: return@lazy 0.0
             var sum = 0.0
             for (i in pixels.indices step 4) {
                 val b = pixels[i].toInt() and 255
@@ -56,7 +62,12 @@ internal class SkiaPicture(private val image: Image, override val faces: List<Fa
         val h = max(1, (box.height.toDouble() * w / box.width).roundToInt())
         val drawn = draw(box, w, h)
         try {
-            return drawn.encodeToData(EncodedImageFormat.JPEG, QUALITY)?.use { it.bytes }
+            val data = drawn.encodeToData(EncodedImageFormat.JPEG, QUALITY) ?: return null
+            try {
+                return data.bytes
+            } finally {
+                data.close()
+            }
         } finally {
             drawn.close()
         }

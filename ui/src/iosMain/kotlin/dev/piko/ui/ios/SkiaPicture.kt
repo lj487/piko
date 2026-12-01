@@ -4,10 +4,13 @@ import dev.piko.shared.viewer.FaceBox
 import dev.piko.shared.viewer.Picture
 import dev.piko.shared.viewer.PixelBox
 import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.FilterMipmap
 import org.jetbrains.skia.FilterMode
 import org.jetbrains.skia.Image
+import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.MipmapMode
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Surface
@@ -42,6 +45,24 @@ internal class SkiaPicture(private val image: Image, override val faces: List<Fa
             sum / max(1, pixels.size / 4)
         } finally {
             small.close()
+        }
+    }
+
+    override fun rgb(): ByteArray? {
+        val bitmap = Bitmap()
+        try {
+            if (!bitmap.allocPixels(ImageInfo(width, height, ColorType.RGBA_8888, ColorAlphaType.PREMUL)) || !image.readPixels(bitmap)) return null
+            val pixels = bitmap.readPixels() ?: return null
+            val out = ByteArray(width * height * 3)
+            var to = 0
+            for (i in 0 until width * height) {
+                out[to++] = pixels[i * 4]
+                out[to++] = pixels[i * 4 + 1]
+                out[to++] = pixels[i * 4 + 2]
+            }
+            return out
+        } finally {
+            bitmap.close()
         }
     }
 

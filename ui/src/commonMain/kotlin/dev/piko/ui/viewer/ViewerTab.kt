@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Key
@@ -98,7 +99,7 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 onClick = { onOpenPane(Screen.Settings) },
             )
         }
-        data.work?.let { WorkRows(it) }
+        data.work?.let { WorkRows(data, it) }
         SettingsGroup(tr("看片版", "Viewer", "ビューアー", "뷰어", "看片版")) {
             if (lock != null) {
                 SettingsSwitchRow(
@@ -202,7 +203,9 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
 
 /** 电脑不在时手机自己做的事。 */
 @Composable
-private fun WorkRows(work: ViewerWork) {
+private fun WorkRows(data: ViewerData, work: ViewerWork) {
+    val choices by data.settings.flow.collectAsStateWithLifecycle()
+    val faces by work.faces.collectAsStateWithLifecycle()
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
     val pictures by work.pictures.collectAsStateWithLifecycle()
     var importing by remember { mutableStateOf(false) }
@@ -240,6 +243,30 @@ private fun WorkRows(work: ViewerWork) {
                 onClick = { work.makePicturesNow() },
                 trailingIcon = null,
             )
+        }
+        if (work.canRecognise) {
+            SettingsSwitchRow(
+                icon = Icons.Outlined.Face,
+                title = tr("认脸", "Recognise faces", "顔認識", "얼굴 인식", "認臉"),
+                supporting = tr("新视频里是不是已知的人物；只在这台手机上算，不上传画面", "Finds known people in new videos, on this phone only; no pictures are uploaded", "新しい動画の人物をこの端末で判定。画像は送信しません", "새 동영상의 인물을 이 기기에서만 판별합니다. 화면은 업로드하지 않습니다", "新影片裡是不是已知的人物；只在這台手機上算，不上傳畫面"),
+                checked = choices.faces,
+                onCheckedChange = { wanted -> data.settings.change { it.copy(faces = wanted) } },
+            )
+            if (choices.faces) {
+                SettingsNavigationRow(
+                    icon = Icons.Outlined.Face,
+                    title = when {
+                        faces.missing -> tr("电脑还没把样脸放到网盘", "The computer has not put face data in the drive", "顔データがまだありません", "아직 얼굴 데이터가 없습니다", "電腦還沒把樣臉放到網盤")
+                        faces.running && faces.model in 1..99 -> tr("正在下载模型 ${faces.model}%", "Downloading the model ${faces.model}%", "モデルをダウンロード中 ${faces.model}%", "모델 다운로드 중 ${faces.model}%", "正在下載模型 ${faces.model}%")
+                        faces.model < 100 -> tr("要下载模型，130 MB", "Model needed, 130 MB", "モデルが必要です（130 MB）", "모델이 필요합니다(130 MB)", "要下載模型，130 MB")
+                        faces.running -> tr("正在认，还有 ${faces.waiting} 个", "Working, ${faces.waiting} left", "処理中、残り ${faces.waiting}", "작업 중, ${faces.waiting}개 남음", "正在認，還有 ${faces.waiting} 個")
+                        else -> tr("看过 ${faces.checked} 个，认出 ${faces.found} 个，还有 ${faces.waiting} 个", "${faces.checked} checked, ${faces.found} recognised, ${faces.waiting} left", "確認 ${faces.checked}、判定 ${faces.found}、残り ${faces.waiting}", "확인 ${faces.checked}, 판별 ${faces.found}, 남음 ${faces.waiting}", "看過 ${faces.checked} 個，認出 ${faces.found} 個，還有 ${faces.waiting} 個")
+                    },
+                    supporting = tr("连 Wi-Fi 充电、手机不烫时自动做；点一下现在做", "Runs on Wi-Fi while charging. Tap to run now", "Wi-Fi と充電中に自動。タップで今すぐ", "Wi-Fi와 충전 중 자동. 눌러서 지금 실행", "連 Wi-Fi 充電、手機不燙時自動做；點一下現在做"),
+                    onClick = { work.facesNow() },
+                    trailingIcon = null,
+                )
+            }
         }
         if (work.canKeepKey) {
             SettingsNavigationRow(

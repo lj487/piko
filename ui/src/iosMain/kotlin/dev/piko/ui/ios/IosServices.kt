@@ -24,6 +24,7 @@ import dev.piko.shared.upload.createIosUploadSources
 import dev.piko.shared.viewer.ViewOnlyGate
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.faces.createIosFaceKit
 import dev.piko.ui.PikoServices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -127,6 +128,7 @@ fun createIosServices(
         web = IosViewerWeb(),
         tools = IosPictureTools(),
         secrets = IosViewerSecrets(IosKeychainVault("dev.piko.viewer")),
+        faces = createIosFaceKit(SandboxPaths.resolveDirectory(directories.caches, "viewer-faces"), IosViewerWeb()),
     )
     ViewerMode.data = viewer
     appScope.launch {

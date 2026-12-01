@@ -19,6 +19,9 @@ interface Picture {
     val light: Double
     val faces: List<FaceBox>
 
+    /** 整张图的点，一个点红绿蓝三个字节；给不出为 null。 */
+    fun rgb(): ByteArray? = null
+
     /** 裁下来存成 JPEG，宽不超过 [maxWidth]，不放大。 */
     fun jpeg(box: PixelBox, maxWidth: Int): ByteArray?
     fun close()

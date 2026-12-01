@@ -2,6 +2,12 @@ package dev.piko.shared.viewer
 
 import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.viewer.faces.FACES_FOLDER
+import dev.piko.shared.viewer.faces.FaceBook
+import dev.piko.shared.viewer.faces.FaceFiles
+import dev.piko.shared.viewer.faces.FaceKit
+import dev.piko.shared.viewer.faces.FaceReader
+import dev.piko.shared.viewer.faces.peopleIn
 import dev.piko.shared.viewer.imports.ImportCloud
 import dev.piko.shared.viewer.imports.ImportFolders
 import dev.piko.shared.viewer.imports.ImportJobs
@@ -36,6 +42,18 @@ interface ViewerSecrets {
 /** 海报、大头照做到哪了。 */
 data class PictureProgress(val waiting: Int = 0, val made: Int = 0, val failed: Int = 0, val running: Boolean = false)
 
+/** 认脸做到哪了。[model] 是模型下了几成（0 到 100），没下为 0，好了是 100；[known] 是认识几个人。 */
+data class FaceProgress(
+    val known: Int = 0,
+    val model: Int = 0,
+    val waiting: Int = 0,
+    val checked: Int = 0,
+    val found: Int = 0,
+    val running: Boolean = false,
+    /** 网盘里还没有样脸和模型。 */
+    val missing: Boolean = false,
+)
+
 /** 查重做到哪了。[moved] 是移走了几个视频。 */
 data class DuplicateProgress(val report: DuplicateReport? = null, val busy: Boolean = false, val moved: Int = 0, val problem: String? = null)
 
@@ -44,6 +62,17 @@ private data class SavedPerformer(val name: String, val gender: String = "", val
 
 @Serializable
 private data class SavedCast(val at: Long, val cast: List<SavedPerformer> = emptyList())
+
+@Serializable
+internal data class SavedFace(
+    val at: Long,
+    /** 认出的人物 id。 */
+    val people: List<String> = emptyList(),
+    /** 告诉过电脑了。 */
+    val sent: Boolean = false,
+    /** 没看成：取不到画面。 */
+    val failed: Boolean = false,
+)
 
 @Serializable
 private data class SavedPictures(
@@ -70,6 +99,8 @@ class ViewerWork(
     private val web: ViewerWeb,
     private val tools: PictureTools?,
     private val secrets: ViewerSecrets?,
+    private val faceKit: FaceKit? = null,
+    private val wantsFaces: () -> Boolean = { true },
     private val onProblem: (LoadProblem) -> Unit,
 ) {
     private val cacheStore = cache
@@ -81,11 +112,20 @@ class ViewerWork(
     val imports = ImportJobs(kept, now, cloud = { importCloud() }, rules = { rules() }, onPlaced = { refresh() })
     val canMakePictures: Boolean get() = tools != null
     val canKeepKey: Boolean get() = secrets != null
+    val canRecognise: Boolean get() = faceKit != null && tools != null
 
     private val pictureState = MutableStateFlow(PictureProgress())
     val pictures: StateFlow<PictureProgress> = pictureState.asStateFlow()
     private val duplicateState = MutableStateFlow(DuplicateProgress())
     val duplicates: StateFlow<DuplicateProgress> = duplicateState.asStateFlow()
+
+    private val faceState = MutableStateFlow(FaceProgress())
+    val faces: StateFlow<FaceProgress> = faceState.asStateFlow()
+    private var savedFaces: Map<String, SavedFace> = emptyMap()
+    private var faceFiles: FaceFiles? = null
+    private var faceBook: FaceBook? = null
+    private var faceBookName = ""
+    private var facesAt = 0L
 
     private var ruleFile = ""
     private var ruleData: RuleData? = null
@@ -121,7 +161,13 @@ class ViewerWork(
             if (account == this.account) return@withLock
             this.account = account
             saved = kept.read(picturesKey())?.let { runCatching { JSON.decodeFromString(SavedPictures.serializer(), it) }.getOrNull() } ?: SavedPictures()
+            savedFaces = kept.read(facesKey())?.let { runCatching { JSON.decodeFromString(FACE_TABLE, it) }.getOrNull() }.orEmpty()
             fresh = emptyList()
+            faceState.value = FaceProgress()
+            faceFiles = null
+            faceBook = null
+            faceBookName = ""
+            facesAt = 0
             duplicateState.value = DuplicateProgress()
             pictureState.value = PictureProgress()
         }
@@ -183,7 +229,9 @@ class ViewerWork(
         val heads = saved.heads
         val byHash = view.videos.filter { it.first.hash in posters }.associate { it.first.id to posters.getValue(it.first.hash) }
         val found = fresh
-        people.grow { plain -> plain.growing(found).decorated(byHash, heads) }
+        val seen = savedFaces
+        val recognised = view.videos.mapNotNull { (row, _) -> seen[row.hash]?.people?.takeIf { it.isNotEmpty() }?.let { row to it } }
+        people.grow { plain -> plain.growing(found).recognised(recognised).decorated(byHash, heads) }
     }
 
     private suspend fun loadCasts(): MutableMap<String, SavedCast> = casts
@@ -290,6 +338,116 @@ class ViewerWork(
         }
         return true
     }
+
+    // ---- 认脸 ----
+
+    /** 现在就做，不等充电。 */
+    fun facesNow() {
+        scope.launch { recogniseFaces(asked = true) }
+    }
+
+    /** 电脑没认过的新视频：连 Wi-Fi、在充电、手机不烫时看几个。认出来的先在手机上显示，再告诉电脑。 */
+    suspend fun recogniseFaces(asked: Boolean = false, most: Int = 5) {
+        val kit = faceKit ?: return
+        val tools = tools ?: return
+        if (!wantsFaces() || faceState.value.running) return
+        fun go() = wantsFaces() && tools.onWifi && (asked || tools.resting)
+        faceState.update { it.copy(running = true) }
+        try {
+            val owner = client()?.account ?: return
+            val files = faceFiles(asked) ?: return
+            val book = faceBook ?: return
+            val index = people.state.value.plain?.takeIf { !it.fromFolders } ?: return
+            val todo = strangers(index, catalog.view(owner), book)
+            faceState.update { it.copy(known = book.people.size, waiting = todo.size, checked = savedFaces.size, found = savedFaces.count { s -> s.value.people.isNotEmpty() }, missing = false) }
+            if (kit.has(files)) faceState.update { it.copy(model = 100) } else if (go()) if (!fetch(kit, files, ::go)) return
+            if (todo.isEmpty() || !kit.has(files) || !go()) return
+            var reader: FaceReader? = null
+            var learned = false
+            for (row in todo.take(most)) {
+                if (!go()) break
+                val read = reader ?: kit.open(files).also { reader = it }
+                val url = drive().getFile(row.id).downloadUrl ?: continue
+                val found = tools.peopleIn(url, read, book, ::go)
+                if (found == null && !go()) break
+                learned = learned || !found.isNullOrEmpty()
+                savedFaces = savedFaces + (row.hash to SavedFace(now(), found.orEmpty().map { it.id }, failed = found == null))
+                saveFaces()
+                faceState.update { it.copy(waiting = it.waiting - 1, checked = savedFaces.size, found = savedFaces.count { s -> s.value.people.isNotEmpty() }) }
+            }
+            if (learned) {
+                tellFaces(index, catalog.view(owner))
+                refresh()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onProblem(problemOf(e))
+        } finally {
+            faceState.update { it.copy(running = false) }
+        }
+    }
+
+    private suspend fun fetch(kit: FaceKit, files: FaceFiles, go: () -> Boolean): Boolean {
+        val total = files.models.sumOf { it.sizeBytes }
+        var before = 0L
+        for (file in files.models) {
+            val done = kit.download(file, { drive().getFile(file.id).downloadUrl }, go) { got -> faceState.update { it.copy(model = ((before + got) * 99 / total).toInt()) } }
+            if (!done) return false
+            before += file.sizeBytes
+        }
+        kit.tidy(files)
+        faceState.update { it.copy(model = 100) }
+        return true
+    }
+
+    /** 网盘里的样脸和模型；一天看一次有没有新的。 */
+    private suspend fun faceFiles(asked: Boolean): FaceFiles? {
+        faceFiles?.takeIf { faceBook != null && now() - facesAt < if (asked) RULES_FRESH else FACES_FRESH }?.let { return it }
+        val drive = drive()
+        val library = drive.listFiles("").singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER }
+        val folder = library?.let { drive.listFiles(it.id).singleOrNull { f -> f.isFolder && !f.trashed && f.name == FACES_FOLDER } }
+        val files = folder?.let { FaceFiles.of(drive.listFiles(it.id)) }
+        if (files == null) {
+            faceState.update { it.copy(missing = true) }
+            return null
+        }
+        if (files.book.name != faceBookName || faceBook == null) {
+            faceBook = FaceBook.parse(repository().readBytes(files.book.id).getOrThrow().decodeToString())
+            faceBookName = files.book.name
+        }
+        faceFiles = files
+        facesAt = now()
+        return files.takeIf { faceBook != null }
+    }
+
+    /** 电脑没认过、也不知道是谁的视频，新的在前。看过的不再看，没看成的过几天再试。 */
+    private fun strangers(index: PeopleIndex, view: CatalogView, book: FaceBook): List<CatalogRow> {
+        val known = fresh.filter { it.people.isNotEmpty() }.mapTo(HashSet()) { it.row.id }
+        return view.videos.filter { (row, path) ->
+            row.hash.length == 40 && row.created.take(10) >= book.since && row.id !in known && index.withVideo(row.id) == null && personOfFolder(path) == null &&
+                savedFaces[row.hash].let { it == null || (it.failed && now() - it.at > FACE_RETRY) }
+        }.map { it.first }.distinctBy { it.hash }.sortedByDescending { it.created }
+    }
+
+    /** 认出来的告诉电脑，电脑写进索引以后别的设备也看得到。电脑上的程序还不会读就先只在手机上显示。 */
+    private suspend fun tellFaces(index: PeopleIndex, view: CatalogView) {
+        if (!index.can(EditKind.FACE)) return
+        val drive = drive()
+        for ((row, _) in view.videos.distinctBy { it.first.hash }) {
+            val mine = savedFaces[row.hash]?.takeIf { !it.sent && it.people.isNotEmpty() } ?: continue
+            for (person in mine.people) drive.sendEdit(gate(), PeopleEdit(newEditId(now()), now() / 1000, EditKind.FACE, person = person, video = row.id))
+            savedFaces = savedFaces + (row.hash to mine.copy(sent = true))
+            saveFaces()
+        }
+    }
+
+    private suspend fun saveFaces() {
+        if (account.isEmpty()) return
+        kept.write(facesKey(), JSON.encodeToString(FACE_TABLE, savedFaces))
+    }
+
+    private fun facesKey() = "faces-${accountKey(account)}.json"
 
     // ---- 海报和大头照 ----
 
@@ -431,6 +589,9 @@ class ViewerWork(
         private const val PICTURE_RETRY = 5L * 24 * 3600
         private val JSON = Json { ignoreUnknownKeys = true }
         private val CAST_TABLE = MapSerializer(String.serializer(), SavedCast.serializer())
+        private val FACE_TABLE = MapSerializer(String.serializer(), SavedFace.serializer())
+        private const val FACES_FRESH = 24L * 3600 * 1000
+        private const val FACE_RETRY = 5L * 24 * 3600 * 1000
     }
 }
 
@@ -440,6 +601,19 @@ const val HEADS_FOLDER = "头像"
 /** PikPak 的文件指纹，大写。 */
 internal suspend fun gcidOf(bytes: ByteArray): String =
     io.github.nihildigit.pikpak.PikPakHash.fromSource(kotlinx.io.Buffer().apply { write(bytes) }, bytes.size.toLong()).uppercase()
+
+/** 手机认出来的：加到那些人下面。索引里已经有主的不动，不认识的人不加。 */
+internal fun PeopleIndex.recognised(found: List<Pair<CatalogRow, List<String>>>): PeopleIndex {
+    val more = mutableMapOf<String, MutableList<CatalogRow>>()
+    for ((row, ids) in found) if (withVideo(row.id) == null) ids.filter { person(it) != null }.forEach { more.getOrPut(it) { mutableListOf() } += row }
+    if (more.isEmpty() || fromFolders) return this
+    val shown = people.map { person ->
+        val videos = more[person.id]?.sortedByDescending { it.created } ?: return@map person
+        // 第一个是封面，电脑挑过的不换
+        Person(person.id, person.name, person.avatarHash, (person.videoIds.take(1) + videos.map { it.id } + person.videoIds.drop(1)).distinct(), person.folderId, person.kinds, maxOf(person.latest, videos.first().created))
+    }
+    return changed(people = shown, files = files + more.values.flatten().filter { it.id !in files }.associate { it.id to IndexedVideo(it.name, it.size, it.created, it.hash) })
+}
 
 /** 换上手机刚做好、电脑还没写进索引的海报和大头照。索引里已经有的不换。 */
 internal fun PeopleIndex.decorated(made: Map<String, String>, heads: Map<String, String>): PeopleIndex {

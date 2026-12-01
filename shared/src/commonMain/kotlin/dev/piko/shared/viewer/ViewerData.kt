@@ -2,6 +2,7 @@ package dev.piko.shared.viewer
 
 import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.viewer.faces.FaceKit
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import kotlinx.coroutines.CancellationException
@@ -58,6 +59,7 @@ class ViewerData(
     secrets: ViewerSecrets? = null,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val moveAway: suspend (List<String>) -> Result<Unit> = { repository().trash(it) },
+    faces: FaceKit? = null,
 ) {
     private val opening = Mutex()
     val problems = ViewerProblems(now)
@@ -73,7 +75,7 @@ class ViewerData(
     )
 
     /** 电脑不在时手机自己做的事。 */
-    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets) { problem -> problems.note(problem.code) } }
+    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }) { problem -> problems.note(problem.code) } }
 
     /** 在这台手机上移走、索引还没更新的视频。 */
     val gone = GoneVideos(kept, now)
@@ -124,6 +126,7 @@ class ViewerData(
             people.loadCovers()
             work.imports.tick()
             work.makePictures()
+            work.recogniseFaces()
             people.loadCovers()
         }
     }
@@ -221,6 +224,7 @@ class ViewerData(
         appendLine("手动改动 ${index?.edits?.let { "${it.size} 条，没对上 ${it.count { e -> e.state == DoneEdit.State.FAILED }}" } ?: "电脑还不会读"}；等电脑读 ${edits.pending.value.size}")
         work?.let { w ->
             appendLine("导入 ${w.imports.flow.value.groupingBy { it.state.name }.eachCount()}；海报大头照 ${w.pictures.value}；TPDB ${if (w.tpdb.ready) "填了" else "没填"}")
+            appendLine("认脸 ${w.faces.value}")
         }
         appendLine("收藏 ${settings.flow.value.favourites.size}；观看记录 ${history.flow.value.size}；接着看 ${history.flow.value.count { it.resumable }}")
         appendLine("开屏锁 ${if (lock == null) "没有" else if (lock.enabled) "开" else "关"}；连续播放 ${if (settings.flow.value.playNext) "开" else "关"}")

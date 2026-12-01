@@ -419,6 +419,7 @@ private fun describe(kind: EditKind, from: String, to: String): String = when (k
     }
     EditKind.TAKE -> tr("视频从 $from 拿掉", "Video removed from $from", "動画を $from から外す", "동영상을 $from 에서 뺌", "影片從 $from 拿掉")
     EditKind.HIDE -> tr("去掉人物：$from", "Person removed: $from", "人物を外す：$from", "인물 제거: $from", "去掉人物：$from")
+    EditKind.FACE -> tr("认脸", "Face", "顔認識", "얼굴 인식", "認臉")
     EditKind.PICTURE -> tr("海报", "Picture", "画像", "이미지", "海報")
     EditKind.UNDO -> tr("撤回一条", "Undo", "元に戻す", "되돌리기", "撤回一條")
 }

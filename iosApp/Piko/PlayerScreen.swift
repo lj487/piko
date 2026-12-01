@@ -986,9 +986,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private func orient(_ mode: Int32) {
         host?.step(word: "转屏")
         host?.orient(mode: mode)
-        // 上面那一步要等一轮才改好
+        // 上面那一步要等一轮才改好。全屏盖着时外层界面不在窗口里，它发的转屏请求到不了，这里自己发
         DispatchQueue.main.async { [weak self] in
-            if #available(iOS 16.0, *) { self?.setNeedsUpdateOfSupportedInterfaceOrientations() }
+            guard let self else { return }
+            if #available(iOS 16.0, *) {
+                self.setNeedsUpdateOfSupportedInterfaceOrientations()
+                let wanted = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: PikoAppDelegate.orientationMask)
+                self.view.window?.windowScene?.requestGeometryUpdate(wanted) { _ in }
+            }
         }
     }
 

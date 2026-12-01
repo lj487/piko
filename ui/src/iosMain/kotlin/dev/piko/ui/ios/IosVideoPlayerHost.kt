@@ -910,7 +910,8 @@ private class PlayerSession(
                 avPlayer.timeControlStatus != AVPlayerTimeControlStatusPaused
             if (playingNow) {
                 wasPlaying = true
-                everPlayed = true
+                // 还在等数据时 rate 也是 1，那不算放起来
+                if (avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying) everPlayed = true
                 startHintMs = 0L
                 if (lastPeriodicPersistAt.elapsedNow().inWholeMilliseconds >= PERIODIC_PERSIST_INTERVAL_MS) {
                     lastPeriodicPersistAt = TimeSource.Monotonic.markNow()

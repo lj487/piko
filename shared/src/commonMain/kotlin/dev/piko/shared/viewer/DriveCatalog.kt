@@ -9,8 +9,10 @@ import io.github.nihildigit.pikpak.FileSyncVersionOutdatedException
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.consumeFileChanges
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** 网盘里的一个文件夹、视频或字幕。 */
 class CatalogRow(
@@ -111,7 +113,7 @@ class DriveCatalog(
         val source = tree ?: return null
         val version = source.sync(account, force = fresh <= 0) ?: return null
         treeRows?.takeIf { version == treeVersion }?.let { return it }
-        val found = source.rows().associateBy { it.id }
+        val found = withContext(Dispatchers.Default) { source.rows().associateBy { it.id } }
         if (found.isEmpty()) return null
         treeRows = found
         treeVersion = version

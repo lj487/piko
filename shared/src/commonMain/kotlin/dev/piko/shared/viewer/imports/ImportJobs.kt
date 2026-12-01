@@ -4,7 +4,9 @@ import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.viewer.ViewOnlyException
 import dev.piko.shared.viewer.ViewOnlyGate
 import dev.piko.shared.viewer.accountKey
+import dev.piko.shared.viewer.awaitMoved
 import dev.piko.shared.viewer.moveSurely
+import dev.piko.shared.viewer.sendMove
 import io.github.nihildigit.pikpak.CreateUrlResult
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
@@ -34,8 +36,12 @@ class PikPakImportCloud(private val client: PikPakClient, private val gate: View
         gate.permittingNewFolder(parentId, name) { client.createFolder(parentId, name) }
 
     override suspend fun move(ids: List<String>, folderId: String) {
-        gate.permittingMove(ids.toSet(), folderId) { client.moveSurely(ids, folderId) }
+        client.moveSurely(gate, ids, folderId)
     }
+
+    override suspend fun send(ids: List<String>, folderId: String): Exception? = client.sendMove(gate, ids, folderId)
+
+    override suspend fun arrived(where: Map<String, String>, doubtful: Set<String>): Set<String> = client.awaitMoved(where, doubtful)
 
     override suspend fun rename(id: String, name: String) {
         try {

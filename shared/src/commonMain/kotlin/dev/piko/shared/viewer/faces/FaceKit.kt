@@ -72,6 +72,24 @@ class FaceKit(private val dir: Path, private val web: ViewerWeb, private val mat
         return true
     }
 
+    /** [from] 是手机上的一个文件，大小和指纹对得上哪个模型就装成哪个；都对不上为 null。 */
+    fun install(from: String, files: FaceFiles): FileStat? {
+        val source = Path(from)
+        val file = files.models.firstOrNull { it.sizeBytes == size(source) } ?: return null
+        if (has(file)) return file
+        val hash = SystemFileSystem.source(source).buffered().use { PikPakHash.fromSource(it, file.sizeBytes) }
+        if (!hash.equals(file.hash, ignoreCase = true)) return null
+        SystemFileSystem.createDirectories(dir)
+        val part = Path(dir, "${file.hash.lowercase()}.part")
+        SystemFileSystem.sink(part).buffered().use { out -> SystemFileSystem.source(source).buffered().use { it.transferTo(out) } }
+        if (size(part) != file.sizeBytes) {
+            SystemFileSystem.delete(part, mustExist = false)
+            return null
+        }
+        SystemFileSystem.atomicMove(part, path(file))
+        return file
+    }
+
     /** 不是现在这两个模型的都删掉。 */
     fun tidy(files: FaceFiles) {
         val keep = files.models.mapTo(mutableSetOf()) { path(it).name }

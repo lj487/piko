@@ -169,6 +169,7 @@ private fun IosRoot(
         appearance = appearance,
         videoPlayer = videoPlayer,
     )
+    KeepLayersInPlace()
 }
 
 private const val DEFAULT_KEYCHAIN_SERVICE = "dev.piko.pikpak.ios"

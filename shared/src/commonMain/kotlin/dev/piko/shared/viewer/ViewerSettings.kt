@@ -34,7 +34,12 @@ data class ViewerChoices(
     val ownPlayer: Boolean = true,
     /** 拖进度时出预览小图，只在 Wi‑Fi 上。 */
     val scrubPreview: Boolean = true,
+    /** 默认清晰度：画面高不超过多少，0 是原画。没有那么小的转码就放原画。 */
+    val quality: Int = 0,
 )
+
+/** 默认清晰度可以选的。 */
+val QUALITIES = listOf(0, 1080, 720, 480)
 
 /** 存在应用私有目录的一个文件里，不上传、不同步。按账号分开。 */
 class ViewerSettings(private val store: PikoCacheStore, private val scope: CoroutineScope) {
@@ -87,6 +92,7 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("faces", choices.faces)
     put("player", if (choices.ownPlayer) "own" else "system")
     put("scrubPreview", choices.scrubPreview)
+    put("quality", choices.quality)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -108,5 +114,6 @@ internal fun parseChoices(text: String): ViewerChoices? {
             else -> defaults.ownPlayer
         },
         scrubPreview = word("scrubPreview").toBooleanStrictOrNull() ?: defaults.scrubPreview,
+        quality = word("quality").toIntOrNull()?.takeIf { it in QUALITIES } ?: defaults.quality,
     )
 }

@@ -61,6 +61,9 @@ object IosHostBridge {
         }
     }
 
+    /** 转完了屏，或回到了界面。 */
+    fun turned() = IosLayers.turned()
+
     /** 点了状态栏。 */
     fun topTapped() = TopTap.tap()
 

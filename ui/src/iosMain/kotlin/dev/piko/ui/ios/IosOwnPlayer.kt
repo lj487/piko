@@ -51,6 +51,24 @@ interface IosPlayerHost {
     /** 底色的不透明度；没有底色为 0。 */
     val subtitleShade: Int
 
+    /** 按钮上写的：正在放哪一档。 */
+    val qualityName: String
+
+    /** 去网盘问这个视频有哪几档，问过了叫 [reply]。 */
+    fun loadQualities(reply: IosPlayerReply)
+
+    /** 0 是原画，后面是网盘转好的，大的在前。 */
+    val qualityCount: Int
+    val qualityIndex: Int
+    fun qualityTitle(index: Int): String
+    fun chooseQuality(index: Int)
+
+    /** 默认清晰度可以选的。 */
+    val usualQualityCount: Int
+    val usualQualityIndex: Int
+    fun usualQualityTitle(index: Int): String
+    fun chooseUsualQuality(index: Int)
+
     /** 正数是字幕晚出来。 */
     val subtitleDelayMs: Int
     fun changeSubtitles(size: Int, position: Int, shade: Int, delayMs: Int)

@@ -130,6 +130,7 @@ fun createIosServices(
         tools = IosPictureTools { services.mediaRepository },
         secrets = IosViewerSecrets(IosKeychainVault("dev.piko.viewer")),
         faces = faceKit(SandboxPaths.resolveDirectory(directories.caches, "viewer-faces"), IosViewerWeb(), AccelerateMath),
+        files = IosViewerFiles,
     )
     ViewerMode.data = viewer
     appScope.launch {

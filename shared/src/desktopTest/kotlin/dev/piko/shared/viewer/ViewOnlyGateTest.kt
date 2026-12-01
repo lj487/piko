@@ -29,6 +29,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ViewOnlyGateTest {
@@ -216,6 +217,11 @@ class ViewOnlyGateTest {
                 else -> {
                     val body = (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
                     writes += "${request.method.value} $path $body"
+                    if (path.endsWith("files:batchMove")) {
+                        val ids = Regex("\"ids\":\\[([^]]*)]").find(body)?.groupValues?.get(1).orEmpty().split(',').map { it.trim('"') }.toSet()
+                        val to = Regex("\"parent_id\":\"([^\"]*)\"").find(body)?.groupValues?.get(1).orEmpty()
+                        files = files.map { if (it.id in ids) it.copy(parentId = to) else it }
+                    }
                     """{"task_id":"T","ids":["x"]}"""
                 }
             }
@@ -293,14 +299,23 @@ class ViewOnlyGateTest {
     fun `a move that says no but has arrived counts as done`() = runBlocking {
         val already = """{"error":"file_move_or_copy_to_cur","error_code":9,"error_description":"already there"}"""
         val cloud = Cloud(library, refuse = { it.files = it.files.map { f -> if (f.id == "n1") f.copy(parentId = "pending") else f }; already })
-        cloud.gate.permittingMove(setOf("n1"), "pending") { cloud.client.moveSurely(listOf("n1"), "pending", listOf(0L)) }
+        cloud.client.moveSurely(cloud.gate, listOf("n1"), "pending", listOf(0L))
         cloud.client.close()
         // 没到就是没移成
         val stuck = Cloud(library, refuse = { already })
-        assertFailsWith<Exception> { stuck.gate.permittingMove(setOf("n1"), "pending") { stuck.client.moveSurely(listOf("n1"), "pending", listOf(0L, 1L)) } }
-        // 没放行的照样拦，不当成别的错
-        assertFailsWith<ViewOnlyException> { stuck.client.moveSurely(listOf("n1"), "people", listOf(0L)) }
+        assertFailsWith<Exception> { stuck.client.moveSurely(stuck.gate, listOf("n1"), "pending", listOf(0L, 1L)) }
         stuck.client.close()
+    }
+
+    @Test
+    fun `a move that was accepted is waited for outside the gate`() = runBlocking {
+        val cloud = Cloud(library)
+        assertNull(cloud.client.sendMove(cloud.gate, listOf("n1", "v2"), "pending"))
+        // 发出去就不占着放行口，也没留下口子
+        assertFailsWith<ViewOnlyException> { cloud.client.batchMove(listOf("v1"), "pending") }
+        assertEquals(setOf("n1", "v2"), cloud.client.awaitMoved(mapOf("n1" to "pending", "v2" to "pending"), waits = listOf(0L)))
+        assertEquals(setOf("n1"), cloud.client.awaitMoved(mapOf("n1" to "pending", "v1" to "pending"), waits = listOf(0L, 1L)))
+        cloud.client.close()
     }
 
     @Test

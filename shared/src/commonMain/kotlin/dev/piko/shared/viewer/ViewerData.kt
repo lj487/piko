@@ -3,6 +3,7 @@ package dev.piko.shared.viewer
 import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.viewer.faces.FaceKit
+import dev.piko.shared.viewer.imports.ImportProblem
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import kotlinx.coroutines.CancellationException
@@ -61,6 +62,7 @@ class ViewerData(
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val moveAway: suspend (List<String>) -> Result<Unit> = { repository().trash(it) },
     faces: FaceKit? = null,
+    files: ViewerFiles? = null,
 ) {
     /** 现在连着 Wi‑Fi。 */
     val onWifi: Boolean get() = tools?.onWifi == true
@@ -79,7 +81,7 @@ class ViewerData(
     )
 
     /** 电脑不在时手机自己做的事。 */
-    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, ::movedAway) { problem -> problems.note(problem.code) } }
+    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, files, ::movedAway) { problem -> problems.note(problem.code) } }
 
     /** 在这台手机上移走、索引还没更新的视频。 */
     val gone = GoneVideos(kept, now)
@@ -177,7 +179,7 @@ class ViewerData(
                 val failure = moveAway(batch).exceptionOrNull()
                 if (failure is CancellationException) throw failure
                 if (failure != null) {
-                    problem = (failure as? ViewOnlyException)?.errorDescription ?: failed(failure).label
+                    problem = (failure as? ViewOnlyException)?.errorDescription ?: (failure as? ImportProblem)?.message ?: failed(failure).label
                     break
                 }
                 moved += batch.size

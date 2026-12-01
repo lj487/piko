@@ -8,6 +8,8 @@ import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Key
@@ -26,9 +28,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.viewer.Person
+import dev.piko.shared.viewer.QUALITIES
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.ViewerWork
@@ -133,6 +137,7 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 checked = choices.directPlay,
                 onCheckedChange = { wanted -> data.settings.change { it.copy(directPlay = wanted) } },
             )
+            QualityRow(choices.quality) { wanted -> data.settings.change { it.copy(quality = wanted) } }
             OwnPlayer.guard?.let { guard ->
                 val broken by guard.broken.collectAsStateWithLifecycle()
                 SettingsSwitchRow(
@@ -229,6 +234,70 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
     }
 }
 
+internal fun qualityLabel(height: Int): String =
+    if (height == 0) tr("原画", "Original", "オリジナル", "원본", "原畫") else tr("不超过 ${height}P", "Up to ${height}P", "${height}P まで", "${height}P 이하", "不超過 ${height}P")
+
+@Composable
+private fun QualityRow(quality: Int, onChange: (Int) -> Unit) {
+    var choosing by remember { mutableStateOf(false) }
+    SettingsNavigationRow(
+        icon = Icons.Outlined.HighQuality,
+        title = tr("默认清晰度", "Default quality", "既定の画質", "기본 화질", "預設清晰度"),
+        supporting = qualityLabel(quality) + tr("；放的时候还可以换", ". You can change it while watching", "。再生中も変更できます", ". 재생 중에도 바꿀 수 있습니다", "；放的時候還可以換"),
+        onClick = { choosing = true },
+        trailingIcon = null,
+    )
+    if (choosing) {
+        PikoDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text(tr("默认清晰度", "Default quality", "既定の画質", "기본 화질", "預設清晰度")) },
+            text = {
+                Column {
+                    QUALITIES.forEach { each ->
+                        TextButton(
+                            onClick = {
+                                onChange(each)
+                                choosing = false
+                            },
+                        ) { Text(qualityLabel(each) + if (each == quality) " ✓" else "") }
+                    }
+                    Text(tr("低清晰度用网盘转好的，没有就放原画", "Lower ones use the drive’s transcodes, else the original", "低画質は変換版、なければオリジナル", "낮은 화질은 변환본, 없으면 원본", "低清晰度用網盤轉好的，沒有就放原畫"))
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosing = false }) { Text(tr("关闭", "Close", "閉じる", "닫기", "關閉")) } },
+        )
+    }
+}
+
+/** 模型不从网盘下，用手机里已经有的文件。 */
+@Composable
+private fun ModelRows(work: ViewerWork) {
+    val scope = rememberCoroutineScope()
+    val links = LocalUriHandler.current
+    var said by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    SettingsNavigationRow(
+        icon = Icons.Outlined.FolderOpen,
+        title = tr("从“文件”导入模型", "Import the model from Files", "「ファイル」からモデルを読み込む", "'파일'에서 모델 가져오기", "從「檔案」匯入模型"),
+        supporting = when {
+            busy -> tr("正在核对…", "Checking…", "確認中…", "확인 중…", "正在核對…")
+            said.isNotEmpty() -> said
+            else -> tr("选 find.net 和 face.net，可以一起选", "Choose find.net and face.net, together if you like", "find.net と face.net を選択（同時可）", "find.net과 face.net을 선택(함께 가능)", "選 find.net 和 face.net，可以一起選")
+        },
+        onClick = { if (!busy) scope.launch { work.installModels { busy = it }?.let { said = it } } },
+        trailingIcon = null,
+    )
+    SettingsNavigationRow(
+        icon = Icons.Outlined.CloudDownload,
+        title = tr("去 GitHub 下载模型", "Get the model from GitHub", "GitHub からモデルを取得", "GitHub에서 모델 받기", "去 GitHub 下載模型"),
+        supporting = tr("下到“文件”里，再用上面一行导入", "Save it to Files, then import it above", "「ファイル」に保存して上の行から読み込み", "'파일'에 저장한 뒤 위에서 가져오기", "下到「檔案」裡，再用上面一行匯入"),
+        onClick = { links.openUri(MODEL_PAGE) },
+        trailingIcon = null,
+    )
+}
+
+private const val MODEL_PAGE = "https://github.com/lj487/piko/releases/tag/face-models-1"
+
 /** 电脑不在时手机自己做的事。 */
 @Composable
 private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) -> Unit) {
@@ -293,6 +362,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
                     onClick = { work.facesNow() },
                     trailingIcon = null,
                 )
+                if (work.canPickModels && !faces.missing && faces.model < 100) ModelRows(work)
             }
         }
         if (work.canKeepKey) {

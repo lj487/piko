@@ -7,6 +7,7 @@ import dev.piko.shared.viewer.PictureTools
 import dev.piko.shared.viewer.PixelBox
 import dev.piko.shared.viewer.ViewOnlyGate
 import dev.piko.shared.viewer.ViewerData
+import dev.piko.shared.viewer.ViewerFiles
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.ViewerWeb
 import dev.piko.shared.viewer.faces.PlainMath
@@ -129,12 +130,18 @@ internal fun verifyViewerFaces() {
     ShotEnv("verify-viewer-faces", localDownloads = false, extraSeed = { library() }).use { env ->
         ViewerMode.gate = ViewOnlyGate()
         OwnPlayer.guard = PlayerGuard(BrokenMarks())
+        val downloaded = mutableListOf<Int>()
         val web = object : ViewerWeb {
             override suspend fun page(url: String) = "nothing"
-            override suspend fun part(url: String, start: Long, length: Int) = blobs.entries.first { it.key in url }.value.copyOfRange(start.toInt(), start.toInt() + length)
+            override suspend fun part(url: String, start: Long, length: Int) = blobs.entries.first { it.key in url }.value.also { downloaded += it.size }.copyOfRange(start.toInt(), start.toInt() + length)
             override suspend fun picture(url: String) = ByteArray(0)
             override suspend fun ask(url: String, key: String, body: String) = "{}"
         }
+        // “文件”里先挑了个不对的，再挑了一个对的
+        val wrong = File(env.dir, "wrong.net").also { it.writeBytes(ByteArray(100)) }
+        val right = File(env.dir, "face (1).net").also { it.writeBytes(faceNet()) }
+        val picks = ArrayDeque(listOf(emptyList(), listOf(wrong.path), listOf(right.path)))
+        val dropped = mutableListOf<String>()
         ViewerMode.data = ViewerData(
             cache = FilePikoCacheStore(File(env.dir, "viewer-cache").path),
             kept = FilePikoCacheStore(File(env.dir, "viewer-kept").path),
@@ -149,6 +156,12 @@ internal fun verifyViewerFaces() {
                 override fun open(bytes: ByteArray): Picture? = null
             },
             faces = faceKit(File(env.dir, "viewer-faces").path, web, PlainMath),
+            files = object : ViewerFiles {
+                override suspend fun pick(): List<String> = picks.removeFirst()
+                override fun drop(paths: List<String>) {
+                    dropped += paths
+                }
+            },
         )
         try {
             AppScene.open(env, 412, 900, ThemeMode.LIGHT, mobile = true, waitFor = "Person A").use { app ->
@@ -171,10 +184,22 @@ internal fun verifyViewerFaces() {
                 check(app.pumpUntil { !settings.flow.value.ownPlayer }) { "没关掉" }
                 app.settle(1_500)
                 check(env.server.children(changes.id).isEmpty() && File(env.dir, "viewer-faces").list().orEmpty().isEmpty()) { "没充电就自己做了" }
-                app.click("要下载模型，130 MB")
+                // 从“文件”导入：没挑不说话，不对的不装，对的装上，剩下的还能从网盘下
+                app.semanticsClick("从“文件”导入模型")
+                app.settle(500)
+                check(app.hasText("选 find.net 和 face.net，可以一起选")) { app.texts() }
+                app.semanticsClick("从“文件”导入模型")
+                check(app.pumpUntil(15_000) { app.hasText("不是要的文件：要 find.net、face.net，内容也要一样") }) { app.texts() }
+                app.semanticsClick("从“文件”导入模型")
+                check(app.pumpUntil(15_000) { app.hasText("装了 face.net，还差 find.net") }) { app.texts() }
+                check(dropped == listOf(wrong.path, right.path) && downloaded.isEmpty()) { "$dropped $downloaded" }
+                shot("1-import")
+                app.semanticsClick("要下载模型，130 MB")
                 check(app.pumpUntil(30_000) { app.hasText("看过 2 个，认出 1 个，还有 0 个") }) { app.texts() }
                 shot("2-done")
                 check(File(env.dir, "viewer-faces").list().orEmpty().size == 2) { "模型没有存下" }
+                check(downloaded.all { it == findNet().size }) { "已经装了的又下了：$downloaded" }
+                check(!app.hasText("从“文件”导入模型")) { app.texts() }
                 val sent = env.server.children(changes.id).map { Json.parseToJsonElement(String(Base64.getUrlDecoder().decode(it.name.removePrefix("e1-")))).jsonObject }
                 check(sent.size == 1) { sent }
                 check(sent[0]["o"]?.jsonPrimitive?.content == "face" && sent[0]["p"]?.jsonPrimitive?.content == "pa" && sent[0]["v"]?.jsonPrimitive?.content == stranger.id) { sent }

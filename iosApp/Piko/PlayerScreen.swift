@@ -54,13 +54,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private let holdButton = UIButton(type: .custom)
     private let subtitleButton = UIButton(type: .custom)
     private let speedButton = UIButton(type: .custom)
+    private let qualityButton = UIButton(type: .custom)
     private let shapeButton = UIButton(type: .custom)
     private let turnButton = UIButton(type: .custom)
     private let moreButton = UIButton(type: .custom)
     private let route = AVRoutePickerView()
     private lazy var outputs = ControlGroup([listButton, route, pipButton])
     private lazy var leftGroup = ControlGroup([lockButton, holdButton, subtitleButton])
-    private lazy var rightGroup = ControlGroup([speedButton, shapeButton, turnButton, moreButton])
+    private lazy var rightGroup = ControlGroup([qualityButton, speedButton, shapeButton, turnButton, moreButton])
     private var lineInRow: [NSLayoutConstraint] = []
     private var lineAboveRow: [NSLayoutConstraint] = []
     private var lineIsAbove: Bool?
@@ -188,6 +189,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         transport.back.setImage(Self.skipImage("gobackward", skip), for: .normal)
         transport.forward.setImage(Self.skipImage("goforward", skip), for: .normal)
         speedButton.setTitle(Self.speedText(speed), for: .normal)
+        qualityButton.setTitle(host.qualityName, for: .normal)
         (panel?.content as? QueueView)?.reload()
         showState()
     }
@@ -367,6 +369,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     /// 窄的时候进度条自己一行，在按钮上面；宽的时候放在两组按钮中间。
     private func placeLine() {
         let above = view.bounds.width < 600
+        // 窄的时候放不下，画面比例在“更多”里
+        shapeButton.isHidden = above
         guard above != lineIsAbove else { return }
         lineIsAbove = above
         NSLayoutConstraint.deactivate(above ? lineInRow : lineAboveRow)
@@ -408,6 +412,16 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         setUp(speedButton, nil, 14, "倍速") { [weak self] in self?.openSpeed() }
         speedButton.titleLabel?.adjustsFontSizeToFitWidth = true
         speedButton.titleLabel?.minimumScaleFactor = 0.7
+        setUp(qualityButton, nil, 13, "清晰度")
+        qualityButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        qualityButton.titleLabel?.minimumScaleFactor = 0.6
+        qualityButton.showsMenuAsPrimaryAction = true
+        // 有哪几档要去网盘问，问到以前菜单里转圈
+        qualityButton.menu = UIMenu(title: "清晰度", children: [UIDeferredMenuElement.uncached { [weak self] done in
+            guard let host = self?.host else { return done([]) }
+            host.loadQualities(reply: PlayerReply { [weak self] ok in done(self?.qualityMenu(known: ok) ?? []) })
+        }])
+        qualityButton.addAction(UIAction { [weak self] _ in self?.keepChrome(10) }, for: .menuActionTriggered)
         setUp(shapeButton, "aspectratio", 17, "画面比例", menu: { [weak self] in self?.shapeMenu() ?? [] })
         setUp(turnButton, "rotate.right", 18, "转成横屏") { [weak self] in self?.turn() }
         turnButton.menu = UIMenu(title: "", children: [
@@ -972,8 +986,30 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             }
         })
         let style = UIAction(title: "字幕样式", image: UIImage(systemName: "textformat.size")) { [weak self] _ in self?.openStyle() }
+        let shape = UIMenu(title: "画面比例", image: UIImage(systemName: "aspectratio"), children: shapeMenu())
         let system = UIAction(title: "这个用系统播放器放", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.host?.useSystemPlayer() }
-        return [gestures, style, system]
+        return [shape, gestures, style, system]
+    }
+
+    private func qualityMenu(known: Bool) -> [UIMenuElement] {
+        guard let host else { return [] }
+        let count = Int(host.qualityCount)
+        let chosen = Int(host.qualityIndex)
+        var rows: [UIMenuElement] = (0 ..< count).map { index in
+            UIAction(title: host.qualityTitle(index: Int32(index)), state: index == chosen ? .on : .off) { [weak self] _ in
+                self?.host?.chooseQuality(index: Int32(index))
+            }
+        }
+        if !known || count < 2 {
+            rows.append(UIAction(title: known ? "网盘没有转码" : "没问到别的清晰度", attributes: .disabled) { _ in })
+        }
+        let usual = Int(host.usualQualityIndex)
+        let later = UIMenu(title: "默认清晰度", image: UIImage(systemName: "gearshape"), children: (0 ..< Int(host.usualQualityCount)).map { index in
+            UIAction(title: host.usualQualityTitle(index: Int32(index)), state: index == usual ? .on : .off) { [weak self] _ in
+                self?.host?.chooseUsualQuality(index: Int32(index))
+            }
+        })
+        return [UIMenu(title: "", options: .displayInline, children: rows), later]
     }
 
     private func shapeMenu() -> [UIMenuElement] {
@@ -1293,6 +1329,19 @@ private final class TouchView: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         touches.forEach { numbers.removeValue(forKey: ObjectIdentifier($0)) }
         owner?.finger(.cancelled, 0, .zero)
+    }
+}
+
+/// 问完了回一句。
+private final class PlayerReply: NSObject, IosPlayerReply {
+    private let block: (Bool) -> Void
+
+    init(_ block: @escaping (Bool) -> Void) {
+        self.block = block
+    }
+
+    func done(ok: Bool) {
+        block(ok)
     }
 }
 

@@ -2,6 +2,7 @@ package dev.piko.shared.viewer
 
 import dev.piko.data.repository.isPlayableVideo
 import dev.piko.shared.media.player.isPlayerSubtitleName
+import dev.piko.shared.viewer.imports.ImportProblem
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.batchGetFiles
@@ -54,31 +55,56 @@ suspend fun PikPakClient.moveToPendingDelete(gate: ViewOnlyGate, ids: List<Strin
     }
     val extra = companions.distinctBy { it.id }.filter { it.id !in wanted }
     val all = wanted + extra.map { it.id }
-    gate.permittingMove(all.toSet(), target.id) { moveSurely(all, target.id) }
+    moveSurely(gate, all, target.id)
     return PendingDeleteMove(target.id, extra.map { it.id }, extra.mapTo(HashSet()) { it.parentId })
 }
 
 /**
- * 移过去。网盘忙的时候会等到超时，再发又说“已经在那里”，其实移成了：出错时自己去看到了没有，都到了就算成。
+ * 移过去。不等网盘说做完：忙的时候那要等一分多钟，文件其实早就到了，后面的还都排着。
+ * 只在发出去的那一下占着放行口，然后自己去看，都到了就算成。
  */
-internal suspend fun PikPakClient.moveSurely(ids: List<String>, folderId: String, waits: List<Long> = ARRIVAL_WAITS) {
-    try {
-        batchMove(ids, folderId)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: ViewOnlyException) {
-        throw e
-    } catch (e: Exception) {
-        for (wait in waits) {
-            delay(wait)
-            val there = runCatching { batchGetFiles(ids) }.getOrNull() ?: continue
-            if (there.size == ids.size && there.all { it.parentId == folderId && !it.trashed }) return
-        }
-        throw e
-    }
+internal suspend fun PikPakClient.moveSurely(gate: ViewOnlyGate, ids: List<String>, folderId: String, waits: List<Long> = ARRIVAL_WAITS) {
+    val refused = sendMove(gate, ids, folderId)
+    val there = awaitMoved(ids.associateWith { folderId }, if (refused != null) ids.toSet() else emptySet(), waits)
+    if (there.size < ids.distinct().size) throw refused ?: ImportProblem("网盘还没移完，过一会儿刷新再看")
 }
 
-private val ARRIVAL_WAITS = listOf(0L, 3_000L, 6_000L)
+/** 发出去就回来。没发成的返回原因：网盘有时说“已经在那里”，其实移成了，要自己去看。没放行的直接抛。 */
+internal suspend fun PikPakClient.sendMove(gate: ViewOnlyGate, ids: List<String>, folderId: String): Exception? = try {
+    gate.permittingMove(ids.toSet(), folderId) { batchMove(ids, folderId, awaitCompletion = false) }
+    null
+} catch (e: CancellationException) {
+    throw e
+} catch (e: ViewOnlyException) {
+    throw e
+} catch (e: Exception) {
+    e
+}
+
+/** 等 [where] 里的文件到各自的文件夹，返回到了的。[doubtful] 是没发成的，看几次没到就不等了。 */
+internal suspend fun PikPakClient.awaitMoved(where: Map<String, String>, doubtful: Set<String> = emptySet(), waits: List<Long> = ARRIVAL_WAITS): Set<String> {
+    val there = HashSet<String>()
+    var left = where.keys.toSet()
+    for ((index, wait) in waits.withIndex()) {
+        delay(wait)
+        val files = try {
+            batchGetFiles(left.toList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            continue
+        }
+        for (file in files) if (!file.trashed && file.parentId == where[file.id]) there += file.id
+        left = left - there
+        if (index + 1 >= DOUBTS) left = left - doubtful
+        if (left.isEmpty()) break
+    }
+    return there
+}
+
+/** 合起来一分半。 */
+private val ARRIVAL_WAITS = listOf(300L, 700L, 1_500L, 2_500L, 4_000L, 6_000L, 8_000L, 12_000L, 15_000L, 20_000L, 20_000L)
+private const val DOUBTS = 5
 
 /** [deleted] 里的视频带走哪些字幕。别的视频也用得上的字幕留下。 */
 internal fun companionSubtitles(

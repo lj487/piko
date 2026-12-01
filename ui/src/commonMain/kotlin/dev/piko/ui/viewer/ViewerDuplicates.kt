@@ -120,10 +120,13 @@ fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist
         if (work.duplicates.value.report == null) work.findDuplicates()
         work.loadAlike()
     }
+    // 多选：一次把好几组里多余的移走
+    var picking by rememberSaveable { mutableStateOf(false) }
+    var picked by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val group = opened?.let { key -> alike.groups.firstOrNull { it.key == key } }
     val code = opened?.let { key -> state.report?.unclear?.firstOrNull { it.key == key } }
     val close = { opened = null }
-    BackHandler(enabled = opened != null) { close() }
+    BackHandler(enabled = opened != null || picking) { if (opened != null) close() else picking = false }
     val title = group?.kind?.label ?: code?.label ?: tr("查重", "Duplicates", "重複", "중복", "查重")
     PikoScaffold(topBar = { PikoTopBar(title = title, onBackClick = { if (group != null || code != null) close() else onBack() }) }) { padding ->
         when {
@@ -132,15 +135,54 @@ fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist
             else -> Column(Modifier.padding(padding).fillMaxSize()) {
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChipRow {
-                        Chip(tr("完全一样、同一集", "Identical, same code", "同一・同品番", "동일, 같은 품번", "完全一樣、同一集"), kind == null) { shown = "" }
+                        Chip(tr("完全一样、同一集", "Identical, same code", "同一・同品番", "동일, 같은 품번", "完全一樣、同一集"), kind == null) {
+                            shown = ""
+                            picking = false
+                        }
                         AlikeKind.entries.forEach { each ->
                             val count = alike.groups.count { it.kind == each }
-                            Chip(if (count > 0) "${each.label} $count" else each.label, kind == each) { shown = each.name }
+                            Chip(if (count > 0) "${each.label} $count" else each.label, kind == each) {
+                                shown = each.name
+                                picking = false
+                            }
                         }
                     }
                     if (kind == null) DuplicateHead(state, onAgain = { work.findDuplicates(again = true) }, onMove = { work.moveSame() }) else AlikeHead(alike, kind) { work.loadAlike() }
                 }
-                if (kind == null) CodeList(state, codes, onPlay) { opened = it.key } else AlikeList(alike.groups.filter { it.kind == kind }, lists.getValue(kind), onPlay) { opened = it.key }
+                if (kind == null) {
+                    CodeList(state, codes, onPlay) { opened = it.key }
+                } else {
+                    val groups = alike.groups.filter { it.kind == kind }
+                    val movable = groups.filter { it.spare.isNotEmpty() }
+                    if (movable.isNotEmpty()) {
+                        PickBar(
+                            picking = picking,
+                            count = movable.count { it.key in picked },
+                            total = movable.size,
+                            onStart = {
+                                picked = emptyList()
+                                picking = true
+                            },
+                            onAll = { picked = if (movable.all { it.key in picked }) emptyList() else movable.map { it.key } },
+                            onStop = { picking = false },
+                        )
+                    }
+                    AlikeList(groups, lists.getValue(kind), onPlay, Modifier.weight(1f), if (picking) picked.toSet() else null) { each ->
+                        if (!picking) opened = each.key else if (each.spare.isNotEmpty()) picked = if (each.key in picked) picked - each.key else picked + each.key
+                    }
+                    if (picking) {
+                        val chosen = movable.filter { it.key in picked }
+                        Button(
+                            enabled = chosen.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            onClick = {
+                                work.settleAll(chosen.map { it to it.spare })
+                                picking = false
+                                picked = emptyList()
+                            },
+                        ) { Text(moveLabel(chosen.sumOf { it.spare.size }, chosen.sumOf { each -> each.spare.sumOf { it.size } })) }
+                    }
+                }
             }
         }
     }
@@ -239,10 +281,27 @@ private fun CodeList(state: DuplicateProgress, list: LazyListState, onPlay: (Fil
     }
 }
 
+/** 照建议留的话要移走的。 */
+private val AlikeGroup.spare: List<AlikeFile> get() = kept.let { stay -> files.filter { it.id !in stay && !it.locked } }
+
 @Composable
-private fun AlikeList(groups: List<AlikeGroup>, list: LazyListState, onPlay: (FileStat, List<FileStat>) -> Unit, onOpen: (AlikeGroup) -> Unit) {
+private fun PickBar(picking: Boolean, count: Int, total: Int, onStart: () -> Unit, onAll: () -> Unit, onStop: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!picking) {
+            TextButton(onClick = onStart) { Text(tr("多选", "Select", "複数選択", "여러 개 선택", "多選")) }
+        } else {
+            Text(tr("选了 $count / $total 组，每组留第一份", "$count of $total, the first of each stays", "$count / $total 組、最初の1件を残す", "$count / $total 그룹, 첫 번째를 남김", "選了 $count / $total 組，每組留第一份"), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = onAll) { Text(if (count == total) tr("全不选", "None", "選択解除", "선택 해제", "全不選") else tr("全选", "All", "すべて", "모두", "全選")) }
+            TextButton(onClick = onStop) { Text(tr("取消", "Cancel", "キャンセル", "취소", "取消")) }
+        }
+    }
+}
+
+/** [picked] 不为空引用时是在多选。 */
+@Composable
+private fun AlikeList(groups: List<AlikeGroup>, list: LazyListState, onPlay: (FileStat, List<FileStat>) -> Unit, modifier: Modifier, picked: Set<String>?, onOpen: (AlikeGroup) -> Unit) {
     ToTopOnTap(list)
-    LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), state = list) {
+    LazyColumn(modifier.fillMaxWidth().padding(top = 8.dp), state = list) {
         items(groups, key = { it.key }) { group ->
             val videos = remember(group) { group.files.map { it.asVideo() } }
             Row(
@@ -250,7 +309,8 @@ private fun AlikeList(groups: List<AlikeGroup>, list: LazyListState, onPlay: (Fi
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                videos.take(2).forEach { each -> Shot(each.thumbnailLink, Modifier.width(84.dp), onPlay = { onPlay(each, videos) }) }
+                if (picked != null) Checkbox(checked = group.key in picked, enabled = group.spare.isNotEmpty(), onCheckedChange = { onOpen(group) })
+                videos.take(2).forEach { each -> Shot(each.thumbnailLink, Modifier.width(if (picked == null) 84.dp else 72.dp), onPlay = { onPlay(each, videos) }) }
                 Column(Modifier.weight(1f)) {
                     Text(group.files.first().name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Note(

@@ -239,7 +239,12 @@ class FakePikPak {
         }.toString()
     }
 
+    /** 收到几次移动。 */
+    @Volatile
+    var moves = 0
+
     private fun batch(op: String, body: String): String {
+        if (op == "batchMove") moves++
         val json = Json.parseToJsonElement(body).jsonObject
         val ids = json["ids"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
         val moveTo = json["to"]?.jsonObject?.get("parent_id")?.jsonPrimitive?.content.orEmpty()

@@ -14,7 +14,6 @@ import dev.piko.shared.viewer.imports.CloudItem
 import dev.piko.shared.viewer.imports.CodeInfo
 import dev.piko.shared.viewer.imports.ExistingItem
 import dev.piko.shared.viewer.imports.ImportCloud
-import dev.piko.shared.viewer.imports.ImportFolders
 import dev.piko.shared.viewer.imports.ImportJobs
 import dev.piko.shared.viewer.imports.ImportProblem
 import dev.piko.shared.viewer.imports.ImportRules
@@ -49,6 +48,15 @@ import kotlinx.serialization.json.Json
 interface ViewerSecrets {
     fun read(name: String): String?
     fun write(name: String, value: String)
+}
+
+/** 让人从手机的“文件”里挑几个，给的是拷贝的路径，由入口实现。 */
+interface ViewerFiles {
+    /** 没挑为空。 */
+    suspend fun pick(): List<String>
+
+    /** 拷贝用完了。 */
+    fun drop(paths: List<String>)
 }
 
 /** 海报、大头照做到哪了。 */
@@ -133,6 +141,7 @@ class ViewerWork(
     private val secrets: ViewerSecrets?,
     private val faceKit: FaceKit? = null,
     private val wantsFaces: () -> Boolean = { true },
+    private val files: ViewerFiles? = null,
     /** 查重移走了这些视频。 */
     private val onMoved: suspend (List<String>) -> Unit = {},
     private val onProblem: (LoadProblem) -> Unit,
@@ -147,6 +156,7 @@ class ViewerWork(
     val canMakePictures: Boolean get() = tools != null
     val canKeepKey: Boolean get() = secrets != null
     val canRecognise: Boolean get() = faceKit != null && tools != null
+    val canPickModels: Boolean get() = canRecognise && files != null
 
     private val pictureState = MutableStateFlow(PictureProgress())
     val pictures: StateFlow<PictureProgress> = pictureState.asStateFlow()
@@ -349,11 +359,14 @@ class ViewerWork(
         }
     }
 
-    /** 移动一个一个来：网盘忙的时候一个要等几秒到一分多钟，后面的排着队，界面不等。 */
-    private val moving = Mutex()
+    /** 移动攒成一批一起做，界面不等。 */
+    private val moves = MoveQueue(scope, { importCloud() }, ::reason, onMoved)
+
+    /** 告诉电脑的，一条一条来。 */
+    private val telling = Mutex()
 
     private fun inTurn(block: suspend () -> Unit) {
-        scope.launch(Dispatchers.Default) { moving.withLock { block() } }
+        scope.launch(Dispatchers.Default) { telling.withLock { block() } }
     }
 
     /** 把一样的多余几份移到 `/_待删除/重复`。每份移之前现看：还在原处、名字大小指纹没变，要留的那份也在。 */
@@ -362,7 +375,7 @@ class ViewerWork(
         val todo = report.same
         if (todo.isEmpty()) return
         duplicateState.update { it.copy(report = DuplicateReport(emptyList(), report.unclear), left = it.left + todo.sumOf { group -> group.extra.size }, problem = null) }
-        for (group in todo) inTurn { moveGroup(group.extra, listOf(group.keep)) { left -> DuplicateReport(left.same + SameFiles(group.keep, group.extra), left.unclear) } }
+        moves.add(todo.map { group -> jobOf(group.extra, listOf(group.keep)) { left -> DuplicateReport(left.same + SameFiles(group.keep, group.extra), left.unclear) } })
     }
 
     /** 同一集留哪些由人定：[gone] 移到 `/_待删除/重复`。 */
@@ -372,21 +385,11 @@ class ViewerWork(
         duplicateState.update { it.copy(report = DuplicateReport(report.same, report.unclear - group), problem = null) }
         if (gone.isEmpty() || gone.size >= group.copies.size) return
         duplicateState.update { it.copy(left = it.left + gone.size) }
-        inTurn { moveGroup(gone, group.copies.filter { it !in gone }) { left -> DuplicateReport(left.same, left.unclear + group) } }
+        moves.add(listOf(jobOf(gone, group.copies.filter { it !in gone }) { left -> DuplicateReport(left.same, left.unclear + group) }))
     }
 
     /** 移走 [gone]；没移成用 [back] 列回来。 */
-    private suspend fun moveGroup(gone: List<Copy>, stay: List<Copy>, back: (DuplicateReport) -> DuplicateReport) {
-        val moved = mutableListOf<String>()
-        val problem = try {
-            for (copy in gone) if (moveAway(copy, stay)) moved += copy.row.id
-            if (moved.size < gone.size) changedText(gone.size - moved.size) else null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            reason(e)
-        }
-        if (moved.isNotEmpty()) onMoved(moved)
+    private fun jobOf(gone: List<Copy>, stay: List<Copy>, back: (DuplicateReport) -> DuplicateReport) = MoveJob(gone.size, { gone to stay }) { moved, problem ->
         duplicateState.update {
             it.copy(
                 report = it.report?.let { left -> if (problem != null && moved.isEmpty()) back(left) else left },
@@ -395,22 +398,6 @@ class ViewerWork(
                 problem = problem ?: it.problem,
             )
         }
-    }
-
-    private fun changedText(count: Int) = "有 $count 个已经变了，没有动"
-
-    /** 移之前现看：自己没变，[stay] 里至少有一份也在、没变。 */
-    private suspend fun moveAway(copy: Copy, stay: List<Copy>): Boolean {
-        val cloud = importCloud() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
-        fun same(items: List<dev.piko.shared.viewer.imports.CloudItem>, row: CatalogRow) = items.any { it.id == row.id && it.name == row.name && it.size == row.size && it.hash.uppercase() == row.hash.uppercase() }
-        if (!same(cloud.list(copy.row.parent), copy.row)) return false
-        if (stay.none { same(cloud.list(it.row.parent), it.row) }) return false
-        val folders = ImportFolders(cloud)
-        for ((id, path) in movesOf(copy, stay)) {
-            if (!duplicateMayPutInto(path)) throw ImportProblem("不能放到 $path")
-            cloud.move(listOf(id), folders.ensure(path))
-        }
-        return true
     }
 
     // ---- 电脑比出来的：换过编码、画质、名字的同一个视频 ----
@@ -438,30 +425,34 @@ class ViewerWork(
         }
     }
 
-    /** 把 [gone] 移到 `/_待删除/重复`，别的留着。移之前逐个现看，变了的不动。排队移，这一组马上不列。 */
-    fun settle(group: AlikeGroup, gone: List<AlikeFile>) {
-        val leave = gone.filter { !it.locked && it in group.files }
-        if (leave.isEmpty() || leave.size >= group.files.size || !begin(group)) return
-        inTurn {
-            val moved = mutableListOf<String>()
-            val problem = try {
-                val owner = client()?.account ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
-                val view = catalog.view(owner)
-                val copies = Copies(view)
-                fun copyOf(file: AlikeFile): Copy? = view.rows[file.id]
-                    ?.takeIf { it.name == file.name && it.size == file.size && it.hash.uppercase() == file.hash && view.pathOf(it.parent) == file.folder }?.let { copies.of(it, file.folder) }
-                val stay = group.files.filter { it !in leave }.mapNotNull(::copyOf)
-                for (file in leave) if (copyOf(file)?.let { moveAway(it, stay) } == true) moved += file.id
-                if (moved.size < leave.size) changedText(leave.size - moved.size) else null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                reason(e)
+    /** 把 [gone] 移到 `/_待删除/重复`，别的留着。移之前现看，变了的不动。这一组马上不列。 */
+    fun settle(group: AlikeGroup, gone: List<AlikeFile>) = settleAll(listOf(group to gone))
+
+    /** 好几组一起。 */
+    fun settleAll(choices: List<Pair<AlikeGroup, List<AlikeFile>>>) {
+        val jobs = choices.mapNotNull { (group, gone) ->
+            val leave = gone.filter { !it.locked && it in group.files }
+            if (leave.isEmpty() || leave.size >= group.files.size || !begin(group)) return@mapNotNull null
+            MoveJob(leave.size, { copiesOf(group, leave) }) { moved, problem ->
+                finish(group, done = problem == null || moved.isNotEmpty(), moved.size, problem)
             }
-            if (moved.isNotEmpty()) onMoved(moved)
-            finish(group, done = problem == null || moved.isNotEmpty(), moved.size, problem)
         }
+        moves.add(jobs)
     }
+
+    /** 这一组要移的、要留的，照现在的目录。对不上的不算。 */
+    private suspend fun copiesOf(group: AlikeGroup, leave: List<AlikeFile>): Pair<List<Copy>, List<Copy>> {
+        val owner = client()?.account ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        val view = catalog.view(owner)
+        val copies = copiesIn(view)
+        fun copyOf(file: AlikeFile): Copy? = view.rows[file.id]
+            ?.takeIf { it.name == file.name && it.size == file.size && it.hash.uppercase() == file.hash && view.pathOf(it.parent) == file.folder }?.let { copies.of(it, file.folder) }
+        return leave.mapNotNull(::copyOf) to group.files.filter { it !in leave }.mapNotNull(::copyOf)
+    }
+
+    private var copiesKept: Pair<CatalogView, Copies>? = null
+
+    private fun copiesIn(view: CatalogView): Copies = copiesKept?.takeIf { it.first === view }?.second ?: Copies(view).also { copiesKept = view to it }
 
     /** 这一组不是重复：告诉电脑，以后不列。电脑上的程序还不会读时只在这台手机上不列。 */
     fun apart(group: AlikeGroup) {
@@ -595,6 +586,37 @@ class ViewerWork(
             onProblem(problemOf(e))
         } finally {
             faceState.update { it.copy(running = false) }
+        }
+    }
+
+    /** 从手机的“文件”里挑模型来装：和网盘里的是同一份，大小和指纹都要对得上。返回说给人听的话；没挑为 null。 */
+    suspend fun installModels(onBusy: (Boolean) -> Unit = {}): String? {
+        val kit = faceKit ?: return null
+        val picked = files?.pick().orEmpty()
+        if (picked.isEmpty()) return null
+        onBusy(true)
+        return try {
+            withContext(Dispatchers.Default) {
+                val wanted = faceFiles(asked = true) ?: return@withContext "电脑还没把样脸放到网盘，装了也用不上"
+                val done = picked.mapNotNull { kit.install(it, wanted) }.distinctBy { it.id }
+                val left = wanted.models.filter { !kit.has(it) }
+                if (left.isEmpty()) {
+                    kit.tidy(wanted)
+                    faceState.update { it.copy(model = 100) }
+                }
+                when {
+                    left.isEmpty() -> "装好了"
+                    done.isEmpty() -> "不是要的文件：要 ${left.joinToString("、") { it.name }}，内容也要一样"
+                    else -> "装了 ${done.joinToString("、") { it.name }}，还差 ${left.joinToString("、") { it.name }}"
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reason(e)
+        } finally {
+            files?.drop(picked)
+            onBusy(false)
         }
     }
 

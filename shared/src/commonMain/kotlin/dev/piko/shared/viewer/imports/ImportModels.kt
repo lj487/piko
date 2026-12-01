@@ -34,6 +34,15 @@ interface ImportCloud {
     suspend fun list(folderId: String): List<CloudItem>
     suspend fun mkdir(parentId: String, name: String): String
     suspend fun move(ids: List<String>, folderId: String)
+
+    /** 移动，发出去就回来，不等到。没发成的返回原因，不一定真没成。 */
+    suspend fun send(ids: List<String>, folderId: String): Exception? {
+        move(ids, folderId)
+        return null
+    }
+
+    /** 等这些文件到各自的文件夹，返回到了的；[doubtful] 是没发成的。 */
+    suspend fun arrived(where: Map<String, String>, doubtful: Set<String>): Set<String> = where.keys
     suspend fun rename(id: String, name: String)
     suspend fun add(magnet: String, folderId: String): AddedTask
     suspend fun tasks(ids: List<String>): Map<String, TaskState>

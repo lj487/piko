@@ -65,6 +65,25 @@ class FaceKitTest {
     }
 
     @Test
+    fun `a model picked from the phone is installed only when size and hash match`() = runBlocking {
+        val kit = FaceKit(Path(File(dir, "kit").path), Web(data), PlainMath)
+        val small = Random(2).nextBytes(1_000)
+        val files = FaceFiles(file("b", size = 1), file("find.net", size = small.size, hash = gcidOf(small)), file("face.net", hash = gcidOf(data)))
+        fun put(name: String, bytes: ByteArray) = File(dir, name).also { it.writeBytes(bytes) }.path
+        assertEquals("face.net", kit.install(put("whatever.bin", data), files)?.name)
+        assertTrue(kit.has(files.face))
+        assertFalse(kit.has(files))
+        // 大小一样、内容不一样
+        assertNull(kit.install(put("other", Random(3).nextBytes(1_000)), files))
+        assertNull(kit.install(put("short", ByteArray(5)), files))
+        assertNull(kit.install(File(dir, "none").path, files))
+        assertEquals("find.net", kit.install(put("find (1).net", small), files)?.name)
+        assertTrue(kit.has(files))
+        assertEquals("find.net", kit.install(File(dir, "find (1).net").path, files)?.name)
+        assertTrue(File(dir, "kit").listFiles()!!.all { it.name.endsWith(".net") })
+    }
+
+    @Test
     fun `it stops when told to and what does not match is thrown away`() = runBlocking {
         var left = 1
         val kit = FaceKit(Path(dir.path), Web(data), PlainMath)

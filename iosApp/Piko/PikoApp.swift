@@ -170,6 +170,13 @@ private final class PikoContainerViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
+        IosHostBridge.shared.turned()
+    }
+
+    /// 转完屏，弹出面板那一层要重新排一次。
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { _ in IosHostBridge.shared.turned() }
     }
 
     deinit {

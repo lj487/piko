@@ -17,10 +17,11 @@ import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFile
 import dev.piko.shared.media.IosAvPlayerMediaBridge
+import dev.piko.shared.media.ORIGINAL_QUALITY
 import dev.piko.shared.media.PlayableMediaInfo
 import dev.piko.shared.media.PreparedPlayback
 import dev.piko.shared.media.WrappedAvPlayerUrl
-import dev.piko.shared.media.bestTranscodeName
+import dev.piko.shared.media.transcodeName
 import dev.piko.shared.media.player.ExternalSubtitle
 import dev.piko.shared.media.player.IosSubtitleLoader
 import dev.piko.shared.media.player.PlayHistoryReporter
@@ -31,6 +32,7 @@ import dev.piko.shared.notice.PikoErrorMapper
 import dev.piko.shared.state.launchOnAccountLeave
 import dev.piko.shared.data.ThumbnailClarity
 import dev.piko.shared.viewer.ParkingLock
+import dev.piko.shared.viewer.QUALITIES
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.media.player.PlayerGestureConfig
 import dev.piko.shared.viewer.player.DirectMemory
@@ -40,6 +42,8 @@ import dev.piko.shared.viewer.player.PlayerTouch
 import dev.piko.shared.viewer.player.PlayerTouchSink
 import dev.piko.shared.viewer.player.SpeedMeter
 import dev.piko.shared.viewer.player.TapZone
+import dev.piko.shared.viewer.player.Transcode
+import dev.piko.shared.viewer.player.transcodes
 import dev.piko.shared.viewer.player.TouchLevel
 import dev.piko.shared.viewer.player.TouchTick
 import dev.piko.ui.components.resolveThumbnailModelForClarity
@@ -50,6 +54,7 @@ import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.PikoServices
 import dev.piko.ui.VideoPlayerHost
 import dev.piko.ui.VideoPlayerRequest
+import dev.piko.ui.viewer.qualityLabel
 import dev.piko.ui.components.LocalPointerSource
 import dev.piko.ui.components.PointerSource
 import dev.piko.ui.platform.IosExternalVideoPlayer
@@ -161,6 +166,11 @@ private class PlayerSession(
 
     /** 原画没有画面、换过转码了。 */
     private var transcodeTried: Boolean = false
+
+    /** 正在放的那一档的名字，原画为空；这个视频有哪几档，没问过为 null。 */
+    private var quality: String = ""
+    private var qualities: List<Transcode>? = null
+    private var qualityJob: Job? = null
     private val speed = SpeedMeter()
     private val started = TimeSource.Monotonic.markNow()
     private var activeDurationMs: Long = 0L
@@ -377,6 +387,10 @@ private class PlayerSession(
         backing = null
         backingTries = 0
         directJudged = false
+        qualityJob?.cancel()
+        qualityJob = null
+        quality = ""
+        qualities = null
         playAfterSeek = true
         subtitleOverlay?.dispose()
         subtitleOverlay = null
@@ -513,7 +527,9 @@ private class PlayerSession(
                 }
 
                 val localPath = request.localPath?.takeIf { it.isNotBlank() } ?: downloaded(request)
-                val quick = if (localPath == null) quickLink(sessionClient, request) else null
+                // 选过默认清晰度的要先问有没有那么小的转码，不走快链接
+                val most = ViewerMode.data?.settings?.flow?.value?.quality ?: 0
+                val quick = if (localPath == null && most == 0) quickLink(sessionClient, request) else null
                 val url: NSURL? = if (localPath != null) {
                     bridgeHandle = IosAvPlayerMediaBridge.Shared.wrapLocalTsFile(localPath)
                     if (bridgeHandle != null) {
@@ -524,7 +540,7 @@ private class PlayerSession(
                 } else if (quick != null) {
                     quick
                 } else {
-                    val result = services.mediaRepository.preparePlayback(request.fileId)
+                    val result = services.mediaRepository.preparePlayback(request.fileId, defaultMaxHeight = most)
                         .logFailure(TAG, "Failed to prepare playback for $targetLog")
                     prepared = result.getOrNull()
                     if (ticket != generation || account != services.clientManager.currentClient.value?.account) {
@@ -646,6 +662,7 @@ private class PlayerSession(
                 activeRequest = request
                 everPlayed = false
                 transcodeTried = false
+                quality = playback?.info?.transcodeName.orEmpty()
                 speed.reset()
                 activeDurationMs = (playback?.info?.durationSeconds ?: knownSeconds(request)) * 1_000L
                 pendingInitialSeekMs = if (deferInitialSeek) resumeStartMs else 0L
@@ -1101,51 +1118,98 @@ private class PlayerSession(
         if (videoTracks(item).isEmpty() && wrappedUrl?.isHls != true) return
         PikoLog.w(TAG, "No picture (decodable=${!undecodable(item)}, size=$size): $targetLog")
         val fileId = activeFileId
-        scope.launch(Dispatchers.Main.immediate) {
-            var first: PreparedPlayback? = null
-            var prepared: PreparedPlayback? = null
-            var bridge: WrappedAvPlayerUrl? = null
-            try {
-                val info = playback?.info ?: services.mediaRepository.preparePlayback(fileId).getOrNull()?.also { first = it }?.info
-                val name = info?.takeIf { it.isOrigin }?.bestTranscodeName()
-                val made = if (name == null) null else services.mediaRepository.preparePlayback(fileId, preferredResolution = name).getOrNull()
+        qualityJob?.cancel()
+        qualityJob = scope.launch(Dispatchers.Main.immediate) {
+            val name = if (quality.isNotEmpty()) null else knownQualities(fileId)?.firstOrNull()?.name
+            val changed = name != null && changeSource(current, ticket, name)
+            if (showing !== current || ticket != generation) return@launch
+            if (changed) {
+                current.own?.tell(tr("原画手机解不了，改放 $name", "Playing $name instead", "$name で再生します", "$name(으)로 재생합니다", "原畫手機解不了，改放 $name"))
+            } else {
+                current.own?.unplayable(
+                    if (size.isEmpty()) tr("手机解不了这个视频，网盘也没有转码", "This phone cannot decode the video and the drive has no transcode", "この端末では再生できず、変換版もありません", "이 기기에서 재생할 수 없고 변환본도 없습니다", "手機解不了這個影片，網盤也沒有轉碼")
+                    else tr("$size 手机解不了，网盘也没有转码", "This phone cannot decode $size and the drive has no transcode", "$size は再生できず、変換版もありません", "${size}를 재생할 수 없고 변환본도 없습니다", "$size 手機解不了，網盤也沒有轉碼"),
+                )
+            }
+        }
+    }
+
+    // --- 清晰度 ---
+
+    /** 这个视频有哪几档转码；问不到为 null，下次再问。 */
+    private suspend fun knownQualities(fileId: String): List<Transcode>? {
+        qualities?.let { return it }
+        if (fileId.isBlank()) return null
+        val info = playback?.info?.takeIf { it.availableVariants.isNotEmpty() } ?: services.mediaRepository.prepareMedia(fileId).getOrNull() ?: return null
+        val found = info.transcodes()
+        if (fileId == activeFileId) qualities = found
+        return found
+    }
+
+    private fun switchQuality(current: Showing, ticket: Long, name: String) {
+        val label = name.ifEmpty { originalName() }
+        qualityJob?.cancel()
+        qualityJob = scope.launch(Dispatchers.Main.immediate) {
+            current.own?.tell(tr("正在换成 $label", "Switching to $label", "$label に切り替え中", "${label}(으)로 바꾸는 중", "正在換成 $label"))
+            val changed = changeSource(current, ticket, name)
+            if (showing !== current || ticket != generation) return@launch
+            // 人自己换回原画的，没画面时还要能再改放转码
+            if (changed) transcodeTried = false
+            else current.own?.tell(tr("没换成，还是原来的", "Could not switch", "切り替えできませんでした", "바꾸지 못했습니다", "沒換成，還是原來的"))
+        }
+    }
+
+    /** 换成 [name] 这一档（空是原画），从现在的地方接着放。没有这一档、取不到地址为 false，原来的照放。 */
+    private suspend fun changeSource(current: Showing, ticket: Long, name: String): Boolean {
+        val request = activeRequest ?: return false
+        val fileId = activeFileId
+        if (fileId.isBlank()) return false
+        var prepared: PreparedPlayback? = null
+        var bridge: WrappedAvPlayerUrl? = null
+        try {
+            val direct = if (name.isEmpty()) quickLink(activeSessionClient, request) else null
+            if (direct == null) {
+                val made = services.mediaRepository.preparePlayback(fileId, preferredResolution = name.ifEmpty { ORIGINAL_QUALITY })
+                    .logFailure(TAG, "Failed to prepare another quality for ${logFile(fileId, activeTitle)}").getOrNull()
                 prepared = made
-                val raw = made?.takeIf { !it.info.isOrigin }?.let { it.proxyUrl ?: it.info.currentUrl }?.takeIf { it.isNotBlank() }
+                val raw = made?.takeIf { it.info.isOrigin == name.isEmpty() }?.let { it.proxyUrl ?: it.info.currentUrl }?.takeIf { it.isNotBlank() }
                 if (made != null && raw != null) {
                     bridge = IosAvPlayerMediaBridge.Shared.wrap(
                         url = raw,
                         durationSeconds = made.info.durationSeconds.takeIf { it > 0L } ?: DEFAULT_HLS_DURATION_SECONDS,
-                        forceHlsTs = true,
+                        forceHlsTs = !made.info.isOrigin,
                     )
                 }
-                val url = bridge?.let { NSURL.URLWithString(it.playbackUrl) }
-                if (showing !== current || ticket != generation) return@launch
-                if (url == null) {
-                    current.own?.unplayable(
-                        if (size.isEmpty()) tr("手机解不了这个视频，网盘也没有转码", "This phone cannot decode the video and the drive has no transcode", "この端末では再生できず、変換版もありません", "이 기기에서 재생할 수 없고 변환본도 없습니다", "手機解不了這個影片，網盤也沒有轉碼")
-                        else tr("$size 手机解不了，网盘也没有转码", "This phone cannot decode $size and the drive has no transcode", "$size は再生できず、変換版もありません", "${size}를 재생할 수 없고 변환본도 없습니다", "$size 手機解不了，網盤也沒有轉碼"),
-                    )
-                    return@launch
-                }
-                wrappedUrl?.close()
-                playback?.close()
-                wrappedUrl = bridge
-                playback = prepared
-                bridge = null
-                prepared = null
-                proxiedUrl = url
-                directUrl = null
-                preferDirect = false
-                usingDirect = false
-                replaceItem(current, url, ticket)
-                current.own?.tell(tr("原画手机解不了，改放 $name", "Playing $name instead", "$name で再生します", "$name(으)로 재생합니다", "原畫手機解不了，改放 $name"))
-            } finally {
-                bridge?.close()
-                prepared?.close()
-                first?.close()
             }
+            val url = direct ?: bridge?.let { NSURL.URLWithString(it.playbackUrl) } ?: return false
+            if (showing !== current || ticket != generation) return false
+            backing?.cancel()
+            backing = null
+            backingTries = 0
+            val before = playback
+            val beforeUrl = wrappedUrl
+            playback = prepared
+            wrappedUrl = bridge
+            prepared = null
+            bridge = null
+            quality = name
+            proxiedUrl = url.takeIf { direct == null }
+            directUrl = direct ?: playback?.info?.let(::airPlayUrl)
+            preferDirect = direct != null
+            usingDirect = direct != null
+            speed.reset()
+            replaceItem(current, url, ticket)
+            beforeUrl?.close()
+            before?.close()
+            current.own?.refresh()
+            return true
+        } finally {
+            bridge?.close()
+            prepared?.close()
         }
     }
+
+    private fun originalName(): String = tr("原画", "Original", "オリジナル", "원본", "原畫")
 
     // --- 车载：上一个下一个 ---
 
@@ -1305,6 +1369,41 @@ private class PlayerSession(
 
         override fun playAt(index: Int) {
             if (current && index != queueIndex) carQueue.getOrNull(index)?.let { play(it) }
+        }
+
+        override val qualityName: String get() = if (current) quality.ifEmpty { originalName() } else ""
+
+        override fun loadQualities(reply: IosPlayerReply) {
+            if (!current) return reply.done(false)
+            scope.launch(Dispatchers.Main.immediate) {
+                val found = try {
+                    knownQualities(activeFileId)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    reply.done(false)
+                    throw e
+                }
+                reply.done(current && found != null)
+            }
+        }
+
+        private val choices: List<Transcode> get() = if (current) qualities.orEmpty() else emptyList()
+        override val qualityCount: Int get() = if (current) 1 + choices.size else 0
+        override val qualityIndex: Int get() = if (quality.isEmpty()) 0 else choices.indexOfFirst { it.name == quality }.let { if (it < 0) -1 else it + 1 }
+        override fun qualityTitle(index: Int): String = if (index == 0) originalName() else choices.getOrNull(index - 1)?.name.orEmpty()
+
+        override fun chooseQuality(index: Int) {
+            if (!current || index == qualityIndex) return
+            switchQuality(mine, ticket, if (index == 0) "" else choices.getOrNull(index - 1)?.name ?: return)
+        }
+
+        private val usual: Int get() = ViewerMode.data?.settings?.flow?.value?.quality ?: 0
+        override val usualQualityCount: Int get() = QUALITIES.size
+        override val usualQualityIndex: Int get() = QUALITIES.indexOf(usual)
+        override fun usualQualityTitle(index: Int): String = QUALITIES.getOrNull(index)?.let(::qualityLabel).orEmpty()
+
+        override fun chooseUsualQuality(index: Int) {
+            val wanted = QUALITIES.getOrNull(index) ?: return
+            ViewerMode.data?.settings?.change { it.copy(quality = wanted) }
         }
 
         private val subtitles: IosSubtitleOverlay? get() = if (current) subtitleOverlay else null

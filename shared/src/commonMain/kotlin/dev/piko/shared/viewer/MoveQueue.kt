@@ -1,0 +1,186 @@
+package dev.piko.shared.viewer
+
+import dev.piko.shared.viewer.imports.CloudItem
+import dev.piko.shared.viewer.imports.ImportCloud
+import dev.piko.shared.viewer.imports.ImportFolders
+import dev.piko.shared.viewer.imports.ImportProblem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+
+/** 查重的一组要移的：[asked] 是要移几份，[prepare] 说移走哪几份、留下哪几份；[done] 说真移走了哪些（视频的 id），没全移是为什么。 */
+internal class MoveJob(
+    val asked: Int,
+    val prepare: suspend () -> Pair<List<Copy>, List<Copy>>,
+    val done: suspend (moved: List<String>, problem: String?) -> Unit,
+)
+
+/**
+ * 查重的移动。攒在一起的一批做：目录一次看好，去同一个文件夹的一次移，发出去以后不占着，和下一批一起等。
+ *
+ * 每一份移之前都现看：自己还在原处、没变，要留的里至少有一份也在、没变。前面的组刚要走的当作已经不在，
+ * 所以两组互相说“留另一份”时不会都移走。字幕先移，没移成的视频不动。
+ */
+internal class MoveQueue(
+    private val scope: CoroutineScope,
+    private val cloud: () -> ImportCloud?,
+    private val reason: (Exception) -> String,
+    private val onMoved: suspend (List<String>) -> Unit = {},
+) {
+    private val lock = Mutex()
+    private val waiting = ArrayDeque<MoveJob>()
+    private var running = false
+
+    /** 发出去了、还没到的视频。 */
+    private val leaving = HashSet<String>()
+
+    fun add(jobs: List<MoveJob>) {
+        if (jobs.isEmpty()) return
+        scope.launch(Dispatchers.Default) {
+            val mine = lock.withLock {
+                waiting += jobs
+                !running.also { running = true }
+            }
+            if (!mine) return@launch
+            while (true) {
+                val batch = lock.withLock {
+                    val taken = waiting.take(BATCH)
+                    repeat(taken.size) { waiting.removeFirst() }
+                    running = taken.isNotEmpty()
+                    taken
+                }
+                if (batch.isEmpty()) return@launch
+                run(batch)
+            }
+        }
+    }
+
+    private class Plan(val job: MoveJob, val gone: List<Copy>, val stay: List<Copy>) {
+        val going = mutableListOf<Copy>()
+        var problem: String? = null
+    }
+
+    private suspend fun run(batch: List<MoveJob>) {
+        val plans = mutableListOf<Plan>()
+        try {
+            val drive = cloud() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+            for (job in batch) plans += guarded({ Plan(job, emptyList(), emptyList()).apply { problem = it } }) { job.prepare().let { (gone, stay) -> Plan(job, gone, stay) } }
+            val seen = look(drive, plans)
+            choose(plans, seen)
+            val sent = send(drive, plans)
+            lock.withLock { leaving += plans.flatMap { plan -> plan.going.map { it.row.id } } }
+            scope.launch(Dispatchers.Default) { finish(drive, plans, sent) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val why = reason(e)
+            for (job in batch) job.done(emptyList(), plans.firstOrNull { it.job === job }?.problem ?: why)
+        }
+    }
+
+    private suspend fun <T> guarded(failed: (String) -> T, block: suspend () -> T): T = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        failed(reason(e))
+    }
+
+    /** 要移的、要留的现在都在不在：它们的文件夹各列一次。 */
+    private suspend fun look(drive: ImportCloud, plans: List<Plan>): Map<String, Map<String, CloudItem>> = coroutineScope {
+        val turn = Semaphore(LISTS)
+        plans.flatMap { plan -> (plan.gone + plan.stay).map { it.row.parent } }.distinct()
+            .map { id -> async { turn.withPermit { id to drive.list(id).associateBy { it.id } } } }.awaitAll().toMap()
+    }
+
+    private suspend fun choose(plans: List<Plan>, seen: Map<String, Map<String, CloudItem>>) {
+        val away = lock.withLock { leaving.toHashSet() }
+        fun here(row: CatalogRow): Boolean {
+            val item = seen[row.parent]?.get(row.id) ?: return false
+            return row.id !in away && item.name == row.name && item.size == row.size && item.hash.uppercase() == row.hash.uppercase()
+        }
+        for (plan in plans) {
+            for (copy in plan.gone) {
+                if (!here(copy.row) || plan.stay.none { here(it.row) }) continue
+                plan.going += copy
+                away += copy.row.id
+            }
+        }
+    }
+
+    private class Sent(val where: Map<String, String>, val doubtful: Set<String>)
+
+    private suspend fun send(drive: ImportCloud, plans: List<Plan>): Sent {
+        val folders = ImportFolders(drive)
+        val where = LinkedHashMap<String, String>()
+        val doubtful = HashSet<String>()
+        val failed = HashMap<String, String>()
+
+        suspend fun put(moves: List<Pair<String, String>>) {
+            for ((path, list) in moves.distinctBy { it.first }.groupBy({ it.second }, { it.first })) {
+                val why = guarded({ it }) {
+                    if (!duplicateMayPutInto(path)) throw ImportProblem("不能放到 $path")
+                    val folder = folders.ensure(path)
+                    val refused = drive.send(list, folder)
+                    list.forEach { where[it] = folder }
+                    if (refused != null) doubtful += list
+                    refused?.let(reason)
+                }
+                if (why != null) list.forEach { failed[it] = why }
+            }
+        }
+
+        val steps = plans.flatMap { plan -> plan.going.map { it to movesOf(it, plan.stay) } }
+        put(steps.flatMap { (copy, moves) -> moves.filter { it.first != copy.row.id } })
+        // 字幕有没发成的，先看看到底到了没有
+        val unsure = where.filterKeys { it in doubtful }
+        if (unsure.isNotEmpty()) drive.arrived(unsure, unsure.keys).forEach { failed -= it }
+        for (plan in plans) {
+            plan.going.removeAll { copy ->
+                val why = movesOf(copy, plan.stay).firstNotNullOfOrNull { (id, _) -> failed[id].takeIf { id != copy.row.id } }
+                if (why != null) plan.problem = why
+                why != null
+            }
+        }
+        put(plans.flatMap { plan -> plan.going.flatMap { copy -> movesOf(copy, plan.stay).filter { it.first == copy.row.id } } })
+        for (plan in plans) plan.going.firstNotNullOfOrNull { failed[it.row.id] }?.let { plan.problem = it }
+        return Sent(where, doubtful)
+    }
+
+    private suspend fun finish(drive: ImportCloud, plans: List<Plan>, sent: Sent) {
+        val wanted = plans.flatMapTo(HashSet()) { plan -> plan.going.map { it.row.id } }
+        val where = sent.where.filterKeys { it in wanted }
+        var trouble: String? = null
+        val there = try {
+            if (where.isEmpty()) emptySet() else guarded({ trouble = it; emptySet() }) { drive.arrived(where, sent.doubtful) }
+        } finally {
+            lock.withLock { leaving -= wanted }
+        }
+        if (there.isNotEmpty()) guarded({}) { onMoved(there.toList()) }
+        for (plan in plans) {
+            val moved = plan.going.map { it.row.id }.filter { it in there }
+            val late = plan.going.size - moved.size
+            val changed = plan.job.asked - plan.going.size
+            val problem = when {
+                late > 0 -> plan.problem ?: trouble ?: "有 $late 个还没移到，过一会儿再看"
+                plan.problem != null -> plan.problem
+                changed > 0 -> "有 $changed 个已经变了，没有动"
+                else -> null
+            }
+            guarded({}) { plan.job.done(moved, problem) }
+        }
+    }
+
+    private companion object {
+        const val BATCH = 100
+        const val LISTS = 6
+    }
+}

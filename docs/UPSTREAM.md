@@ -5,8 +5,10 @@
 ## 分支
 
 - `main`：原版的样子，不在上面改。
-- `viewer`：发布过的看片版。每次发布前在 `viewer-<版本>` 上做，编出来、用户装上没问题再并回 `viewer`。
-- `viewer-pattern`：车屏测试包，只画图案，不跟着更新。
+- `viewer`：看片版。每次发布前在 `viewer-<版本>` 上做，测过、发布以后快进并回 `viewer`，再删掉 `viewer-<版本>`；发过的版本都有标签。
+- `viewer-selftest`：模拟器自测，由 `scripts/viewer/selftest_branch.py` 每次从当前提交重做，不并回。
+- `viewer-desktop-tv`：Windows 桌面版和安卓电视版，另外做，没有并回。
+- 车屏测试图案包只剩标签 `viewer-0.4.0-pattern`，不跟着更新。
 
 ## 挑提交的办法
 

@@ -522,6 +522,17 @@ tasks.matching { it.name == "createReleaseAotArchive" }.configureEach {
         launcherConfig.writeText(lines.joinToString(newline, postfix = newline))
         // 训练进程开了日志就说明它读到了这个属性；没有日志则它仍在用别处的数据目录
         check(trainingHome.resolve("logs").isDirectory) { "AOT 训练没有写进 $trainingHome，piko.home 没有生效" }
+        // 缓存里记着打包机上类路径的目录，带着用户名。换成一样长的占位：JVM 先去掉两边各自的公共前缀再比，
+        // 前缀写什么都不影响缓存能不能用
+        val aot = launcherConfig.resolveSibling("app.aot")
+        if (aot.isFile) {
+            val home = File(System.getProperty("user.home"))
+            val modified = aot.lastModified()
+            val content = String(aot.readBytes(), Charsets.ISO_8859_1)
+            val masked = content.replace(home.path, home.path.dropLast(home.name.length) + "x".repeat(home.name.length))
+            aot.writeBytes(masked.toByteArray(Charsets.ISO_8859_1))
+            aot.setLastModified(modified)
+        }
     }
 }
 tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(bundledAppResources) }

@@ -11,6 +11,9 @@ import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.ViewerWeb
 import dev.piko.shared.viewer.faces.PlainMath
 import dev.piko.shared.viewer.faces.faceKit
+import dev.piko.shared.viewer.player.OwnPlayer
+import dev.piko.shared.viewer.player.PlayerGuard
+import dev.piko.shared.viewer.player.PlayerMarks
 import dev.piko.ui.theme.ThemeMode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -83,6 +86,15 @@ private class Still(private val give: Boolean) : Picture {
     override fun close() = Unit
 }
 
+/** 上次放着时没有正常结束。 */
+private class BrokenMarks : PlayerMarks {
+    private val kept = mutableMapOf("viewer.ownPlayer.open" to "17 · mp4 · 打开")
+    override fun read(key: String) = kept[key]
+    override fun write(key: String, value: String?) {
+        if (value == null) kept -= key else kept[key] = value
+    }
+}
+
 /** 看片版认脸：从网盘下模型、认一个不知道是谁的新视频、告诉电脑。模型是假的，流程是真的。截图在 build/viewer-faces。 */
 internal fun verifyViewerFaces() {
     val out = File("build/viewer-faces").apply { mkdirs() }
@@ -116,6 +128,7 @@ internal fun verifyViewerFaces() {
     }
     ShotEnv("verify-viewer-faces", localDownloads = false, extraSeed = { library() }).use { env ->
         ViewerMode.gate = ViewOnlyGate()
+        OwnPlayer.guard = PlayerGuard(BrokenMarks())
         val web = object : ViewerWeb {
             override suspend fun page(url: String) = "nothing"
             override suspend fun part(url: String, start: Long, length: Int) = blobs.entries.first { it.key in url }.value.copyOfRange(start.toInt(), start.toInt() + length)
@@ -146,6 +159,17 @@ internal fun verifyViewerFaces() {
                 app.click("我的")
                 check(app.pumpUntil { app.hasText("要下载模型，130 MB") }) { app.texts() }
                 shot("1-me")
+                // 自绘播放器：没打开过时只有开关；异常退出过就显示成关着，再打开从头来
+                val settings = ViewerMode.data!!.settings
+                check(app.hasText("自绘播放器（试用）") && !app.hasText("播放器记录")) { app.texts() }
+                settings.change { it.copy(ownPlayer = true) }
+                check(app.pumpUntil { app.hasText("播放器记录") && app.hasText("17 · mp4 · 打开") }) { app.texts() }
+                shot("1-player")
+                app.click("自绘播放器（试用）")
+                check(app.pumpUntil { !app.hasText("播放器记录") }) { app.texts() }
+                check(settings.flow.value.ownPlayer && OwnPlayer.guard?.broken?.value == null) { "没有从头来" }
+                app.click("自绘播放器（试用）")
+                check(app.pumpUntil { !settings.flow.value.ownPlayer }) { "没关掉" }
                 app.settle(1_500)
                 check(env.server.children(changes.id).isEmpty() && File(env.dir, "viewer-faces").list().orEmpty().isEmpty()) { "没充电就自己做了" }
                 app.click("要下载模型，130 MB")
@@ -169,6 +193,7 @@ internal fun verifyViewerFaces() {
         } finally {
             ViewerMode.gate = null
             ViewerMode.data = null
+            OwnPlayer.guard = null
         }
     }
 }

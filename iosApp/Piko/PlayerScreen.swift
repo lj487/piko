@@ -28,6 +28,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private let fingers = TouchView()
     private let chrome = PassView()
     private let spinner = UIActivityIndicatorView(style: .large)
+    private let loadingLabel = UILabel()
     private let notice = UILabel()
     private let retry = UIButton(type: .system)
     private let hud = HudView()
@@ -67,6 +68,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private var chromeShown = true
     private var locked = false
     private var held = false
+    /// 这个片子手机解不了，说明写着。
+    private var stuck = false
     private var shownLandscape: Bool?
     private var hiding: DispatchWorkItem?
     private var touchTimer: DispatchWorkItem?
@@ -126,6 +129,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         loadViewIfNeeded()
         drop()
         closed = false
+        stuck = false
+        retry.setTitle("用系统播放器打开", for: .normal)
         self.player = player
         self.host = host
         if #available(iOS 16.0, *) { player.defaultRate = speed }
@@ -147,6 +152,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         drop()
         if !waitingFor.isEmpty { titleLabel.text = waitingFor }
         closePanel()
+        stuck = false
         notice.isHidden = true
         retry.isHidden = true
         bar.isEnabled = false
@@ -184,6 +190,28 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         speedButton.setTitle(Self.speedText(speed), for: .normal)
         (panel?.content as? QueueView)?.reload()
         showState()
+    }
+
+    var pictureReady: Bool { picture.playerLayer.isReadyForDisplay }
+
+    func loading(text: String) {
+        loadingLabel.text = text
+        loadingLabel.isHidden = !spinner.isAnimating
+    }
+
+    func tell(text: String) {
+        hud.show(text, symbol: "info.circle")
+        hud.hide(after: 4)
+    }
+
+    func unplayable(text: String) {
+        loadViewIfNeeded()
+        stuck = true
+        notice.text = text
+        notice.isHidden = false
+        retry.setTitle("用别的播放器打开", for: .normal)
+        retry.isHidden = false
+        showChrome(true)
     }
 
     var durationMs: Int64 {
@@ -481,10 +509,21 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         retry.tintColor = .white
         retry.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
         retry.isHidden = true
-        retry.addAction(UIAction { [weak self] _ in self?.host?.useSystemPlayer() }, for: .touchUpInside)
+        retry.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.stuck { self.host?.openElsewhere() } else { self.host?.useSystemPlayer() }
+        }, for: .touchUpInside)
+        loadingLabel.textColor = .white
+        loadingLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        loadingLabel.textAlignment = .center
+        loadingLabel.isHidden = true
+        loadingLabel.layer.shadowColor = UIColor.black.cgColor
+        loadingLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+        loadingLabel.layer.shadowRadius = 3
+        loadingLabel.layer.shadowOpacity = 0.6
         setUp(unlockButton, "lock.fill", 20, "解锁") { [weak self] in self?.toggleLock() }
         unlockButton.setVisible(false)
-        for part in [spinner, notice, retry, unlockButton] as [UIView] {
+        for part in [spinner, loadingLabel, notice, retry, unlockButton] as [UIView] {
             part.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(part)
         }
@@ -498,8 +537,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             transport.leadingAnchor.constraint(greaterThanOrEqualTo: chrome.safeAreaLayoutGuide.leadingAnchor, constant: 8),
             spinner.centerXAnchor.constraint(equalTo: transport.play.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: transport.play.centerYAnchor),
+            loadingLabel.centerXAnchor.constraint(equalTo: spinner.centerXAnchor),
+            loadingLabel.topAnchor.constraint(equalTo: transport.bottomAnchor, constant: 4),
             notice.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            notice.topAnchor.constraint(equalTo: transport.bottomAnchor, constant: 16),
+            notice.topAnchor.constraint(equalTo: transport.bottomAnchor, constant: 28),
             notice.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 24),
             retry.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             retry.topAnchor.constraint(equalTo: notice.bottomAnchor, constant: 4),
@@ -802,13 +843,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let going = player.timeControlStatus != .paused
         transport.play.setImage(Self.symbol(going ? "pause.fill" : "play.fill", 28), for: .normal)
         showWaiting(waiting && !failed)
-        if failed {
+        if failed, !stuck {
             notice.text = "放不了这个视频"
         } else if player.isExternalPlaybackActive {
             notice.text = "正在投屏"
         }
-        notice.isHidden = !(failed || player.isExternalPlaybackActive)
-        retry.isHidden = !failed
+        notice.isHidden = !(failed || stuck || player.isExternalPlaybackActive)
+        retry.isHidden = !(failed || stuck)
         if #unavailable(iOS 16.0), player.rate > 0, !fastOn, abs(player.rate - speed) > 0.01 { player.rate = speed }
         pip?.canStartPictureInPictureAutomaticallyFromInline = going && !failed
         tickUi()
@@ -816,7 +857,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     /// 转圈时不和中间的图标叠在一起。
     private func showWaiting(_ waiting: Bool) {
-        if waiting { spinner.startAnimating() } else { spinner.stopAnimating() }
+        if waiting {
+            if !spinner.isAnimating { loadingLabel.text = nil }
+            spinner.startAnimating()
+        } else {
+            spinner.stopAnimating()
+        }
+        loadingLabel.isHidden = !waiting
         transport.play.imageView?.alpha = waiting || !chromeShown || locked ? 0 : 1
     }
 
@@ -1249,11 +1296,10 @@ private final class TouchView: UIView {
     }
 }
 
-/// 画面上方的提示：一个图标、一句话，调亮度音量时多一条。
+/// 画面上方的提示：一个图标、一句话。
 private final class HudView: UIView {
     private let icon = UIImageView()
     private let label = UILabel()
-    private let bar = UIProgressView(progressViewStyle: .bar)
     private var top: CGFloat = 56
     private var area = CGRect.zero
     private var hiding: DispatchWorkItem?
@@ -1261,17 +1307,14 @@ private final class HudView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = UIColor.black.withAlphaComponent(0.6)
-        layer.cornerRadius = 12
+        layer.cornerRadius = 20
         alpha = 0
         icon.tintColor = .white
         icon.contentMode = .scaleAspectFit
         label.textColor = .white
         label.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
-        bar.progressTintColor = .white
-        bar.trackTintColor = UIColor.white.withAlphaComponent(0.25)
         addSubview(icon)
         addSubview(label)
-        addSubview(bar)
     }
 
     @available(*, unavailable)
@@ -1285,13 +1328,11 @@ private final class HudView: UIView {
         arrange()
     }
 
-    func show(_ text: String, symbol: String, level: Float? = nil) {
+    func show(_ text: String, symbol: String) {
         hiding?.cancel()
         hiding = nil
         label.text = text
         icon.image = UIImage(systemName: symbol)
-        bar.isHidden = level == nil
-        if let level { bar.progress = level }
         arrange()
         layer.removeAllAnimations()
         alpha = 1
@@ -1308,12 +1349,10 @@ private final class HudView: UIView {
 
     private func arrange() {
         let text = label.sizeThatFits(CGSize(width: 400, height: 40))
-        let width = max(bar.isHidden ? 0 : 180, 14 + 22 + 8 + ceil(text.width) + 14)
-        let height: CGFloat = bar.isHidden ? 40 : 52
-        frame = CGRect(x: area.midX - width / 2, y: top, width: width, height: height)
+        let width = 14 + 22 + 8 + ceil(text.width) + 16
+        frame = CGRect(x: area.midX - width / 2, y: top, width: width, height: 40)
         icon.frame = CGRect(x: 14, y: 9, width: 22, height: 22)
         label.frame = CGRect(x: 44, y: 9, width: width - 58, height: 22)
-        bar.frame = CGRect(x: 14, y: 40, width: width - 28, height: 3)
     }
 }
 

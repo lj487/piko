@@ -94,6 +94,7 @@ import dev.piko.ui.components.trackInputModality
 import dev.piko.ui.navigation.MainTab
 import dev.piko.ui.navigation.Screen
 import dev.piko.ui.navigation.isWorkspaceSurface
+import dev.piko.ui.viewer.ViewerDuplicatesScreen
 import dev.piko.ui.viewer.ViewerPersonScreen
 import dev.piko.ui.viewer.ViewerTab
 import dev.piko.shared.viewer.forViewer
@@ -873,6 +874,9 @@ fun PikoMainScaffold(
                                             onRevealInDrive = { file -> coroutineScope.launch { nav.revealInDrive(file.id) } },
                                             onOpenSpaceMap = nav::openSpaceMapFromDrive,
                                         )
+                                    }
+                                    entry<Screen.Duplicates> {
+                                        ViewerDuplicatesScreen(onBack = nav::popBack, onPlay = { file, playlist -> nav.playVideo(file, playlist) })
                                     }
                                     entry<Screen.Person> { screen ->
                                         ViewerPersonScreen(

@@ -3,6 +3,9 @@
 package dev.piko.ui.ios
 
 import dev.piko.shared.auth.SecretVault
+import dev.piko.shared.log.PikoLog
+import dev.piko.shared.media.IosAvPlayerMediaBridge
+import dev.piko.shared.media.MediaService
 import dev.piko.shared.network.createIosAuxiliaryHttpClient
 import dev.piko.shared.viewer.FaceBox
 import dev.piko.shared.viewer.Picture
@@ -139,9 +142,17 @@ internal class IosViewerSecrets(private val vault: SecretVault) : ViewerSecrets 
 }
 
 /** 取画面用 AVFoundation，找脸用系统的 Vision，都在手机上。 */
-internal class IosPictureTools : PictureTools {
+internal class IosPictureTools(private val media: () -> MediaService?) : PictureTools {
     @Volatile
     private var wifi = false
+
+    /** 直连连着打不开几次就不再试，直接走本机地址。 */
+    @Volatile
+    private var directFailures = 0
+
+    /** 一个视频取好几张，文件头只读一次。 */
+    @Volatile
+    private var last: Pair<String, AVURLAsset>? = null
 
     init {
         val monitor = nw_path_monitor_create()
@@ -159,12 +170,55 @@ internal class IosPictureTools : PictureTools {
 
     override val resting: Boolean get() = IosPowerBridge.isResting()
 
+    /** 先试直连（省电），系统不认就用播放器那条本机的路。 */
+    override suspend fun <T> opened(fileId: String, direct: suspend () -> String?, block: suspend (url: String) -> T): T? {
+        try {
+            if (directFailures < DIRECT_TRIES) {
+                val straight = direct()
+                if (straight != null && readable(straight)) {
+                    directFailures = 0
+                    return block(straight)
+                }
+                directFailures++
+            }
+            val prepared = media()?.preparePlayback(fileId)?.getOrNull()
+            if (prepared == null) {
+                PikoLog.w(TAG, "Video could not be opened for frames")
+                return null
+            }
+            try {
+                val raw = (prepared.proxyUrl ?: prepared.info.currentUrl).takeIf { it.isNotBlank() } ?: return null
+                val bridge = IosAvPlayerMediaBridge.Shared.wrap(raw, prepared.info.durationSeconds.coerceAtLeast(1L), forceHlsTs = !prepared.info.isOrigin)
+                try {
+                    return block(bridge.playbackUrl)
+                } finally {
+                    bridge.close()
+                }
+            } finally {
+                prepared.close()
+            }
+        } finally {
+            last = null
+        }
+    }
+
+    private suspend fun readable(url: String): Boolean = withContext(Dispatchers.IO) { lengthOf(assetOf(url) ?: return@withContext false) > 0 }
+
+    private fun assetOf(url: String): AVURLAsset? {
+        last?.takeIf { it.first == url }?.let { return it.second }
+        return directAsset(NSURL.URLWithString(url) ?: return null, "x.mp4").also { last = url to it }
+    }
+
+    private fun lengthOf(asset: AVURLAsset): Double = CMTimeGetSeconds(asset.duration).takeIf { it.isFinite() } ?: 0.0
+
     override suspend fun frame(url: String, fraction: Double): Picture? = withContext(Dispatchers.IO) {
         try {
-            val link = NSURL.URLWithString(url) ?: return@withContext null
-            val asset = AVURLAsset.URLAssetWithURL(link, options = null)
-            val seconds = CMTimeGetSeconds(asset.duration)
-            if (!seconds.isFinite() || seconds <= 0) return@withContext null
+            val asset = assetOf(url) ?: return@withContext null
+            val seconds = lengthOf(asset)
+            if (seconds <= 0) {
+                PikoLog.w(TAG, "Frame: the video has no length")
+                return@withContext null
+            }
             val generator = AVAssetImageGenerator(asset = asset)
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSizeMake(MAX_SIDE, MAX_SIDE)
@@ -177,7 +231,7 @@ internal class IosPictureTools : PictureTools {
                     requestedTime = CMTimeMakeWithSeconds(seconds * fraction, 600),
                     actualTime = null,
                     error = err.ptr,
-                )
+                ).also { if (it == null) PikoLog.w(TAG, "Frame failed: ${err.value?.brief()}") }
             } ?: return@withContext null
             try {
                 skiaOf(image)?.let { SkiaPicture(it, facesOf(VNImageRequestHandler(image, emptyMap<Any?, Any?>()), it.width, it.height)) }
@@ -266,6 +320,8 @@ internal class IosPictureTools : PictureTools {
 
     private companion object {
         const val MAX_SIDE = 1920.0
+        const val DIRECT_TRIES = 2
+        const val TAG = "ViewerPictures"
     }
 }
 

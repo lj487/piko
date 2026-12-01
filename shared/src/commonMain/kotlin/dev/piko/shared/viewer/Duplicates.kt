@@ -1,5 +1,6 @@
 package dev.piko.shared.viewer
 
+import dev.piko.shared.viewer.imports.CodeInfo
 import dev.piko.shared.viewer.imports.ImportRules
 import dev.piko.shared.viewer.imports.JAV_ROOT
 import dev.piko.shared.viewer.imports.NO_CENSOR
@@ -44,7 +45,7 @@ private val CHINESE = setOf("zh", "chs", "cht", "zh-cn", "zh-tw", "zh-hans", "zh
  * 库里的重复。规则照电脑的 `pikpak_hub/people.py`：指纹和大小都一样才算一样，留字幕最全的，
  * 一样全就留番号文件夹里的、最早保存的。同一集内容不一样的列出来问人。
  */
-fun findDuplicates(catalog: CatalogView, rules: ImportRules): DuplicateReport {
+fun findDuplicates(catalog: CatalogView, rules: ImportRules, infoOf: (String) -> CodeInfo? = { rules.javName(stemOf(it)) }): DuplicateReport {
     val copies = Copies(catalog)
     fun copyOf(row: CatalogRow, path: String): Copy = copies.of(row, path)
 
@@ -69,7 +70,7 @@ fun findDuplicates(catalog: CatalogView, rules: ImportRules): DuplicateReport {
     val same = groups.filter { it.size > 1 }.map { rows -> rows.map { copyOf(it.first, it.second) }.sortedWith(byRank) }.map { SameFiles(it.first(), it.drop(1)) }
     val gone = same.flatMapTo(HashSet()) { group -> group.extra.map { it.row.id } }
     val coded = catalog.videos.filter { it.first.id !in gone && it.second.startsWith("$JAV_ROOT/") && !it.second.startsWith("$JAV_ROOT/$NO_CENSOR") }
-        .mapNotNull { (row, path) -> rules.javName(stemOf(row.name))?.let { Triple(it.code, it.part, row to path) } }
+        .mapNotNull { (row, path) -> infoOf(row.name)?.let { Triple(it.code, it.part, row to path) } }
     val unclear = coded.groupBy { it.first to it.second }.filter { it.value.size > 1 }
         .map { (key, list) -> SameCode(key.first, key.second, list.map { copyOf(it.third.first, it.third.second) }.sortedWith(byRank)) }
         .filter { group -> group.copies.none { "多版本" in it.row.name } || group.copies.count { "多版本" !in it.row.name } > 1 }

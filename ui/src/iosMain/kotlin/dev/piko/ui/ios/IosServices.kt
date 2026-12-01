@@ -127,7 +127,7 @@ fun createIosServices(
         repository = { services.driveRepository },
         lock = IosViewerLock,
         web = IosViewerWeb(),
-        tools = IosPictureTools(),
+        tools = IosPictureTools { services.mediaRepository },
         secrets = IosViewerSecrets(IosKeychainVault("dev.piko.viewer")),
         faces = faceKit(SandboxPaths.resolveDirectory(directories.caches, "viewer-faces"), IosViewerWeb(), AccelerateMath),
     )

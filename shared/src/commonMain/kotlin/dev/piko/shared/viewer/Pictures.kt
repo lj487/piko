@@ -35,6 +35,12 @@ interface PictureTools {
     /** 在充电、手机不烫、没开省电：可以多做点。 */
     val resting: Boolean get() = true
 
+    /**
+     * 打开网盘上的一个视频：[block] 里拿给的地址叫 [frame]，用完就收。[direct] 现取直链，入口自己有更好的办法时不一定用它。
+     * 打不开为 null。
+     */
+    suspend fun <T> opened(fileId: String, direct: suspend () -> String?, block: suspend (url: String) -> T): T? = direct()?.let { block(it) }
+
     /** 视频在 [fraction]（0 到 1）处的一张画面；取不到为 null。 */
     suspend fun frame(url: String, fraction: Double): Picture?
 

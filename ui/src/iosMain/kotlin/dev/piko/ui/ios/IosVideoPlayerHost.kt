@@ -20,6 +20,7 @@ import dev.piko.shared.media.IosAvPlayerMediaBridge
 import dev.piko.shared.media.PlayableMediaInfo
 import dev.piko.shared.media.PreparedPlayback
 import dev.piko.shared.media.WrappedAvPlayerUrl
+import dev.piko.shared.media.bestTranscodeName
 import dev.piko.shared.media.player.ExternalSubtitle
 import dev.piko.shared.media.player.IosSubtitleLoader
 import dev.piko.shared.media.player.PlayHistoryReporter
@@ -37,6 +38,7 @@ import dev.piko.shared.viewer.player.NetKind
 import dev.piko.shared.viewer.player.OwnPlayer
 import dev.piko.shared.viewer.player.PlayerTouch
 import dev.piko.shared.viewer.player.PlayerTouchSink
+import dev.piko.shared.viewer.player.SpeedMeter
 import dev.piko.shared.viewer.player.TapZone
 import dev.piko.shared.viewer.player.TouchLevel
 import dev.piko.shared.viewer.player.TouchTick
@@ -50,6 +52,7 @@ import dev.piko.ui.VideoPlayerHost
 import dev.piko.ui.VideoPlayerRequest
 import dev.piko.ui.components.LocalPointerSource
 import dev.piko.ui.components.PointerSource
+import dev.piko.ui.platform.IosExternalVideoPlayer
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.PikoPlatform
 import dev.piko.ui.screens.clips.ClipFeedScreen
@@ -62,6 +65,7 @@ import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.getFile
 import io.github.nihildigit.pikpak.withApiPriority
+import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -154,6 +158,11 @@ private class PlayerSession(
 
     /** 这一次打开以后放起来过。 */
     private var everPlayed: Boolean = false
+
+    /** 原画没有画面、换过转码了。 */
+    private var transcodeTried: Boolean = false
+    private val speed = SpeedMeter()
+    private val started = TimeSource.Monotonic.markNow()
     private var activeDurationMs: Long = 0L
     private var pendingInitialSeekMs: Long = 0L
     private var lastReportedCloudSec: Long = -1L
@@ -590,7 +599,7 @@ private class PlayerSession(
 
                 // 系统自己从网盘取，数据不在应用里转两手：省电，不烫
                 val straight = quick ?: prepared?.info?.let(::airPlayUrl)?.takeIf { !isBridgedHls && maySkipProxy(request.fileName) }
-                val asset = AVURLAsset.URLAssetWithURL(straight ?: url, options = null)
+                val asset = if (straight != null) directAsset(straight, request.fileName) else AVURLAsset.URLAssetWithURL(url, options = null)
                 val item = AVPlayerItem.playerItemWithAsset(asset)
                 val avPlayer = AVPlayer.playerWithPlayerItem(item)
                 val car = IosCarPlaybackBridge.current()
@@ -636,6 +645,8 @@ private class PlayerSession(
                 activeTitle = request.fileName
                 activeRequest = request
                 everPlayed = false
+                transcodeTried = false
+                speed.reset()
                 activeDurationMs = (playback?.info?.durationSeconds ?: knownSeconds(request)) * 1_000L
                 pendingInitialSeekMs = if (deferInitialSeek) resumeStartMs else 0L
                 lastReportedCloudSec = -1L
@@ -951,6 +962,8 @@ private class PlayerSession(
         var lastPeriodicPersistAt = TimeSource.Monotonic.markNow()
         var waitingSince: TimeSource.Monotonic.ValueTimeMark? = null
         var steadySince: TimeSource.Monotonic.ValueTimeMark? = null
+        var blackSince: TimeSource.Monotonic.ValueTimeMark? = null
+        var measuredAt: TimeSource.Monotonic.ValueTimeMark? = null
         while (scope.isActive && showing === current && ticket == generation) {
             val avPlayer = current.player
             if (preferDirect && usingDirect && !externalActive) {
@@ -958,6 +971,7 @@ private class PlayerSession(
                 if (!waiting) waitingSince = null else if (waitingSince == null) waitingSince = TimeSource.Monotonic.markNow()
                 val waited = waitingSince?.elapsedNow()?.inWholeMilliseconds ?: 0L
                 val broken = item.status == AVPlayerItemStatusFailed
+                if (broken && !directJudged) PikoLog.w(TAG, "Direct link failed (${item.whyFailed()}): $targetLog")
                 if (waited >= DIRECT_WORRY_MS || broken) prepareBacking(current, ticket)
                 if (waiting) {
                     steadySince = null
@@ -978,6 +992,20 @@ private class PlayerSession(
                     usingDirect = false
                     replaceItem(current, fallback, ticket)
                     return
+                }
+            }
+            if (measuredAt?.let { it.elapsedNow().inWholeMilliseconds < SPEED_POLL_MS } != true) {
+                measuredAt = TimeSource.Monotonic.markNow()
+                showSpeed(current, item)
+            }
+            // 有声音没画面：手机解不了这么大的画面，或者不认这种编码
+            if (item.status == AVPlayerItemStatusReadyToPlay && !transcodeTried && watched(current)) {
+                val playing = avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying
+                val black = playing && pictureReady(current) == false
+                if (!black) blackSince = null else if (blackSince == null) blackSince = TimeSource.Monotonic.markNow()
+                if (undecodable(item) || (blackSince?.elapsedNow()?.inWholeMilliseconds ?: 0L) >= BLACK_MS) {
+                    transcodeTried = true
+                    showTranscode(current, item, ticket, targetLog)
                 }
             }
             when (item.status) {
@@ -1036,6 +1064,86 @@ private class PlayerSession(
                 MONITOR_POLL_MS
             }
             delay(pollInterval)
+        }
+    }
+
+    // --- 加载时的速度、没有画面时改放转码 ---
+
+    private fun showSpeed(current: Showing, item: AVPlayerItem) {
+        val own = current.own ?: return
+        val waiting = current.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate || item.status == AVPlayerItemStatusUnknown
+        if (!waiting) return speed.reset()
+        val total = if (usingDirect) {
+            item.accessLog()?.events.orEmpty().filterIsInstance<AVPlayerItemAccessLogEvent>().sumOf { it.numberOfBytesTransferred.coerceAtLeast(0L) }
+        } else {
+            playback?.receivedBytes ?: 0L
+        }
+        val now = started.elapsedNow().inWholeMilliseconds
+        val rate = speed.add(now, total)
+        own.loading(if (rate == null || rate <= 0L) tr("正在连接…", "Connecting…", "接続中…", "연결 중…", "正在連線…") else SpeedMeter.text(rate))
+    }
+
+    /** 人正看着：在前台、界面在、没投屏、没进小窗。不然没有画面是应该的。 */
+    private fun watched(current: Showing): Boolean =
+        !externalActive && !pipActive && current.controller.view.window != null && UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateActive
+
+    private fun pictureReady(current: Showing): Boolean? = current.own?.pictureReady ?: current.system?.readyForDisplay
+
+    private fun videoTracks(item: AVPlayerItem): List<AVAssetTrack> =
+        item.tracks.mapNotNull { (it as? AVPlayerItemTrack)?.assetTrack }.filter { it.mediaType == AVMediaTypeVideo }
+
+    private fun undecodable(item: AVPlayerItem): Boolean = videoTracks(item).let { tracks -> tracks.isNotEmpty() && tracks.none { it.decodable } }
+
+    /** 原画没有画面：改放网盘转好的最大的一档，从现在的地方接着放。没有转码就说清楚，让人换播放器。 */
+    private fun showTranscode(current: Showing, item: AVPlayerItem, ticket: Long, targetLog: String) {
+        val size = videoTracks(item).firstOrNull()?.naturalSize?.useContents { "${width.toInt()}×${height.toInt()}" }.orEmpty()
+        // 没有视频轨的是只有声音的
+        if (videoTracks(item).isEmpty() && wrappedUrl?.isHls != true) return
+        PikoLog.w(TAG, "No picture (decodable=${!undecodable(item)}, size=$size): $targetLog")
+        val fileId = activeFileId
+        scope.launch(Dispatchers.Main.immediate) {
+            var first: PreparedPlayback? = null
+            var prepared: PreparedPlayback? = null
+            var bridge: WrappedAvPlayerUrl? = null
+            try {
+                val info = playback?.info ?: services.mediaRepository.preparePlayback(fileId).getOrNull()?.also { first = it }?.info
+                val name = info?.takeIf { it.isOrigin }?.bestTranscodeName()
+                val made = if (name == null) null else services.mediaRepository.preparePlayback(fileId, preferredResolution = name).getOrNull()
+                prepared = made
+                val raw = made?.takeIf { !it.info.isOrigin }?.let { it.proxyUrl ?: it.info.currentUrl }?.takeIf { it.isNotBlank() }
+                if (made != null && raw != null) {
+                    bridge = IosAvPlayerMediaBridge.Shared.wrap(
+                        url = raw,
+                        durationSeconds = made.info.durationSeconds.takeIf { it > 0L } ?: DEFAULT_HLS_DURATION_SECONDS,
+                        forceHlsTs = true,
+                    )
+                }
+                val url = bridge?.let { NSURL.URLWithString(it.playbackUrl) }
+                if (showing !== current || ticket != generation) return@launch
+                if (url == null) {
+                    current.own?.unplayable(
+                        if (size.isEmpty()) tr("手机解不了这个视频，网盘也没有转码", "This phone cannot decode the video and the drive has no transcode", "この端末では再生できず、変換版もありません", "이 기기에서 재생할 수 없고 변환본도 없습니다", "手機解不了這個影片，網盤也沒有轉碼")
+                        else tr("$size 手机解不了，网盘也没有转码", "This phone cannot decode $size and the drive has no transcode", "$size は再生できず、変換版もありません", "${size}를 재생할 수 없고 변환본도 없습니다", "$size 手機解不了，網盤也沒有轉碼"),
+                    )
+                    return@launch
+                }
+                wrappedUrl?.close()
+                playback?.close()
+                wrappedUrl = bridge
+                playback = prepared
+                bridge = null
+                prepared = null
+                proxiedUrl = url
+                directUrl = null
+                preferDirect = false
+                usingDirect = false
+                replaceItem(current, url, ticket)
+                current.own?.tell(tr("原画手机解不了，改放 $name", "Playing $name instead", "$name で再生します", "$name(으)로 재생합니다", "原畫手機解不了，改放 $name"))
+            } finally {
+                bridge?.close()
+                prepared?.close()
+                first?.close()
+            }
         }
     }
 
@@ -1107,7 +1215,7 @@ private class PlayerSession(
         val seconds = CMTimeGetSeconds(avPlayer.currentTime())
         val positionMs = if (seconds.isFinite() && seconds > 0.0) (seconds * 1_000.0).roundToLong() else startHintMs
         val playing = avPlayer.rate > 0f || avPlayer.timeControlStatus != AVPlayerTimeControlStatusPaused
-        val item = AVPlayerItem.playerItemWithAsset(AVURLAsset.URLAssetWithURL(url, options = null))
+        val item = AVPlayerItem.playerItemWithAsset(if (usingDirect) directAsset(url, activeTitle) else AVURLAsset.URLAssetWithURL(url, options = null))
         val center = NSNotificationCenter.defaultCenter
         activeObservers.forEach { center.removeObserver(it) }
         activeObservers.clear()
@@ -1292,6 +1400,23 @@ private class PlayerSession(
             if (current) start(request, system = true)
         }
 
+        override fun openElsewhere() {
+            val client = activeSessionClient ?: return
+            val fileId = activeFileId
+            val title = activeTitle
+            if (!current || fileId.isBlank()) return
+            mine.player.pause()
+            scope.launch {
+                try {
+                    client.getFile(fileId, "FETCH").downloadUrl?.takeIf { it.isNotBlank() }?.let { IosExternalVideoPlayer().open(it, title) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    PikoLog.w(TAG, "Other player: no link (${e::class.simpleName})")
+                }
+            }
+        }
+
         // --- 手指 ---
 
         override fun touchSize(width: Double, height: Double) = touch.resize(width.toFloat(), height.toFloat())
@@ -1422,6 +1547,10 @@ private class PlayerSession(
         const val LOCAL_RESUME_WAIT_MILLIS = 350L
         const val CLOUD_RESUME_WAIT_MILLIS = 1_500L
         const val PERIODIC_PERSIST_INTERVAL_MS = 10_000L
+        const val SPEED_POLL_MS = 700L
+
+        /** 放着、有声音、这么久还没有画面，就当解不了。 */
+        const val BLACK_MS = 4_000L
         const val READY_POLL_MS = 50L
         const val MONITOR_POLL_MS = 1_000L
         const val BACKGROUND_FLUSH_TIMEOUT_MS = 2_000L

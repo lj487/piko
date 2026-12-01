@@ -75,6 +75,9 @@ interface IosPlayerHost {
     /** 这个片子在这里放不了，换系统播放器。 */
     fun useSystemPlayer()
 
+    /** 手机解不了，挑别的播放器。 */
+    fun openElsewhere()
+
     // 手指的坐标（点）和时间（秒）；规则见 PlayerTouch
     fun touchSize(width: Double, height: Double)
     fun touchDown(finger: Int, x: Double, y: Double, now: Double)
@@ -114,6 +117,18 @@ interface IosPlayerScreen {
 
     /** 列表、字幕有变化。 */
     fun refresh()
+
+    /** 出来画面没有。 */
+    val pictureReady: Boolean
+
+    /** 转着圈时圈下面写的字：实时速度。 */
+    fun loading(text: String)
+
+    /** 说一句，过一会儿自己消失。 */
+    fun tell(text: String)
+
+    /** 手机解不了，也没有别的办法：写着原因，给一个换播放器的按钮。 */
+    fun unplayable(text: String)
 
     // 手势认出来以后
     val durationMs: Long

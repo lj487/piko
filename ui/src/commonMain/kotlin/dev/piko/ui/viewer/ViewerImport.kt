@@ -17,7 +17,6 @@ import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -27,7 +26,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,11 +36,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
-import dev.piko.shared.viewer.AlikeGroup
-import dev.piko.shared.viewer.AlikeKind
-import dev.piko.shared.viewer.Copy
-import dev.piko.shared.viewer.DuplicateProgress
-import dev.piko.shared.viewer.SameCode
 import dev.piko.shared.viewer.ViewerInbox
 import dev.piko.shared.viewer.ViewerWork
 import dev.piko.shared.viewer.imports.Answer
@@ -300,117 +293,6 @@ private fun JobDialog(job: ImportJob, onDismiss: () -> Unit, onRetry: () -> Unit
         dismissButton = {
             if (job.state == JobState.DONE || job.state == JobState.FAILED) TextButton(onClick = onForget) { Text(tr("从列表去掉", "Remove from list", "一覧から削除", "목록에서 제거", "從列表去掉")) }
         },
-    )
-}
-
-// ---- 查重 ----
-
-@Composable
-internal fun DuplicatePanel(work: ViewerWork, onDismiss: () -> Unit) {
-    val state by work.duplicates.collectAsStateWithLifecycle()
-    val alike by work.alike.collectAsStateWithLifecycle()
-    var asking by remember { mutableStateOf<SameCode?>(null) }
-    var kind by remember { mutableStateOf<AlikeKind?>(null) }
-    var opened by remember { mutableStateOf<AlikeGroup?>(null) }
-    val title = tr("查重", "Duplicates", "重複", "중복", "查重")
-    LaunchedEffect(work) {
-        if (work.duplicates.value.report == null) work.findDuplicates()
-        work.loadAlike()
-    }
-    PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
-        val sheet = this
-        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!sheet.isSideSheet) Text(title, style = MaterialTheme.typography.titleMedium)
-            ChipRow {
-                Chip(tr("完全一样、同一集", "Identical, same code", "同一・同品番", "동일, 같은 품번", "完全一樣、同一集"), kind == null) { kind = null }
-                AlikeKind.entries.forEach { each ->
-                    val count = alike.groups.count { it.kind == each }
-                    Chip(if (count > 0) "${each.label} $count" else each.label, kind == each) { kind = each }
-                }
-            }
-            kind.let { shown ->
-                if (shown == null) DuplicateHead(state, onAgain = { work.findDuplicates() }, onMove = { work.moveSame() }) else AlikeHead(alike, shown) { work.loadAlike() }
-            }
-        }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
-            val shown = kind
-            if (shown != null) {
-                alikeRows(alike.groups.filter { it.kind == shown }) { opened = it }
-                return@LazyColumn
-            }
-            val report = state.report
-            items(report?.same.orEmpty(), key = { "s-${it.keep.row.id}" }) { group ->
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text(tr("留 ", "Keep ", "残す ", "유지 ", "留 ") + group.keep.where, style = MaterialTheme.typography.bodyMedium)
-                    group.extra.forEach { Note(tr("移 ", "Move ", "移動 ", "이동 ", "移 ") + it.where) }
-                }
-            }
-            items(report?.unclear.orEmpty(), key = { "u-${it.code}-${it.part}" }) { group ->
-                Row(Modifier.fillMaxWidth().clickable { asking = group }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Outlined.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(group.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Text(tr("要你选", "Your choice", "選択", "선택", "要你選"), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-    }
-    opened?.let { group -> AlikeSheet(work, group) { opened = null } }
-    asking?.let { group ->
-        KeepDialog(group, onDismiss = { asking = null }) { gone ->
-            asking = null
-            work.settle(group, gone)
-        }
-    }
-}
-
-private val SameCode.label: String
-    get() = code + (if (part > 0) tr(" 第 $part 集", " part $part", " パート$part", " 파트 $part", " 第 $part 集") else "") + tr(" · ${copies.size} 份", " · ${copies.size} copies", " · ${copies.size} 件", " · ${copies.size}개", " · ${copies.size} 份")
-
-@Composable
-private fun DuplicateHead(state: DuplicateProgress, onAgain: () -> Unit, onMove: () -> Unit) {
-    val report = state.report
-    state.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-    if (state.moved > 0) Note(tr("已移走 ${state.moved} 个", "${state.moved} moved", "${state.moved} 件を移動", "${state.moved}개 이동", "已移走 ${state.moved} 個"))
-    when {
-        state.busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
-        report == null -> TextButton(onClick = onAgain) { Text(tr("再查一遍", "Check again", "再確認", "다시 확인", "再查一遍")) }
-        report.same.isEmpty() && report.unclear.isEmpty() -> Note(tr("没有重复", "No duplicates", "重複なし", "중복 없음", "沒有重複"))
-        else -> {
-            val extra = report.same.sumOf { it.extra.size }
-            if (extra > 0) {
-                Button(onClick = onMove, modifier = Modifier.fillMaxWidth()) {
-                    Text(tr("把一样的 $extra 个移到待删除（${ImportOrganizer.sizeText(report.extraBytes)}）", "Move $extra identical files away (${ImportOrganizer.sizeText(report.extraBytes)})", "同一の $extra 件を移動（${ImportOrganizer.sizeText(report.extraBytes)}）", "동일한 ${extra}개 이동(${ImportOrganizer.sizeText(report.extraBytes)})", "把一樣的 $extra 個移到待刪除（${ImportOrganizer.sizeText(report.extraBytes)}）"))
-                }
-                Note(tr("指纹和大小都一样；留字幕全的、早存的，移到 /_待删除/重复。", "Same fingerprint and size. The one with more subtitles, then the older one, stays.", "指紋とサイズが同じ。字幕の多い方、古い方を残します。", "지문과 크기가 같음. 자막이 많은 것, 오래된 것을 남깁니다.", "指紋和大小都一樣；留字幕全的、早存的，移到 /_待删除/重复。"))
-            }
-            if (report.unclear.isNotEmpty()) Note(tr("下面 ${report.unclear.size} 组同一集、内容不一样，点开选留哪些。", "${report.unclear.size} groups below differ. Tap to choose what to keep.", "下の ${report.unclear.size} 組は内容が異なります。タップして選択。", "아래 ${report.unclear.size}개 그룹은 내용이 다릅니다. 눌러서 선택하세요.", "下面 ${report.unclear.size} 組同一集、內容不一樣，點開選留哪些。"))
-        }
-    }
-}
-
-@Composable
-private fun KeepDialog(group: SameCode, onDismiss: () -> Unit, onDone: (List<Copy>) -> Unit) {
-    val kept = remember(group) { mutableStateListOf<String>().also { list -> list += group.copies.map { it.row.id } } }
-    PikoDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(group.label) },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Note(tr("勾上的留着，没勾的移到 /_待删除/重复。", "Ticked ones stay, the rest go to /_待删除/重复.", "チェックした方を残します。", "선택한 것을 남깁니다.", "勾上的留著，沒勾的移到 /_待删除/重复。"))
-                group.copies.forEach { copy ->
-                    val on = copy.row.id in kept
-                    Row(Modifier.fillMaxWidth().clickable { if (on) kept -= copy.row.id else kept += copy.row.id }, verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = on, onCheckedChange = { if (on) kept -= copy.row.id else kept += copy.row.id })
-                        Column(Modifier.weight(1f)) {
-                            Text(copy.where, style = MaterialTheme.typography.bodySmall)
-                            Note(details(copy.row.duration, copy.row.width, copy.row.height, copy.row.size) + if (copy.subtitles.isEmpty()) "" else tr(" · 字幕 ${copy.subtitles.size}", " · ${copy.subtitles.size} subtitles", " · 字幕 ${copy.subtitles.size}", " · 자막 ${copy.subtitles.size}", " · 字幕 ${copy.subtitles.size}"))
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { PikoDialogConfirm(tr("确定", "OK", "OK", "확인", "確定"), onClick = { onDone(group.copies.filter { it.row.id !in kept }) }, enabled = kept.isNotEmpty()) },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("取消", "Cancel", "キャンセル", "취소", "取消")) } },
     )
 }
 

@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 import PikoKit
@@ -27,6 +28,7 @@ struct PikoApp: App {
         IosAiSubtitleBridge.shared.registerDecoder(decoder: IosNativeAiSubtitleDecoder())
         IosCarPlaybackBridge.shared.register(delegate: CarPlayback())
         IosPlayerBridge.shared.register(maker: PlayerMaker())
+        if #available(iOS 17.0, *) { IosAssetBridge.shared.mimeKey = AVURLAssetOverrideMIMETypeKey }
         IosPrivacyLockBridge.shared.register(delegate: PrivacyLock.shared)
         IosPowerBridge.shared.register(delegate: PowerState())
         PrivacyLock.shared.start()

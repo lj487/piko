@@ -119,7 +119,7 @@ internal fun verifyViewerImport() {
                 check(app.pumpUntil(15_000) { "/_待删除/重复/其他/Same copy.mp4" in server.paths() }) { server.paths() }
                 check(app.pumpUntil { app.hasText("已移走 1 个") }) { app.texts() }
                 shot("7-moved")
-                app.click(androidx.compose.ui.geometry.Offset(200f, 20f))
+                app.click("返回")
 
                 // 新视频进了人物
                 app.settle(1_000)

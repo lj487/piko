@@ -4,13 +4,13 @@ import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.viewer.ViewOnlyException
 import dev.piko.shared.viewer.ViewOnlyGate
 import dev.piko.shared.viewer.accountKey
+import dev.piko.shared.viewer.moveSurely
 import io.github.nihildigit.pikpak.CreateUrlResult
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.PikPakException
 import io.github.nihildigit.pikpak.TaskPhase
 import io.github.nihildigit.pikpak.batchGetFiles
-import io.github.nihildigit.pikpak.batchMove
 import io.github.nihildigit.pikpak.createFolder
 import io.github.nihildigit.pikpak.createUrlFile
 import io.github.nihildigit.pikpak.getTask
@@ -34,7 +34,7 @@ class PikPakImportCloud(private val client: PikPakClient, private val gate: View
         gate.permittingNewFolder(parentId, name) { client.createFolder(parentId, name) }
 
     override suspend fun move(ids: List<String>, folderId: String) {
-        gate.permittingMove(ids.toSet(), folderId) { client.batchMove(ids, folderId) }
+        gate.permittingMove(ids.toSet(), folderId) { client.moveSurely(ids, folderId) }
     }
 
     override suspend fun rename(id: String, name: String) {

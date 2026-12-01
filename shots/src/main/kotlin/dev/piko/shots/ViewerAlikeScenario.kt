@@ -95,11 +95,26 @@ internal fun verifyViewerAlike() {
                 check(app.pumpUntil { app.texts().any { it.startsWith("3 组，最多能省") && it.endsWith("还有 3 对没比") } }) { app.texts() }
                 shot("1-list")
 
+                // 点画面就放，关掉播放器还在原来的地方
+                app.semanticsClick("播放")
+                check(app.pumpUntil { !app.hasText("片段 1") }) { "没有放：${app.texts()}" }
+                shot("1-playing")
+                app.click("返回")
+                check(app.pumpUntil { app.texts().any { it.startsWith("3 组，最多能省") } }) { "没有回到列表：${app.texts()}" }
+
                 // 默认留第一份；看画面不动任何东西
                 app.semanticsClick("Twin big.mp4")
                 check(app.pumpUntil { app.hasText("移走 1 个（1.0 GB）") }) { app.texts() }
                 app.semanticsClick("看画面")
                 shot("2-frames")
+                app.semanticsClick("播放")
+                check(app.pumpUntil { !app.hasText("看画面") }) { "没有放：${app.texts()}" }
+                app.click("返回")
+                check(app.pumpUntil { app.hasText("移走 1 个（1.0 GB）") }) { "没有回到这一组：${app.texts()}" }
+                app.click("返回")
+                check(app.pumpUntil { app.hasText("同一个视频 3") && app.hasText("Other one.mp4") }) { "没有退回列表：${app.texts()}" }
+                app.semanticsClick("Twin big.mp4")
+                check(app.pumpUntil { app.hasText("移走 1 个（1.0 GB）") }) { app.texts() }
                 check("/其他/Twin small.mkv" in server.paths()) { "还没选就动了" }
                 app.semanticsClick("移走 1 个（1.0 GB）")
                 check(app.pumpUntil(15_000) { "/_待删除/重复/其他/Twin small.mkv" in server.paths() && "/_待删除/重复/其他/Twin small.zh.srt" in server.paths() }) { server.paths() }

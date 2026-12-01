@@ -190,7 +190,7 @@ class ViewOnlyGateTest {
 
     // 以下用真实的 SDK 走一遍：请求要么没有发出，要么发得和放行表一致
 
-    private class Cloud(val files: List<FileStat>) {
+    private class Cloud(var files: List<FileStat>, private val refuse: (Cloud) -> String? = { null }) {
         val writes = CopyOnWriteArrayList<String>()
         val gate = ViewOnlyGate()
         private fun FileStat.json() =
@@ -200,6 +200,9 @@ class ViewOnlyGateTest {
 
         private val engine = MockEngine { request ->
             val path = request.url.encodedPath
+            if (path.endsWith("files:batchMove")) {
+                refuse(this@Cloud)?.let { return@MockEngine respond(it, HttpStatusCode.BadRequest, headersOf(HttpHeaders.ContentType, "application/json")) }
+            }
             val text = when {
                 path.endsWith("/v1/shield/captcha/init") -> """{"captcha_token":"C","expires_in":300,"url":""}"""
                 path.endsWith("/v1/auth/signin") -> """{"access_token":"AT","refresh_token":"RT","sub":"U","expires_in":3600}"""
@@ -284,6 +287,20 @@ class ViewOnlyGateTest {
         assertTrue("\"parent_id\":\"pending\"" in cloud.writes.single(), cloud.writes.single())
         assertFalse("v2" in cloud.writes.single() || "s2" in cloud.writes.single() || "n1" in cloud.writes.single())
         cloud.client.close()
+    }
+
+    @Test
+    fun `a move that says no but has arrived counts as done`() = runBlocking {
+        val already = """{"error":"file_move_or_copy_to_cur","error_code":9,"error_description":"already there"}"""
+        val cloud = Cloud(library, refuse = { it.files = it.files.map { f -> if (f.id == "n1") f.copy(parentId = "pending") else f }; already })
+        cloud.gate.permittingMove(setOf("n1"), "pending") { cloud.client.moveSurely(listOf("n1"), "pending", listOf(0L)) }
+        cloud.client.close()
+        // 没到就是没移成
+        val stuck = Cloud(library, refuse = { already })
+        assertFailsWith<Exception> { stuck.gate.permittingMove(setOf("n1"), "pending") { stuck.client.moveSurely(listOf("n1"), "pending", listOf(0L, 1L)) } }
+        // 没放行的照样拦，不当成别的错
+        assertFailsWith<ViewOnlyException> { stuck.client.moveSurely(listOf("n1"), "people", listOf(0L)) }
+        stuck.client.close()
     }
 
     @Test

@@ -194,6 +194,23 @@ class ViewerDataTest {
     }
 
     @Test
+    fun `what is being moved away is not listed while waiting and comes back when it fails`() = runBlocking {
+        var during: Any? = null
+        lateinit var data: ViewerData
+        data = viewer(Memory(), two, {
+            during = shown(data)
+            Result.failure(ViewOnlyException("没有删除：测试"))
+        })
+        data.open("me")
+        data.people.open("me")
+        val before = shown(data)
+        data.remove(listOf("v1", "v2"))
+        assertEquals<Any?>(mapOf("b" to listOf("v3")) to listOf("v3"), during)
+        assertEquals(before, shown(data))
+        assertTrue(data.gone.flow.value.isEmpty())
+    }
+
+    @Test
     fun `moving away goes in batches and stops at the first failure`() = runBlocking {
         val many = (1..120).joinToString(",") { "\"v$it\"" }
         var calls = 0

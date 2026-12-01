@@ -101,7 +101,7 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 onClick = { onOpenPane(Screen.Settings) },
             )
         }
-        data.work?.let { WorkRows(data, it) }
+        data.work?.let { WorkRows(data, it, onOpenPane) }
         SettingsGroup(tr("看片版", "Viewer", "ビューアー", "뷰어", "看片版")) {
             if (lock != null) {
                 SettingsSwitchRow(
@@ -231,13 +231,12 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
 
 /** 电脑不在时手机自己做的事。 */
 @Composable
-private fun WorkRows(data: ViewerData, work: ViewerWork) {
+private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) -> Unit) {
     val choices by data.settings.flow.collectAsStateWithLifecycle()
     val faces by work.faces.collectAsStateWithLifecycle()
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
     val pictures by work.pictures.collectAsStateWithLifecycle()
     var importing by remember { mutableStateOf(false) }
-    var checking by remember { mutableStateOf(false) }
     var keying by remember { mutableStateOf(false) }
     val active = jobs.count { it.state != JobState.DONE && it.state != JobState.FAILED }
     SettingsGroup(tr("整理", "Sorting", "整理", "정리", "整理")) {
@@ -256,7 +255,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork) {
             icon = Icons.Outlined.ContentCopy,
             title = tr("查重", "Duplicates", "重複", "중복", "查重"),
             supporting = tr("一样的移到待删除，分不出的你来选", "Identical files are moved away; you choose the rest", "同一のものは移動、それ以外は選択", "동일한 것은 이동, 나머지는 선택", "一樣的移到待刪除，分不出的你來選"),
-            onClick = { checking = true },
+            onClick = { onOpenPane(Screen.Duplicates) },
             trailingIcon = null,
         )
         if (work.canMakePictures) {
@@ -264,7 +263,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork) {
                 icon = Icons.Outlined.Image,
                 title = tr("海报和大头照", "Posters and portraits", "ポスターと顔写真", "포스터와 인물 사진", "海報和大頭照"),
                 supporting = if (pictures.running || pictures.waiting > 0 || pictures.made > 0) {
-                    tr("做好 ${pictures.made}，还有 ${pictures.waiting}，没做成 ${pictures.failed}；连 Wi-Fi 充电时做，点一下现在做", "${pictures.made} made, ${pictures.waiting} waiting, ${pictures.failed} failed; on Wi-Fi only", "作成 ${pictures.made}、残り ${pictures.waiting}、失敗 ${pictures.failed}（Wi-Fi のみ）", "완료 ${pictures.made}, 남음 ${pictures.waiting}, 실패 ${pictures.failed}(Wi-Fi 전용)", "做好 ${pictures.made}，還有 ${pictures.waiting}，沒做成 ${pictures.failed}；連 Wi-Fi 時做")
+                    tr("做好 ${pictures.made}，还有 ${pictures.waiting}，没做成 ${pictures.failed}${if (pictures.why.isEmpty()) "" else "（${pictures.why}）"}；连 Wi-Fi 充电时做，点一下现在做", "${pictures.made} made, ${pictures.waiting} waiting, ${pictures.failed} failed; on Wi-Fi only", "作成 ${pictures.made}、残り ${pictures.waiting}、失敗 ${pictures.failed}（Wi-Fi のみ）", "완료 ${pictures.made}, 남음 ${pictures.waiting}, 실패 ${pictures.failed}(Wi-Fi 전용)", "做好 ${pictures.made}，還有 ${pictures.waiting}，沒做成 ${pictures.failed}；連 Wi-Fi 時做")
                 } else {
                     tr("新视频、新人物的，连 Wi-Fi 充电、手机不烫时自动做；点一下现在做", "For new videos and people, on Wi-Fi while charging. Tap to make now", "新しい動画と人物。Wi-Fi と充電中。タップで今すぐ", "새 동영상과 인물. Wi-Fi와 충전 중. 눌러서 지금 만들기", "新影片、新人物的，連 Wi-Fi 充電、手機不燙時自動做；點一下現在做")
                 },
@@ -307,7 +306,6 @@ private fun WorkRows(data: ViewerData, work: ViewerWork) {
         }
     }
     if (importing) ImportPanel(work) { importing = false }
-    if (checking) DuplicatePanel(work) { checking = false }
     if (keying) TpdbDialog(work) { keying = false }
 }
 

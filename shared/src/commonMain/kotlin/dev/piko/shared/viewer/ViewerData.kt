@@ -7,6 +7,7 @@ import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,7 +79,7 @@ class ViewerData(
     )
 
     /** 电脑不在时手机自己做的事。 */
-    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }) { problem -> problems.note(problem.code) } }
+    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, ::movedAway) { problem -> problems.note(problem.code) } }
 
     /** 在这台手机上移走、索引还没更新的视频。 */
     val gone = GoneVideos(kept, now)
@@ -97,7 +98,7 @@ class ViewerData(
         edits.open(account)
         gone.open(account)
         people.edited(edits.pending.value)
-        people.dropped(gone.flow.value.keys)
+        people.dropped(hidden())
         work?.open(account)
     }
 
@@ -110,7 +111,7 @@ class ViewerData(
         state.index?.edits?.let { edits.settle(it) }
         state.plain?.takeIf { !it.fromFolders && state.checkedAt > 0 }?.let { gone.settle(it) }
         people.edited(edits.pending.value)
-        people.dropped(gone.flow.value.keys)
+        people.dropped(hidden())
         people.loadCovers()
         background(force)
     }
@@ -168,19 +169,38 @@ class ViewerData(
         val wanted = ids.distinct()
         var moved = 0
         var problem: String? = null
-        for (batch in wanted.chunked(REMOVE_BATCH)) {
-            val failure = moveAway(batch).exceptionOrNull()
-            if (failure is CancellationException) throw failure
-            if (failure != null) {
-                problem = (failure as? ViewOnlyException)?.errorDescription ?: failed(failure).label
-                break
+        // 移要等网盘几秒到一分多钟：先不列，没移成的再列回来
+        leaving.update { it + wanted }
+        people.dropped(hidden())
+        try {
+            for (batch in wanted.chunked(REMOVE_BATCH)) {
+                val failure = moveAway(batch).exceptionOrNull()
+                if (failure is CancellationException) throw failure
+                if (failure != null) {
+                    problem = (failure as? ViewOnlyException)?.errorDescription ?: failed(failure).label
+                    break
+                }
+                moved += batch.size
+                gone.add(batch)
             }
-            moved += batch.size
-            gone.add(batch)
-            people.dropped(gone.flow.value.keys)
+        } finally {
+            withContext(NonCancellable) {
+                leaving.update { it - wanted.toSet() }
+                people.dropped(hidden())
+            }
         }
         people.loadCovers()
         return Removal(moved, wanted.size - moved, problem)
+    }
+
+    private val leaving = MutableStateFlow<Set<String>>(emptySet())
+
+    private fun hidden(): Set<String> = gone.flow.value.keys + leaving.value
+
+    /** 查重移走的：和删除一样，索引更新以前先不列。 */
+    private suspend fun movedAway(ids: List<String>) {
+        gone.add(ids)
+        people.dropped(hidden())
     }
 
     /** 改一条：发给电脑，手机上马上照着显示。发不出去抛出来，什么也没改。 */

@@ -7,6 +7,8 @@ import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.batchGetFiles
 import io.github.nihildigit.pikpak.batchMove
 import io.github.nihildigit.pikpak.listFiles
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 /** 网盘根目录里收“删除”的文件夹。看片版不建它，没有就拒绝。 */
 const val PENDING_DELETE_FOLDER = "_待删除"
@@ -52,9 +54,31 @@ suspend fun PikPakClient.moveToPendingDelete(gate: ViewOnlyGate, ids: List<Strin
     }
     val extra = companions.distinctBy { it.id }.filter { it.id !in wanted }
     val all = wanted + extra.map { it.id }
-    gate.permittingMove(all.toSet(), target.id) { batchMove(all, target.id) }
+    gate.permittingMove(all.toSet(), target.id) { moveSurely(all, target.id) }
     return PendingDeleteMove(target.id, extra.map { it.id }, extra.mapTo(HashSet()) { it.parentId })
 }
+
+/**
+ * 移过去。网盘忙的时候会等到超时，再发又说“已经在那里”，其实移成了：出错时自己去看到了没有，都到了就算成。
+ */
+internal suspend fun PikPakClient.moveSurely(ids: List<String>, folderId: String, waits: List<Long> = ARRIVAL_WAITS) {
+    try {
+        batchMove(ids, folderId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: ViewOnlyException) {
+        throw e
+    } catch (e: Exception) {
+        for (wait in waits) {
+            delay(wait)
+            val there = runCatching { batchGetFiles(ids) }.getOrNull() ?: continue
+            if (there.size == ids.size && there.all { it.parentId == folderId && !it.trashed }) return
+        }
+        throw e
+    }
+}
+
+private val ARRIVAL_WAITS = listOf(0L, 3_000L, 6_000L)
 
 /** [deleted] 里的视频带走哪些字幕。别的视频也用得上的字幕留下。 */
 internal fun companionSubtitles(

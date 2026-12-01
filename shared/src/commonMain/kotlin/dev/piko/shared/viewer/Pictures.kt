@@ -29,6 +29,9 @@ interface PictureTools {
     /** 现在连的是 Wi-Fi，不按流量算钱。 */
     val onWifi: Boolean
 
+    /** 在充电、手机不烫、没开省电：可以多做点。 */
+    val resting: Boolean get() = true
+
     /** 视频在 [fraction]（0 到 1）处的一张画面；取不到为 null。 */
     suspend fun frame(url: String, fraction: Double): Picture?
 

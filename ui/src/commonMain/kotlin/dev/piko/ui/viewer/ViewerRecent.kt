@@ -62,7 +62,8 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     val added = remember(index) { index?.recent.orEmpty().take(60) }
     val wanted = remember(resume, seen, added) { (resume.map { it.fileId } + seen.map { it.fileId } + added).distinct() }
     LaunchedEffect(client?.account, wanted, attempt) {
-        val missing = wanted.filter { it !in files }
+        // 索引里写着的直接摆，不用问
+        val missing = wanted.filter { it !in files && index?.files?.containsKey(it) != true }
         if (missing.isEmpty()) return@LaunchedEffect
         try {
             problem = null
@@ -77,7 +78,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     // 还没问到时先按记录里的名字摆出来，没网也看得到；已经删掉的不摆
     fun card(entry: Watched): FileStat? = when {
         entry.fileId in files -> files[entry.fileId]
-        else -> FileStat(kind = FileKind.FILE, id = entry.fileId, name = entry.name)
+        else -> index?.file(entry.fileId) ?: FileStat(kind = FileKind.FILE, id = entry.fileId, name = entry.name)
     }
     fun play(file: FileStat, person: String) {
         scope.launch {
@@ -121,14 +122,14 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                     }
                 }
             }
-            val fresh = added.mapNotNull { files[it] }
+            val fresh = added.mapNotNull { if (it in files) files[it] else index?.file(it) }
             if (fresh.isNotEmpty()) {
                 item(key = "added-title", span = { GridItemSpan(maxLineSpan) }) { SectionTitle(tr("最近添加", "Recently added", "最近追加", "최근 추가", "最近新增")) }
                 items(fresh, key = { "added-${it.id}" }) { file ->
                     Poster(
                         file.withPoster(index),
                         progress = history.progressOf(file.id),
-                        onLongClick = if (index?.editable == true) ({ editing = Editing.Video(file, null) }) else null,
+                        onLongClick = { editing = Editing.Video(file, null) },
                     ) { play(file, "") }
                 }
             }

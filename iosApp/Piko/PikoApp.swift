@@ -27,6 +27,7 @@ struct PikoApp: App {
         IosAiSubtitleBridge.shared.registerDecoder(decoder: IosNativeAiSubtitleDecoder())
         IosCarPlaybackBridge.shared.register(delegate: CarPlayback())
         IosPrivacyLockBridge.shared.register(delegate: PrivacyLock.shared)
+        IosPowerBridge.shared.register(delegate: PowerState())
         PrivacyLock.shared.start()
     }
 

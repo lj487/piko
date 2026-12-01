@@ -45,10 +45,12 @@ class PeopleStore(
     private var account: String? = null
     private var coversFor: PeopleIndex? = null
     private var pending: List<PeopleEdit> = emptyList()
+    private var gone: Set<String> = emptySet()
     private var grow: (PeopleIndex) -> PeopleIndex = { it }
+    private val checkedVideos = mutableMapOf<String, Long>()
 
     private fun shown(plain: PeopleIndex?, fileName: String, checkedAt: Long, refreshing: Boolean = false, problem: LoadProblem? = null) =
-        PeopleState(plain?.let(grow)?.with(pending), fileName, checkedAt, refreshing, problem, plain)
+        PeopleState(plain?.let(grow)?.with(pending)?.without(gone), fileName, checkedAt, refreshing, problem, plain)
 
     /** 索引写成以后新来的视频：照着加上去再显示。 */
     suspend fun grow(how: (PeopleIndex) -> PeopleIndex) = turn.withLock {
@@ -60,6 +62,13 @@ class PeopleStore(
     suspend fun edited(edits: List<PeopleEdit>) = turn.withLock {
         if (edits == pending) return@withLock
         pending = edits
+        states.value = states.value.run { shown(plain, fileName, checkedAt, refreshing, problem) }
+    }
+
+    /** 已经移到“_待删除”的视频：不再列。 */
+    suspend fun dropped(ids: Set<String>) = turn.withLock {
+        if (ids == gone) return@withLock
+        gone = ids
         states.value = states.value.run { shown(plain, fileName, checkedAt, refreshing, problem) }
     }
 
@@ -76,6 +85,7 @@ class PeopleStore(
             states.value = cached(account) ?: PeopleState()
             covers.value = cache.read(coversKey(account))?.let(::parseCovers).orEmpty()
             coversFor = null
+            checkedVideos.clear()
         }
         val before = states.value
         if (!force && before.index != null && now() - before.checkedAt < FRESH) return@withLock
@@ -106,13 +116,26 @@ class PeopleStore(
         val index = states.value.index ?: return
         val owner = account ?: return
         if (coversFor === index || index.fromFolders) return
-        val wanted = index.people.filter { it.avatarHash.isBlank() && index.posters[it.videoIds.first()] == null }.map { it.videoIds.first() }.distinct()
+        // 索引里写着指纹的，封面地址直接拼得出来，不用问
+        val wanted = index.people.filter { it.avatarHash.isBlank() && it.videoIds.first().let { id -> index.posters[id] == null && index.files[id] == null } }
+            .map { it.videoIds.first() }.distinct()
         val known = covers.value
         val missing = wanted.filter { it !in known }
         try {
-            val found = missing.chunked(COVER_BATCH).flatMap { files(it) }.filter { it.thumbnailLink.isNotBlank() }.associate { it.id to it.thumbnailLink }
+            val found = mutableMapOf<String, String>()
+            var failed: Exception? = null
+            for (batch in missing.chunked(COVER_BATCH)) {
+                try {
+                    files(batch).filter { it.thumbnailLink.isNotBlank() }.associateTo(found) { it.id to it.thumbnailLink }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed = e                          // 这一批没问到，别的批照样用
+                }
+            }
             if (owner != account) return
-            coversFor = index
+            if (failed == null) coversFor = index else onProblem(problemOf(failed))
+            if (failed != null && found.isEmpty()) return
             if (missing.isEmpty() && known.size == wanted.size) return
             val now = wanted.mapNotNull { id -> (found[id] ?: known[id])?.let { id to it } }.toMap()
             covers.value = now
@@ -129,8 +152,23 @@ class PeopleStore(
         cache.read(videosKey(person))?.let { text -> runCatching { Json.decodeFromString(FILES, text) }.getOrNull() }
             ?.filter { person.folderId != null || it.id in person.videoIds }
 
+    /** 不问网盘就能摆出来的：索引里写着的，没有就用手机上存着的。都没有为 null。 */
+    suspend fun knownVideos(person: Person): List<FileStat>? {
+        val index = states.value.index
+        val listed = if (person.folderId != null) emptyList() else person.videoIds.mapNotNull { index?.file(it) }
+        return listed.ifEmpty { null } ?: savedVideos(person)
+    }
+
+    /** 索引里都写着、刚去核对过的，不用再问。 */
+    fun needsCheck(person: Person): Boolean {
+        val index = states.value.index
+        val listed = person.folderId == null && person.videoIds.all { index?.files?.containsKey(it) == true }
+        return !listed || now() - (checkedVideos[person.id] ?: 0) >= FRESH
+    }
+
     suspend fun freshVideos(person: Person): List<FileStat> {
         val files = videos(person)
+        checkedVideos[person.id] = now()
         try {
             cache.write(videosKey(person), Json.encodeToString(FILES, files))
         } catch (e: CancellationException) {

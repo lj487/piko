@@ -4,7 +4,7 @@ import io.github.nihildigit.pikpak.FileStat
 
 enum class PeopleSort { LATEST, COUNT, NAME }
 
-enum class VideoSort { NEW, OLD, NAME }
+enum class VideoSort { NEW, OLD, LARGE, SMALL, NAME }
 
 /** 人物墙上该有谁、什么顺序：收藏的排最前，里面再按 [sort]。[kind] 为 null 是全部。 */
 fun arrangePeople(
@@ -36,8 +36,11 @@ fun arrangeVideos(
     watched: (String) -> Boolean = { false },
 ): List<FileStat> {
     val order = when (sort) {
-        VideoSort.NEW -> compareByDescending<FileStat> { it.modifiedTime }
-        VideoSort.OLD -> compareBy<FileStat> { it.modifiedTime }
+        // 移动、改名会改修改时间，按存进来的时间排才不乱跳
+        VideoSort.NEW -> compareByDescending<FileStat> { it.savedTime }
+        VideoSort.OLD -> compareBy<FileStat> { it.savedTime }
+        VideoSort.LARGE -> compareByDescending<FileStat> { it.sizeBytes }
+        VideoSort.SMALL -> compareBy<FileStat> { it.sizeBytes }
         VideoSort.NAME -> compareBy<FileStat> { it.name.lowercase() }
     }
     return videos
@@ -45,6 +48,8 @@ fun arrangeVideos(
         .filter { !onlySubtitled || subtitled == null || it.id in subtitled }
         .sortedWith(order.thenBy { it.name.lowercase() }.thenBy { it.id })
 }
+
+private val FileStat.savedTime: String get() = createdTime.ifEmpty { modifiedTime }
 
 /** 找人时不分大小写、不管空格和中间的点。 */
 internal fun plainName(name: String): String = name.lowercase().filterNot { it.isWhitespace() || it in "·・.-_" }

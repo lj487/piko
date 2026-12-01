@@ -157,6 +157,8 @@ internal class IosPictureTools : PictureTools {
 
     override val onWifi: Boolean get() = wifi
 
+    override val resting: Boolean get() = IosPowerBridge.isResting()
+
     override suspend fun frame(url: String, fraction: Double): Picture? = withContext(Dispatchers.IO) {
         try {
             val link = NSURL.URLWithString(url) ?: return@withContext null

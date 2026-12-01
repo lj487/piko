@@ -85,7 +85,12 @@ fun PeopleIndex.growing(fresh: List<FreshVideo>): PeopleIndex {
         Person(person.id, person.name, person.avatarHash, (person.videoIds.take(1) + videos.map { it.row.id } + person.videoIds.drop(1)).distinct(), person.folderId, person.kinds, maxOf(person.latest, videos.first().row.created))
     }
     val latest = fresh.sortedByDescending { it.row.created }.map { it.row.id }
-    return PeopleIndex(grown + new, posters, updated, (latest + recent).distinct().take(RECENT), subtitled?.plus(fresh.filter { it.subtitled }.map { it.row.id }), edits)
+    return changed(
+        people = grown + new,
+        recent = (latest + recent).distinct().take(RECENT),
+        subtitled = subtitled?.plus(fresh.filter { it.subtitled }.map { it.row.id }),
+        files = files + fresh.associate { it.row.id to IndexedVideo(it.row.name, it.row.size, it.row.created, it.row.hash) },
+    )
 }
 
 private const val RECENT = 120

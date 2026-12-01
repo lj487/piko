@@ -37,6 +37,9 @@ enum class EditKind(val wire: String) {
     /** 视频从一个人那里拿掉。 */
     TAKE("take"),
 
+    /** 人物墙上不列这个人，视频不动；以后新来的也不列，撤回就回来。 */
+    HIDE("hide"),
+
     /** 撤回一条。 */
     UNDO("undo"),
 
@@ -143,7 +146,7 @@ fun PeopleIndex.with(pending: List<PeopleEdit>): PeopleIndex {
     val fresh = pending.filter { it.id !in known && it.kind != EditKind.UNDO && it.kind != EditKind.PICTURE }.sortedBy { it.at }
     if (fresh.isEmpty() || fromFolders) return this
     val shown = fresh.fold(people) { list, edit -> list.with(edit) }
-    return PeopleIndex(shown, posters, updated, recent, subtitled, edits)
+    return changed(people = shown)
 }
 
 private fun List<Person>.with(edit: PeopleEdit): List<Person> {
@@ -172,6 +175,7 @@ private fun List<Person>.with(edit: PeopleEdit): List<Person> {
             if (target != null && target.id == edit.person) put else put.without(edit.video, edit.person)
         }
         EditKind.TAKE -> without(edit.video, edit.person)
+        EditKind.HIDE -> filter { it.id != edit.person }
         EditKind.UNDO, EditKind.PICTURE -> this
     }
 }

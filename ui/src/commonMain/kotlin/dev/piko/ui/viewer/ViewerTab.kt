@@ -2,6 +2,7 @@ package dev.piko.ui.viewer
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -122,6 +123,13 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 checked = choices.playNext,
                 onCheckedChange = { wanted -> data.settings.change { it.copy(playNext = wanted) } },
             )
+            SettingsSwitchRow(
+                icon = Icons.Outlined.BatterySaver,
+                title = tr("省电播放", "Low-power playback", "省電力再生", "저전력 재생", "省電播放"),
+                supporting = tr("mp4 由系统直接从网盘放，不在应用里转手，手机不容易烫；卡住时自动改回去", "The system plays mp4 straight from the drive, so the phone stays cooler. Falls back when it stalls", "mp4 をシステムが直接再生し発熱を抑えます。止まると元の方法に戻ります", "mp4를 시스템이 바로 재생해 발열을 줄입니다. 끊기면 원래 방식으로 돌아갑니다", "mp4 由系統直接從網盤放，不在應用裡轉手，手機不容易燙；卡住時自動改回去"),
+                checked = choices.directPlay,
+                onCheckedChange = { wanted -> data.settings.change { it.copy(directPlay = wanted) } },
+            )
             SettingsNavigationRow(
                 icon = Icons.Outlined.People,
                 title = tr("人物索引", "People index", "人物索引", "인물 색인", "人物索引"),
@@ -225,11 +233,11 @@ private fun WorkRows(work: ViewerWork) {
                 icon = Icons.Outlined.Image,
                 title = tr("海报和大头照", "Posters and portraits", "ポスターと顔写真", "포스터와 인물 사진", "海報和大頭照"),
                 supporting = if (pictures.running || pictures.waiting > 0 || pictures.made > 0) {
-                    tr("做好 ${pictures.made}，还有 ${pictures.waiting}，没做成 ${pictures.failed}；连 Wi-Fi 时做", "${pictures.made} made, ${pictures.waiting} waiting, ${pictures.failed} failed; on Wi-Fi only", "作成 ${pictures.made}、残り ${pictures.waiting}、失敗 ${pictures.failed}（Wi-Fi のみ）", "완료 ${pictures.made}, 남음 ${pictures.waiting}, 실패 ${pictures.failed}(Wi-Fi 전용)", "做好 ${pictures.made}，還有 ${pictures.waiting}，沒做成 ${pictures.failed}；連 Wi-Fi 時做")
+                    tr("做好 ${pictures.made}，还有 ${pictures.waiting}，没做成 ${pictures.failed}；连 Wi-Fi 充电时做，点一下现在做", "${pictures.made} made, ${pictures.waiting} waiting, ${pictures.failed} failed; on Wi-Fi only", "作成 ${pictures.made}、残り ${pictures.waiting}、失敗 ${pictures.failed}（Wi-Fi のみ）", "완료 ${pictures.made}, 남음 ${pictures.waiting}, 실패 ${pictures.failed}(Wi-Fi 전용)", "做好 ${pictures.made}，還有 ${pictures.waiting}，沒做成 ${pictures.failed}；連 Wi-Fi 時做")
                 } else {
-                    tr("新视频、新人物的，连 Wi-Fi 时自动做", "For new videos and people, on Wi-Fi", "新しい動画と人物。Wi-Fi 接続時", "새 동영상과 인물. Wi-Fi에서", "新影片、新人物的，連 Wi-Fi 時自動做")
+                    tr("新视频、新人物的，连 Wi-Fi 充电、手机不烫时自动做；点一下现在做", "For new videos and people, on Wi-Fi while charging. Tap to make now", "新しい動画と人物。Wi-Fi と充電中。タップで今すぐ", "새 동영상과 인물. Wi-Fi와 충전 중. 눌러서 지금 만들기", "新影片、新人物的，連 Wi-Fi 充電、手機不燙時自動做；點一下現在做")
                 },
-                onClick = {},
+                onClick = { work.makePicturesNow() },
                 trailingIcon = null,
             )
         }

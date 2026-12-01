@@ -26,6 +26,8 @@ data class ViewerChoices(
     val favourites: Set<String> = emptySet(),
     /** 放完一个接着放下一个。 */
     val playNext: Boolean = true,
+    /** 系统能直接放的就让系统自己从网盘取，不在应用里转手，省电、不烫；卡住了自动改回去。 */
+    val directPlay: Boolean = true,
 )
 
 /** 存在应用私有目录的一个文件里，不上传、不同步。按账号分开。 */
@@ -75,6 +77,7 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("peopleSort", choices.peopleSort.name)
     put("videoSort", choices.videoSort.name)
     put("playNext", choices.playNext)
+    put("directPlay", choices.directPlay)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -87,5 +90,6 @@ internal fun parseChoices(text: String): ViewerChoices? {
         videoSort = VideoSort.entries.firstOrNull { it.name == word("videoSort") } ?: defaults.videoSort,
         favourites = (root["favourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),
         playNext = word("playNext").toBooleanStrictOrNull() ?: defaults.playNext,
+        directPlay = word("directPlay").toBooleanStrictOrNull() ?: defaults.directPlay,
     )
 }

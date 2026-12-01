@@ -89,6 +89,8 @@ internal fun Poster(
     modifier: Modifier = Modifier,
     progress: Float? = null,
     starred: Boolean = false,
+    /** 正在选视频时选中没有；不在选为 null。 */
+    selected: Boolean? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -96,13 +98,13 @@ internal fun Poster(
     val blurred by preferences.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = preferences.currentSnapshot.spoilerBlurEnabled)
     PosterCard(
         file = file,
-        isSelectionMode = false,
-        isSelected = false,
+        isSelectionMode = selected != null,
+        isSelected = selected == true,
         isSpoilerBlurred = blurred,
         isHighlighted = false,
         onClick = onClick,
         onLongClick = onLongClick,
-        onSelectToggle = {},
+        onSelectToggle = { onClick() },
         onMoreClick = {},
         moreButton = false,
         modifier = modifier,

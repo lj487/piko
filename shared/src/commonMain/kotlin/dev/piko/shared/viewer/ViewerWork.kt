@@ -94,6 +94,19 @@ class ViewerWork(
     private var saved = SavedPictures()
     private var fresh: List<FreshVideo> = emptyList()
 
+    /** 片名 → 番号。几千个片名，正则算一遍不便宜，算过的记着；规则换了重来。 */
+    private val codeOf = HashMap<String, String>()
+    private var codesFor: ImportRules? = null
+    private val codeLock = Mutex()
+
+    private suspend fun codesIn(rows: List<CatalogRow>, rules: ImportRules): Map<String, String> = codeLock.withLock {
+        if (codesFor?.data !== rules.data) {
+            codeOf.clear()
+            codesFor = rules
+        }
+        rows.associate { it.id to codeOf.getOrPut(it.name) { rules.javName(stemOf(it.name))?.code.orEmpty() } }
+    }
+
     fun setTpdbKey(value: String) {
         secrets?.write(TPDB_KEY, value.trim())
     }
@@ -159,8 +172,8 @@ class ViewerWork(
     private suspend fun show(index: PeopleIndex, view: CatalogView, rules: ImportRules?) {
         val codes = mutableMapOf<String, List<String>>()
         if (rules != null) {
-            for ((row, _) in view.videos) {
-                val code = rules.javName(stemOf(row.name))?.code ?: continue
+            for (code in codesIn(view.videos.map { it.first }, rules).values) {
+                if (code.isEmpty()) continue
                 if (code !in codes) avbase.known(code)?.takeIf { it.found }?.let { work -> codes[code] = work.actors.map { rules.data.names[it] ?: it } }
             }
         }
@@ -282,10 +295,16 @@ class ViewerWork(
 
     private class PictureTask(val key: String, val make: suspend () -> ByteArray?)
 
-    /** 连着 Wi-Fi 时做几张。应用在前台时叫；[most] 是这次最多几张。 */
-    suspend fun makePictures(most: Int = 20) {
+    /** 现在就做，不等充电。 */
+    fun makePicturesNow() {
+        scope.launch { makePictures(asked = true) }
+    }
+
+    /** 连着 Wi-Fi、在充电、手机不烫时做几张。[most] 是这次最多几张；[asked] 是人点的，不等充电。 */
+    suspend fun makePictures(most: Int = 20, asked: Boolean = false) {
         val tools = tools ?: return
         if (pictureState.value.running) return
+        if (!asked && !(tools.onWifi && tools.resting)) return
         try {
             val todo = wanted(tools)
             pictureState.update { it.copy(waiting = todo.size) }
@@ -293,7 +312,7 @@ class ViewerWork(
             pictureState.update { it.copy(running = true) }
             var done = 0
             for (task in todo.take(most)) {
-                if (!tools.onWifi) break
+                if (!tools.onWifi || !(asked || tools.resting)) break
                 val ok = try {
                     val bytes = task.make()
                     if (bytes != null && bytes.size in 2_000..2_000_000) {
@@ -426,5 +445,5 @@ internal suspend fun gcidOf(bytes: ByteArray): String =
 internal fun PeopleIndex.decorated(made: Map<String, String>, heads: Map<String, String>): PeopleIndex {
     if (made.isEmpty() && heads.isEmpty()) return this
     val shown = people.map { if (it.avatarHash.isBlank() && it.id in heads) Person(it.id, it.name, heads.getValue(it.id), it.videoIds, it.folderId, it.kinds, it.latest) else it }
-    return PeopleIndex(shown, made + posters, updated, recent, subtitled, edits)
+    return changed(people = shown, posters = made + posters)
 }

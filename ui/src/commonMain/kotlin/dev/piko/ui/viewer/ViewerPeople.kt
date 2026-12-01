@@ -45,6 +45,7 @@ import dev.piko.ui.screens.drive.rememberFolderPoster
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.imageThumbnailUrlOf
+import io.github.nihildigit.pikpak.videoThumbnailUrlOf
 import kotlinx.coroutines.launch
 
 /** 人物墙：应用打开就是这一页。每个人一张竖版海报，收藏的在最前。 */
@@ -116,7 +117,7 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     }
 }
 
-/** 头像；没有就用最新一个视频的海报或画面。 */
+/** 头像；没有就用第一个视频的海报或画面，地址按指纹拼，不用问网盘。 */
 private fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>): FileStat {
     val latest = person.videoIds.firstOrNull()
     val picture = person.avatarHash.ifBlank { index.posters[latest].orEmpty() }
@@ -124,7 +125,10 @@ private fun personCard(person: Person, index: PeopleIndex, covers: Map<String, S
         kind = FileKind.FOLDER,
         id = person.folderId ?: person.id,
         name = if (person.videoIds.isEmpty()) person.name else "${person.name}（${person.videoIds.size}）",
-        thumbnailLink = if (picture.isNotBlank()) imageThumbnailUrlOf(picture, large = true) else covers[latest].orEmpty(),
+        thumbnailLink = when {
+            picture.isNotBlank() -> imageThumbnailUrlOf(picture, large = true)
+            else -> index.files[latest]?.hash?.takeIf { it.isNotBlank() }?.let { videoThumbnailUrlOf(it, large = true) } ?: covers[latest].orEmpty()
+        },
     )
 }
 

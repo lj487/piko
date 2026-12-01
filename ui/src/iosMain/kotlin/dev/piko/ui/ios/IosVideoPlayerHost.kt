@@ -132,6 +132,13 @@ private class PlayerSession(
     private var proxiedUrl: NSURL? = null
     private var directUrl: NSURL? = null
     private var usingDirect: Boolean = false
+
+    /** 这一部不投屏时也由系统直接放；卡住、放不了就改回本机地址，不再试。 */
+    private var preferDirect: Boolean = false
+    private var externalActive: Boolean = false
+
+    /** 还没放起来时该从哪里开始，换地址时用。 */
+    private var startHintMs: Long = 0L
     private var playAfterSeek: Boolean = true
 
     // 独立弹出信息流状态（iPad/宽屏从信息流顶栏点击「在独立窗口播放」时以全屏模态页呈现）
@@ -266,6 +273,8 @@ private class PlayerSession(
         proxiedUrl = null
         directUrl = null
         usingDirect = false
+        preferDirect = false
+        externalActive = false
         playAfterSeek = true
         subtitleOverlay?.dispose()
         subtitleOverlay = null
@@ -459,7 +468,9 @@ private class PlayerSession(
                 val isBridgedHls = bridgeHandle?.isHls == true
                 val deferInitialSeek = resumeStartMs > 0L && isBridgedHls
 
-                val asset = AVURLAsset.URLAssetWithURL(url, options = null)
+                // 系统自己从网盘取，数据不在应用里转两手：省电，不烫
+                val straight = prepared?.info?.let(::airPlayUrl)?.takeIf { !isBridgedHls && ViewerMode.data?.settings?.flow?.value?.directPlay == true }
+                val asset = AVURLAsset.URLAssetWithURL(straight ?: url, options = null)
                 val item = AVPlayerItem.playerItemWithAsset(asset)
                 val avPlayer = AVPlayer.playerWithPlayerItem(item)
                 val next = AVPlayerViewController()
@@ -555,6 +566,9 @@ private class PlayerSession(
                 subtitlesAutoSelected = false
                 proxiedUrl = url
                 directUrl = playback?.info?.let(::airPlayUrl)
+                preferDirect = straight != null
+                usingDirect = straight != null
+                startHintMs = resumeStartMs
                 activePlaylist = request.playlist
                 carQueue = request.playlist.filter { it.isPlayableVideo() }.takeIf { list -> list.any { it.id == request.fileId } }.orEmpty()
 
@@ -700,8 +714,21 @@ private class PlayerSession(
         targetLog: String,
     ) {
         var lastPeriodicPersistAt = TimeSource.Monotonic.markNow()
+        var waitingSince: TimeSource.Monotonic.ValueTimeMark? = null
         while (scope.isActive && controller === playerController && ticket == generation) {
             val avPlayer = playerController.player ?: break
+            if (preferDirect && usingDirect && !externalActive) {
+                val waiting = avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
+                if (!waiting) waitingSince = null else if (waitingSince == null) waitingSince = TimeSource.Monotonic.markNow()
+                val stuck = (waitingSince?.elapsedNow()?.inWholeMilliseconds ?: 0L) >= DIRECT_STALL_MS
+                val fallback = proxiedUrl
+                if ((stuck || item.status == AVPlayerItemStatusFailed) && fallback != null) {
+                    preferDirect = false
+                    usingDirect = false
+                    replaceItem(playerController, fallback, ticket)
+                    return
+                }
+            }
             when (item.status) {
                 AVPlayerItemStatusReadyToPlay -> {
                     if (!subtitlesAutoSelected) {
@@ -732,6 +759,7 @@ private class PlayerSession(
                 avPlayer.timeControlStatus != AVPlayerTimeControlStatusPaused
             if (playingNow) {
                 wasPlaying = true
+                startHintMs = 0L
                 if (lastPeriodicPersistAt.elapsedNow().inWholeMilliseconds >= PERIODIC_PERSIST_INTERVAL_MS) {
                     lastPeriodicPersistAt = TimeSource.Monotonic.markNow()
                     flushActiveProgress(urgent = false, triggerFlush = false)
@@ -797,11 +825,14 @@ private class PlayerSession(
     private fun onExternalPlayback(active: Boolean, playerController: AVPlayerViewController, ticket: Long) {
         externalJob?.cancel()
         externalJob = scope.launch(Dispatchers.Main.immediate) {
+            if (active) externalActive = true
             // 换地址的那一下系统会短暂报“没在投”，收回来要等一等再信
             if (!active) delay(EXTERNAL_RETURN_DELAY_MS)
-            if (controller !== playerController || ticket != generation || active == usingDirect) return@launch
-            val url = (if (active) directUrl else proxiedUrl) ?: return@launch
-            usingDirect = active
+            externalActive = active
+            val direct = active || preferDirect
+            if (controller !== playerController || ticket != generation || direct == usingDirect) return@launch
+            val url = (if (direct) directUrl else proxiedUrl) ?: return@launch
+            usingDirect = direct
             replaceItem(playerController, url, ticket)
         }
     }
@@ -810,7 +841,7 @@ private class PlayerSession(
         val avPlayer = playerController.player ?: return
         flushActiveProgress(urgent = false, triggerFlush = false)
         val seconds = CMTimeGetSeconds(avPlayer.currentTime())
-        val positionMs = if (seconds.isFinite() && seconds > 0.0) (seconds * 1_000.0).roundToLong() else 0L
+        val positionMs = if (seconds.isFinite() && seconds > 0.0) (seconds * 1_000.0).roundToLong() else startHintMs
         val playing = avPlayer.rate > 0f || avPlayer.timeControlStatus != AVPlayerTimeControlStatusPaused
         val item = AVPlayerItem.playerItemWithAsset(AVURLAsset.URLAssetWithURL(url, options = null))
         val center = NSNotificationCenter.defaultCenter
@@ -955,6 +986,9 @@ private class PlayerSession(
         const val MAX_SUBTITLES = 6
         const val EXTERNAL_RETURN_DELAY_MS = 8_000L
         const val ADJACENT_BACKGROUND_MS = 20_000L
+
+        /** 直接放卡住多久就改回本机地址。 */
+        const val DIRECT_STALL_MS = 8_000L
         val AIRPLAY_EXTENSIONS = setOf("mp4", "m4v", "mov")
     }
 }

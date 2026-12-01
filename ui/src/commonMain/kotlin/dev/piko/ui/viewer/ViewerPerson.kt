@@ -15,9 +15,14 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.SortByAlpha
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.UnfoldLess
+import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -69,6 +74,8 @@ fun ViewerPersonScreen(
     var onlySubtitled by rememberSaveable(personId) { mutableStateOf(false) }
     var editing by remember(personId) { mutableStateOf<Editing?>(null) }
     var joined by remember(personId) { mutableStateOf(false) }
+    // 正在选视频；null 是没在选
+    var picked by remember(personId) { mutableStateOf<Set<String>?>(null) }
     val person = state.index?.person(personId)
     // 并到别人那里以后，这一页就没有了
     LaunchedEffect(joined, person == null) { if (joined && person == null) onBack() }
@@ -79,12 +86,14 @@ fun ViewerPersonScreen(
             if (data.people.state.value.index == null) data.refreshPeople()
             val now = data.people.state.value.index?.person(personId)
                 ?: throw LoadFailure(data.people.state.value.problem ?: LoadProblem.GONE)
-            if (videos == null) videos = data.people.savedVideos(now)
-            videos = data.people.freshVideos(now)
+            if (videos == null || attempt == 0) data.people.knownVideos(now)?.let { videos = it }
+            if (attempt > 0 || videos == null || data.people.needsCheck(now)) videos = data.people.freshVideos(now)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            problem = data.failed(e)
+            val failed = data.failed(e)
+            // 索引里写着的已经摆出来了，没核对成不打扰；人点了重试才说
+            if (videos == null || attempt > 0) problem = failed
         }
     }
     val index = state.index
@@ -107,8 +116,40 @@ fun ViewerPersonScreen(
         key = "edit",
     )
     val editable = index?.editable == true && person != null && !person.isDraft
-    if (index != null) EditPanels(data, index, editing, onChange = { editing = it }, onJoined = { joined = true })
-    PikoScaffold(topBar = { PikoTopBar(title = person?.name ?: personName, onBackClick = onBack, actions = if (editable) listOf(star, edit) else listOf(star)) }) { padding ->
+    if (index != null) {
+        EditPanels(data, index, editing, onChange = { editing = it }, onJoined = { joined = true }, onRemoving = { picked = null })
+    }
+    val select = iconBarItem(
+        icon = Icons.Outlined.Checklist,
+        label = tr("选择", "Select", "選択", "선택", "選擇"),
+        onClick = { picked = emptySet() },
+        priority = PinnedPriority,
+        key = "select",
+    )
+    val chosen = picked
+    val bar = when {
+        chosen != null -> listOf(
+            iconBarItem(
+                icon = Icons.Outlined.SelectAll,
+                label = tr("全选", "Select all", "すべて選択", "모두 선택", "全選"),
+                onClick = { picked = all.orEmpty().mapTo(mutableSetOf()) { it.id } },
+                priority = PinnedPriority,
+                key = "all",
+            ),
+            iconBarItem(
+                icon = Icons.Outlined.Delete,
+                label = tr("移到待删除", "Move to _待删除", "_待删除 に移動", "_待删除로 이동", "移到待刪除"),
+                onClick = { editing = Editing.Remove(all.orEmpty().filter { it.id in chosen }) },
+                priority = PinnedPriority,
+                destructive = true,
+                enabled = chosen.isNotEmpty(),
+                key = "remove",
+            ),
+        )
+        else -> listOfNotNull(star, select.takeIf { !all.isNullOrEmpty() }, edit.takeIf { editable })
+    }
+    val title = if (chosen != null) tr("已选 ${chosen.size} 个", "${chosen.size} selected", "${chosen.size} 件選択", "${chosen.size}개 선택", "已選 ${chosen.size} 個") else person?.name ?: personName
+    PikoScaffold(topBar = { PikoTopBar(title = title, onBackClick = { if (chosen != null) picked = null else onBack() }, actions = bar) }) { padding ->
         val failed = problem
         if (all == null) {
             if (failed != null) ProblemPage(failed, padding, retry) else FullScreenLoading(Modifier.padding(padding))
@@ -157,8 +198,9 @@ fun ViewerPersonScreen(
                 Poster(
                     card,
                     progress = history.progressOf(file.id),
-                    onLongClick = if (editable) ({ editing = Editing.Video(file, person) }) else null,
-                ) { play(file) }
+                    selected = chosen?.let { file.id in it },
+                    onLongClick = { if (chosen == null) editing = Editing.Video(file, person?.takeIf { editable }) },
+                ) { if (chosen != null) picked = if (file.id in chosen) chosen - file.id else chosen + file.id else play(file) }
             }
         }
     }
@@ -178,6 +220,8 @@ private fun startAt(shown: List<FileStat>, history: List<Watched>): Pair<FileSta
 private fun videoSorts() = listOf(
     Triple(VideoSort.NEW, tr("新的在前", "Newest first", "新しい順", "최신순", "新的在前"), Icons.Outlined.ArrowDownward),
     Triple(VideoSort.OLD, tr("旧的在前", "Oldest first", "古い順", "오래된 순", "舊的在前"), Icons.Outlined.ArrowUpward),
+    Triple(VideoSort.LARGE, tr("大的在前", "Largest first", "大きい順", "큰 순", "大的在前"), Icons.Outlined.UnfoldMore),
+    Triple(VideoSort.SMALL, tr("小的在前", "Smallest first", "小さい順", "작은 순", "小的在前"), Icons.Outlined.UnfoldLess),
     Triple(VideoSort.NAME, tr("按名字", "By name", "名前順", "이름순", "按名字"), Icons.Outlined.SortByAlpha),
 )
 
@@ -186,7 +230,7 @@ internal suspend fun playlistOf(data: ViewerData, file: FileStat, person: String
     val index = data.people.state.value.index
     val owner = index?.person(person) ?: index?.withVideo(file.id) ?: return "" to listOf(file)
     val videos = try {
-        data.people.savedVideos(owner) ?: data.people.freshVideos(owner)
+        data.people.knownVideos(owner) ?: data.people.freshVideos(owner)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

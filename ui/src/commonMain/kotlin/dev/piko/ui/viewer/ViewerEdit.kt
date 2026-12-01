@@ -10,12 +10,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MergeType
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PersonOff
 import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Icon
@@ -50,6 +53,7 @@ import dev.piko.ui.components.PikoDialogConfirm
 import dev.piko.ui.components.PikoSheet
 import dev.piko.ui.components.PikoTextField
 import dev.piko.ui.components.SheetAction
+import dev.piko.ui.components.toReadableSize
 import io.github.nihildigit.pikpak.FileStat
 
 /** 正在改什么。 */
@@ -64,6 +68,14 @@ internal sealed interface Editing {
 
     /** 归到谁；[move] 是从 [from] 那里拿掉。 */
     class Put(val file: FileStat, val from: Person?, val move: Boolean) : Editing
+
+    /** 移到“_待删除”。 */
+    class Remove(val files: List<FileStat>) : Editing
+
+    /** 不要这个人了：只去掉，还是连视频。 */
+    class DropPerson(val person: Person) : Editing
+    class HidePerson(val person: Person) : Editing
+    class RemovePerson(val person: Person) : Editing
     data object Log : Editing
     class Undo(val edit: DoneEdit) : Editing
 }
@@ -71,13 +83,27 @@ internal sealed interface Editing {
 /** 电脑上的程序会读改动才能改。 */
 internal val PeopleIndex.editable: Boolean get() = edits != null && !fromFolders
 
-/** 手动改人物的各个面板。只改索引里显示的，不动网盘里的视频和文件夹。[onJoined] 是这个人已经并到别人那里。 */
+/**
+ * 手动改人物的各个面板。改名、归类只改索引里显示的；“移到待删除”才动网盘里的视频。
+ * [onJoined] 是这个人以后不在了（并到别人那里、去掉了）；[onRemoving] 是开始移走视频。
+ */
 @Composable
-internal fun EditPanels(data: ViewerData, index: PeopleIndex, editing: Editing?, onChange: (Editing?) -> Unit, onJoined: () -> Unit = {}) {
+internal fun EditPanels(
+    data: ViewerData,
+    index: PeopleIndex,
+    editing: Editing?,
+    onChange: (Editing?) -> Unit,
+    onJoined: () -> Unit = {},
+    onRemoving: () -> Unit = {},
+) {
     val services = LocalPikoServices.current
     val close = { onChange(null) }
     fun send(kind: EditKind, person: String = "", into: String = "", name: String = "", video: String = "", undo: String = "") {
         data.change(kind, person, into, name, video, undo) { problem -> services.postAppNotice(problem ?: sentNotice()) }
+    }
+    fun remove(ids: List<String>) {
+        services.postAppNotice(tr("正在移到待删除…", "Moving to _待删除…", "_待删除 に移動中…", "_待删除로 옮기는 중…", "正在移到待刪除…"))
+        data.removeVideos(ids) { result -> services.postAppNotice(result.text) }
     }
     when (editing) {
         null -> Unit
@@ -89,9 +115,98 @@ internal fun EditPanels(data: ViewerData, index: PeopleIndex, editing: Editing?,
                 SheetAction(Icons.Outlined.Edit, tr("改名", "Rename", "名前を変更", "이름 변경", "改名"), { onChange(Editing.Rename(editing.person)) }),
                 SheetAction(Icons.Outlined.MergeType, tr("并到另一个人", "Merge into someone else", "別の人物に統合", "다른 인물에 합치기", "併到另一個人"), { onChange(Editing.Join(editing.person)) }),
                 SheetAction(Icons.Outlined.History, tr("改动记录", "Change log", "変更履歴", "변경 기록", "改動記錄"), { onChange(Editing.Log) }),
+                SheetAction(Icons.Outlined.PersonOff, tr("删除人物…", "Delete person…", "人物を削除…", "인물 삭제…", "刪除人物…"), { onChange(Editing.DropPerson(editing.person)) }, destructive = true),
             ),
             onDismiss = close,
         )
+        is Editing.DropPerson -> ItemDetailsSheet(
+            title = tr("删除「${editing.person.name}」", "Delete “${editing.person.name}”", "「${editing.person.name}」を削除", "'${editing.person.name}' 삭제", "刪除「${editing.person.name}」"),
+            headerIcon = { Icon(Icons.Outlined.PersonOff, contentDescription = null, modifier = Modifier.padding(8.dp)) },
+            actions = buildList {
+                if (index.can(EditKind.HIDE)) {
+                    add(SheetAction(Icons.Outlined.PersonOff, tr("只从人物里去掉，视频不动", "Only remove the person; keep the videos", "人物だけ外す（動画は残す）", "인물만 제거(동영상 유지)", "只從人物裡去掉，影片不動"), { onChange(Editing.HidePerson(editing.person)) }))
+                }
+                add(SheetAction(Icons.Outlined.DeleteSweep, tr("连视频一起移到待删除", "Also move the videos to _待删除", "動画も _待删除 に移動", "동영상도 _待删除로 이동", "連影片一起移到待刪除"), { onChange(Editing.RemovePerson(editing.person)) }, destructive = true))
+            },
+            onDismiss = close,
+        )
+        is Editing.HidePerson -> PikoDialog(
+            onDismissRequest = close,
+            title = { Text(tr("去掉「${editing.person.name}」？", "Remove “${editing.person.name}”?", "「${editing.person.name}」を外しますか？", "'${editing.person.name}'을(를) 제거할까요?", "去掉「${editing.person.name}」？")) },
+            text = { Text(tr("人物里不再列，以后新来的视频也不列在这个人下面。网盘里的视频不动，可以在改动记录里撤回。", "The person is no longer listed, also for new videos. Files stay where they are. You can undo this in the change log.", "今後の動画も含めて表示されなくなります。ファイルは移動しません。変更履歴から元に戻せます。", "앞으로 추가되는 동영상도 이 인물 아래에 표시되지 않습니다. 파일은 그대로이며 변경 기록에서 되돌릴 수 있습니다.", "人物裡不再列，以後新來的影片也不列在這個人下面。網盤裡的影片不動，可以在改動記錄裡撤回。")) },
+            confirmButton = {
+                PikoDialogConfirm(tr("去掉", "Remove", "外す", "제거", "去掉"), onClick = {
+                    close()
+                    onJoined()
+                    send(EditKind.HIDE, person = editing.person.id)
+                }, destructive = true)
+            },
+            dismissButton = { Cancel(close) },
+        )
+        is Editing.RemovePerson -> {
+            val person = editing.person
+            // 还有别的人物的视频留着，免得从别人那里一起没了
+            val shared = remember(index, person) {
+                val others = index.people.filter { it.id != person.id }.flatMapTo(HashSet()) { it.videoIds }
+                person.videoIds.filter { it in others }.toSet()
+            }
+            val own = person.videoIds.filter { it !in shared }
+            val bytes = own.sumOf { index.files[it]?.size ?: 0L }
+            PikoDialog(
+                onDismissRequest = close,
+                title = { Text(tr("移走 ${own.size} 个视频？", "Move ${own.size} videos?", "動画 ${own.size} 件を移動しますか？", "동영상 ${own.size}개를 옮길까요?", "移走 ${own.size} 個影片？")) },
+                text = {
+                    Text(
+                        listOfNotNull(
+                            tr(
+                                "「${person.name}」的 ${own.size} 个视频${if (bytes > 0) "（${bytes.toReadableSize()}）" else ""}连字幕移到网盘的“_待删除”。不会永久删除，可以在文件里移回来。",
+                                "${own.size} videos of “${person.name}”${if (bytes > 0) " (${bytes.toReadableSize()})" else ""} and their subtitles move to _待删除. Nothing is deleted for good.",
+                                "「${person.name}」の動画 ${own.size} 件${if (bytes > 0) "（${bytes.toReadableSize()}）" else ""}と字幕を _待删除 に移動します。完全には削除されません。",
+                                "'${person.name}'의 동영상 ${own.size}개${if (bytes > 0) "(${bytes.toReadableSize()})" else ""}와 자막을 _待删除로 옮깁니다. 영구 삭제되지 않습니다.",
+                                "「${person.name}」的 ${own.size} 個影片${if (bytes > 0) "（${bytes.toReadableSize()}）" else ""}連字幕移到網盤的「_待删除」。不會永久刪除，可以在檔案裡移回來。",
+                            ),
+                            if (shared.isEmpty()) null else tr("另外 ${shared.size} 个还有别的人物，视频留着。", "${shared.size} more also belong to someone else and stay.", "ほかの人物の ${shared.size} 件は残します。", "다른 인물에도 속한 ${shared.size}개는 남습니다.", "另外 ${shared.size} 個還有別的人物，影片留著。"),
+                        ).joinToString("\n\n"),
+                    )
+                },
+                confirmButton = {
+                    PikoDialogConfirm(tr("移到待删除", "Move", "移動", "이동", "移到待刪除"), onClick = {
+                        close()
+                        onJoined()
+                        onRemoving()
+                        if (shared.isNotEmpty() && index.can(EditKind.HIDE)) send(EditKind.HIDE, person = person.id)
+                        remove(own)
+                    }, destructive = true, enabled = own.isNotEmpty())
+                },
+                dismissButton = { Cancel(close) },
+            )
+        }
+        is Editing.Remove -> {
+            val bytes = editing.files.sumOf { it.sizeBytes.coerceAtLeast(0) }
+            PikoDialog(
+                onDismissRequest = close,
+                title = { Text(if (editing.files.size == 1) tr("移到待删除？", "Move to _待删除?", "_待删除 に移動しますか？", "_待删除로 옮길까요?", "移到待刪除？") else tr("移走 ${editing.files.size} 个视频？", "Move ${editing.files.size} videos?", "動画 ${editing.files.size} 件を移動しますか？", "동영상 ${editing.files.size}개를 옮길까요?", "移走 ${editing.files.size} 個影片？")) },
+                text = {
+                    Text(
+                        tr(
+                            "${if (editing.files.size == 1) editing.files.first().name else "这 ${editing.files.size} 个视频"}（${bytes.toReadableSize()}）连字幕移到网盘的“_待删除”，在所有人物里都不再列。不会永久删除，可以在文件里移回来。",
+                            "${if (editing.files.size == 1) editing.files.first().name else "${editing.files.size} videos"} (${bytes.toReadableSize()}) and subtitles move to _待删除 and are no longer listed under anyone. Nothing is deleted for good.",
+                            "${if (editing.files.size == 1) editing.files.first().name else "動画 ${editing.files.size} 件"}（${bytes.toReadableSize()}）と字幕を _待删除 に移動します。完全には削除されません。",
+                            "${if (editing.files.size == 1) editing.files.first().name else "동영상 ${editing.files.size}개"}(${bytes.toReadableSize()})와 자막을 _待删除로 옮깁니다. 영구 삭제되지 않습니다.",
+                            "${if (editing.files.size == 1) editing.files.first().name else "這 ${editing.files.size} 個影片"}（${bytes.toReadableSize()}）連字幕移到網盤的「_待删除」，在所有人物裡都不再列。不會永久刪除，可以在檔案裡移回來。",
+                        ),
+                    )
+                },
+                confirmButton = {
+                    PikoDialogConfirm(tr("移到待删除", "Move", "移動", "이동", "移到待刪除"), onClick = {
+                        close()
+                        onRemoving()
+                        remove(editing.files.map { it.id })
+                    }, destructive = true)
+                },
+                dismissButton = { Cancel(close) },
+            )
+        }
         is Editing.Rename -> RenameDialog(index, editing.person, close) { name ->
             close()
             if (index.people.any { it.name == name && it.id != editing.person.id }) onJoined()
@@ -131,13 +246,14 @@ internal fun EditPanels(data: ViewerData, index: PeopleIndex, editing: Editing?,
             headerIcon = { Icon(Icons.Outlined.Videocam, contentDescription = null, modifier = Modifier.padding(8.dp)) },
             actions = buildList {
                 val from = editing.from
-                add(SheetAction(Icons.Outlined.DriveFileMove, tr("归到另一个人", "Move to another person", "別の人物に移す", "다른 인물로 옮기기", "歸到另一個人"), { onChange(Editing.Put(editing.file, from, move = true)) }))
+                if (index.editable) add(SheetAction(Icons.Outlined.DriveFileMove, tr("归到另一个人", "Move to another person", "別の人物に移す", "다른 인물로 옮기기", "歸到另一個人"), { onChange(Editing.Put(editing.file, from, move = true)) }))
                 if (from != null) {
                     add(SheetAction(Icons.Outlined.PersonAdd, tr("也算到另一个人", "Also list under another person", "別の人物にも追加", "다른 인물에도 추가", "也算到另一個人"), { onChange(Editing.Put(editing.file, from, move = false)) }))
                     add(SheetAction(Icons.Outlined.PersonRemove, tr("从「${from.name}」拿掉", "Remove from “${from.name}”", "「${from.name}」から外す", "'${from.name}'에서 빼기", "從「${from.name}」拿掉"), {
                         send(EditKind.TAKE, person = from.id, video = editing.file.id)
                     }))
                 }
+                add(SheetAction(Icons.Outlined.Delete, tr("移到待删除…", "Move to _待删除…", "_待删除 に移動…", "_待删除로 이동…", "移到待刪除…"), { onChange(Editing.Remove(listOf(editing.file))) }, destructive = true))
             },
             onDismiss = close,
         )
@@ -166,6 +282,13 @@ internal fun EditPanels(data: ViewerData, index: PeopleIndex, editing: Editing?,
         )
     }
 }
+
+private val ViewerData.Removal.text: String
+    get() = when {
+        problem == null -> tr("已移走 $moved 个，在“_待删除”里", "Moved $moved to _待删除", "$moved 件を _待删除 に移動しました", "$moved 개를 _待删除로 옮겼습니다", "已移走 $moved 個，在「_待删除」裡")
+        moved == 0 -> tr("没有移走：$problem", "Nothing moved: $problem", "移動できませんでした：$problem", "옮기지 못했습니다: $problem", "沒有移走：$problem")
+        else -> tr("移走 $moved 个，还有 $left 个没移：$problem", "Moved $moved, $left left: $problem", "$moved 件を移動、残り $left 件：$problem", "$moved 개 이동, $left 개 남음: $problem", "移走 $moved 個，還有 $left 個沒移：$problem")
+    }
 
 private fun sentNotice(): String = tr("已改，电脑一两分钟内读到", "Changed. The computer reads it within a minute or two", "変更しました。パソコンが1～2分で読み取ります", "변경했습니다. 컴퓨터가 1~2분 안에 읽습니다", "已改，電腦一兩分鐘內讀到")
 
@@ -295,6 +418,7 @@ private fun describe(kind: EditKind, from: String, to: String): String = when (k
         else -> tr("视频：$from → $to", "Video: $from → $to", "動画：$from → $to", "동영상: $from → $to", "影片：$from → $to")
     }
     EditKind.TAKE -> tr("视频从 $from 拿掉", "Video removed from $from", "動画を $from から外す", "동영상을 $from 에서 뺌", "影片從 $from 拿掉")
+    EditKind.HIDE -> tr("去掉人物：$from", "Person removed: $from", "人物を外す：$from", "인물 제거: $from", "去掉人物：$from")
     EditKind.PICTURE -> tr("海报", "Picture", "画像", "이미지", "海報")
     EditKind.UNDO -> tr("撤回一条", "Undo", "元に戻す", "되돌리기", "撤回一條")
 }

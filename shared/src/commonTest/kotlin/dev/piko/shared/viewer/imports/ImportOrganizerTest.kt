@@ -149,7 +149,7 @@ class ImportOrganizerTest {
     private fun job() = ImportJob("j", "magnet:?", 0, name = "t")
 
     @Test
-    fun `the same file is put with the things to delete, without asking`() = runBlocking {
+    fun `the same file is put with the things to delete， without asking`() = runBlocking {
         for (cloud in listOf(coded(size = 2_000_000_000, hash = "B".repeat(40)), coded(size = 2_000_000_000, hash = ""))) {
             val job = job()
             ImportOrganizer(cloud, rules).run(job)
@@ -225,7 +225,7 @@ class ImportOrganizerTest {
     }
 
     @Test
-    fun `a missing download is said so, and two folders of one name stop it`() = runBlocking {
+    fun `a missing download is said so， and two folders of one name stop it`() = runBlocking {
         assertFailsWith<ImportProblem> { ImportOrganizer(FakeCloud().apply { folder(IMPORT_ROOT) }, rules).run(job()) }
         val cloud = FakeCloud().apply {
             put("/_导入中/t/QXZA-557.mp4")

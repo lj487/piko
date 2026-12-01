@@ -133,6 +133,13 @@ class PeopleEditsTest {
     }
 
     @Test
+    fun `a person who was removed is not listed and the videos stay with the others`() {
+        val shown = index.with(listOf(edit(EditKind.HIDE, "a")))
+        assertEquals(mapOf("Bea" to listOf("b1", "a2"), "未命名人物3" to listOf("u1")), shown.map())
+        assertEquals("""{"i":"edit0001","t":1800000000,"o":"hide","p":"a"}""", editJson(PeopleEdit("edit0001", 1_800_000_000, EditKind.HIDE, person = "a")).toString())
+    }
+
+    @Test
     fun `an edit the index already has is not shown twice`() {
         val read = assertNotNull(parsePeopleIndex(text))
         assertEquals("Amy", read.with(listOf(edit(EditKind.NAME, "a", name = "Old", id = "e2"))).people.single().name)

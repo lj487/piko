@@ -74,6 +74,11 @@ class ViewerDataTest {
         assertEquals(listOf("1", "3", "2"), arrangeVideos(videos, VideoSort.OLD).map { it.id })
         assertEquals(listOf("2", "1", "3"), arrangeVideos(videos, VideoSort.NAME).map { it.id })
         assertEquals(listOf("3", "1"), arrangeVideos(videos, onlyUnwatched = true) { it == "2" }.map { it.id })
+        val sized = listOf(video("1").copy(size = "5"), video("2").copy(size = "900"), video("3").copy(size = "40"))
+        assertEquals(listOf("2", "3", "1"), arrangeVideos(sized, VideoSort.LARGE).map { it.id })
+        assertEquals(listOf("1", "3", "2"), arrangeVideos(sized, VideoSort.SMALL).map { it.id })
+        val moved = listOf(video("1", "a", "2026-09-09").copy(createdTime = "2026-01-01"), video("2", "b", "2026-02-02").copy(createdTime = "2026-02-02"))
+        assertEquals(listOf("2", "1"), arrangeVideos(moved).map { it.id }, "移动过的不该跑到最前")
         assertEquals(listOf("1"), arrangeVideos(videos, onlySubtitled = true, subtitled = setOf("1")).map { it.id })
         assertEquals(3, arrangeVideos(videos, onlySubtitled = true, subtitled = null).size)
     }
@@ -95,6 +100,112 @@ class ViewerDataTest {
         val old = parsePeopleIndex("""{"version":1,"people":[{"id":"a","name":"甲","videos":["v"]}]}""")!!
         assertEquals(setOf(PersonKind.OTHER), old.people.single().kinds)
         assertTrue(old.kinds.isEmpty() && old.recent.isEmpty() && old.subtitled == null)
+    }
+
+    private val hash = "0123456789ABCDEF0123456789ABCDEF01234567"
+    private val listed = index(extra = ""","recent":["v1"],"ops":["name","hide"],"edits":[],"files":{"v1":["片 1.mp4",1234,"2026-11-30T01:02:03","$hash"],"v2":["x"],"v3":"odd"}""")
+
+    @Test
+    fun `videos written in the index are shown without asking the drive`() {
+        val read = parsePeopleIndex(listed)!!
+        assertEquals(setOf("v1"), read.files.keys)
+        val file = read.file("v1")!!
+        assertEquals("片 1.mp4" to 1234L, file.name to file.sizeBytes)
+        assertEquals("2026-11-30T01:02:03" to hash, file.createdTime to file.hash)
+        assertTrue(file.thumbnailLink.startsWith("https://") && hash in file.thumbnailLink && !file.isFolder && !file.trashed)
+        assertEquals(null, read.file("v2"))
+        assertTrue(read.can(EditKind.HIDE) && !read.can(EditKind.JOIN))
+        assertFalse(parsePeopleIndex(index())!!.can(EditKind.HIDE), "旧的程序不认得")
+        val changed = read.changed(people = emptyList())
+        assertTrue(changed.files.keys == read.files.keys && changed.ops == read.ops && changed.edits == read.edits)
+    }
+
+    @Test
+    fun `a person's page opens from the index and asks the drive at most every ten minutes`() = runBlocking {
+        var now = 1_000_000_000L
+        val one = listed.replace("[\"v1\",\"v2\"]", "[\"v1\"]")
+        val drive = Drive().apply { answer = { loaded(text = one) } }
+        val people = store(Memory(), drive) { now }
+        people.open("me@x")
+        val person = people.state.value.index!!.person("a")!!
+        assertEquals(listOf("v1"), people.knownVideos(person)?.map { it.id })
+        assertTrue(people.needsCheck(person))
+        people.freshVideos(person)
+        assertFalse(people.needsCheck(person))
+        now += 11 * 60_000
+        assertTrue(people.needsCheck(person))
+        people.loadCovers()
+        assertEquals(emptyList(), drive.fetched, "索引里写着指纹的封面不用问")
+    }
+
+    @Test
+    fun `one batch of covers that fails does not lose the others`() = runBlocking {
+        val many = (1..150).joinToString(",") { """{"id":"p$it","name":"n$it","videos":["v$it"]}""" }
+        val problems = mutableListOf<LoadProblem>()
+        var calls = 0
+        val people = PeopleStore(
+            cache = Memory(),
+            now = { 1_000_000_000 },
+            load = { loaded(text = """{"version":1,"updated":"x","people":[$many]}""") },
+            videos = { emptyList() },
+            files = { ids -> if (++calls == 1) throw IOException("slow") else ids.map { video(it).copy(thumbnailLink = "https://t/$it") } },
+            onProblem = { problems += it },
+        )
+        people.open("me@x")
+        people.loadCovers()
+        assertEquals(50, people.coverLinks.value.size)
+        assertEquals(listOf(LoadProblem.OFFLINE), problems)
+        people.loadCovers()
+        assertEquals(150, people.coverLinks.value.size, "没问到的那批下次再问")
+    }
+
+    // --- 移到待删除 ---
+
+    private fun viewer(kept: Memory, people: String, moveAway: suspend (List<String>) -> Result<Unit>, now: () -> Long = { 1_800_000_000_000 }): ViewerData {
+        val cache = Memory()
+        cache.files[PeopleStore.indexKey("me")] = "people-1.json\n$people"
+        return ViewerData(cache, kept, CoroutineScope(Dispatchers.Unconfined), client = { null }, repository = { error("no") }, now = now, moveAway = moveAway)
+    }
+
+    private val two = """{"version":1,"updated":"2026","people":[{"id":"a","name":"甲","videos":["v1","v2"]},{"id":"b","name":"乙","videos":["v2","v3"]}],"recent":["v1","v3"]}"""
+
+    private fun shown(data: ViewerData) = data.people.state.value.index!!.let { it.people.associate { p -> p.id to p.videoIds } to it.recent }
+
+    @Test
+    fun `what was moved away is no longer listed, also after a restart`() = runBlocking {
+        val kept = Memory()
+        val asked = mutableListOf<List<String>>()
+        val data = viewer(kept, two, { asked += it; Result.success(Unit) })
+        data.open("me")
+        data.people.open("me")
+        val result = data.remove(listOf("v1", "v2", "v1"))
+        assertEquals(Triple(2, 0, null), Triple(result.moved, result.left, result.problem))
+        assertEquals(listOf(listOf("v1", "v2")), asked)
+        assertEquals(mapOf("b" to listOf("v3")) to listOf("v3"), shown(data))
+        val again = viewer(kept, two, { Result.success(Unit) })
+        again.open("me")
+        again.people.open("me")
+        assertEquals(mapOf("b" to listOf("v3")) to listOf("v3"), shown(again))
+        again.gone.settle(parsePeopleIndex("""{"version":1,"people":[{"id":"b","name":"乙","videos":["v2"]}]}""")!!)
+        assertEquals(setOf("v2"), again.gone.flow.value.keys, "索引里已经没有的不再记")
+        val later = viewer(kept, two, { Result.success(Unit) }, now = { 1_800_000_000_000 + 4L * 24 * 3600 * 1000 })
+        later.open("me")
+        assertTrue(later.gone.flow.value.isEmpty(), "太久的不再藏着")
+    }
+
+    @Test
+    fun `moving away goes in batches and stops at the first failure`() = runBlocking {
+        val many = (1..120).joinToString(",") { "\"v$it\"" }
+        var calls = 0
+        val data = viewer(Memory(), """{"version":1,"people":[{"id":"a","name":"甲","videos":[$many]}]}""", {
+            if (++calls == 2) Result.failure(ViewOnlyException("没有删除：测试")) else Result.success(Unit)
+        })
+        data.open("me")
+        data.people.open("me")
+        val result = data.remove((1..120).map { "v$it" })
+        assertEquals(listOf<Any?>(50, 70, "没有删除：测试"), listOf<Any?>(result.moved, result.left, result.problem))
+        assertEquals(2, calls)
+        assertEquals(70, data.people.state.value.index!!.people.single().videoIds.size)
     }
 
     @Test

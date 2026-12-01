@@ -6,6 +6,7 @@ import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -55,6 +57,7 @@ class ViewerData(
     tools: PictureTools? = null,
     secrets: ViewerSecrets? = null,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val moveAway: suspend (List<String>) -> Result<Unit> = { repository().trash(it) },
 ) {
     private val opening = Mutex()
     val problems = ViewerProblems(now)
@@ -72,6 +75,9 @@ class ViewerData(
     /** 电脑不在时手机自己做的事。 */
     val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets) { problem -> problems.note(problem.code) } }
 
+    /** 在这台手机上移走、索引还没更新的视频。 */
+    val gone = GoneVideos(kept, now)
+
     /** 手动改的人物，等电脑读。 */
     val edits = PeopleEdits(kept, now) { edit ->
         signedIn().sendEdit(ViewerMode.gate ?: throw ViewOnlyException(), edit)
@@ -84,33 +90,72 @@ class ViewerData(
         settings.open(account)
         history.open(account)
         edits.open(account)
+        gone.open(account)
         people.edited(edits.pending.value)
+        people.dropped(gone.flow.value.keys)
         work?.open(account)
     }
 
-    suspend fun refreshPeople(force: Boolean = false) {
-        val account = client()?.account ?: return
+    /** 索引有几 MB，读它、摆它都不占界面那条线。 */
+    suspend fun refreshPeople(force: Boolean = false) = withContext(Dispatchers.Default) {
+        val account = client()?.account ?: return@withContext
         open(account)
         people.open(account, force)
-        people.state.value.index?.edits?.let { edits.settle(it) }
+        val state = people.state.value
+        state.index?.edits?.let { edits.settle(it) }
+        state.plain?.takeIf { !it.fromFolders && state.checkedAt > 0 }?.let { gone.settle(it) }
         people.edited(edits.pending.value)
+        people.dropped(gone.flow.value.keys)
         people.loadCovers()
-        background()
+        background(force)
     }
 
     private var busy: Job? = null
+    private var workedAt = 0L
 
-    /** 人物先显示出来，这些在后面慢慢做；上一轮没做完就不再开一轮。 */
-    private fun background() {
+    /** 人物先显示出来，这些在后面慢慢做；上一轮没做完就不再开一轮，没隔够久也不开：切来切去不该一直忙。 */
+    private fun background(force: Boolean) {
         val work = work ?: return
         if (busy?.isActive == true) return
-        busy = scope.launch {
+        if (!force && now() - workedAt < WORK_GAP) return
+        workedAt = now()
+        busy = scope.launch(Dispatchers.Default) {
             work.refresh()
             people.loadCovers()
             work.imports.tick()
             work.makePictures()
             people.loadCovers()
         }
+    }
+
+    /** 移到“_待删除”的结果。[problem] 是没移完的原因。 */
+    class Removal(val moved: Int, val left: Int, val problem: String?)
+
+    /**
+     * 把这些视频（连它们自己的字幕）移到“_待删除”，移走的马上不列。一批一批移，中间出错就停，已经移走的算数。
+     * 不随界面结束。
+     */
+    fun removeVideos(ids: List<String>, done: (Removal) -> Unit) {
+        scope.launch(Dispatchers.Default) { done(remove(ids)) }
+    }
+
+    internal suspend fun remove(ids: List<String>): Removal {
+        val wanted = ids.distinct()
+        var moved = 0
+        var problem: String? = null
+        for (batch in wanted.chunked(REMOVE_BATCH)) {
+            val failure = moveAway(batch).exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            if (failure != null) {
+                problem = (failure as? ViewOnlyException)?.errorDescription ?: failed(failure).label
+                break
+            }
+            moved += batch.size
+            gone.add(batch)
+            people.dropped(gone.flow.value.keys)
+        }
+        people.loadCovers()
+        return Removal(moved, wanted.size - moved, problem)
     }
 
     /** 改一条：发给电脑，手机上马上照着显示。发不出去抛出来，什么也没改。 */
@@ -171,6 +216,7 @@ class ViewerData(
         }
         appendLine("索引写于 ${index?.updatedText?.filter { it.isDigit() || it in "-: T" }.orEmpty().ifBlank { "不明" }}")
         appendLine("上次核对 ${if (state.checkedAt > 0) time(state.checkedAt) else "还没有"}；现在的问题 ${state.problem?.code ?: "无"}")
+        appendLine("索引写着的视频 ${index?.files?.size ?: 0}；刚移走 ${gone.flow.value.size}")
         appendLine("有海报 ${index?.posters?.size ?: 0}；最近添加 ${index?.recent?.size ?: 0}；有字幕 ${index?.subtitled?.size ?: "不明"}")
         appendLine("手动改动 ${index?.edits?.let { "${it.size} 条，没对上 ${it.count { e -> e.state == DoneEdit.State.FAILED }}" } ?: "电脑还不会读"}；等电脑读 ${edits.pending.value.size}")
         work?.let { w ->
@@ -182,6 +228,11 @@ class ViewerData(
         val seen = problems.flow.value
         appendLine("这次打开以后出过的问题 ${seen.size} 个（新的在前）")
         seen.forEach { (at, code) -> appendLine("  ${time(at)} $code") }
+    }
+
+    private companion object {
+        const val WORK_GAP = 10 * 60_000L
+        const val REMOVE_BATCH = 50
     }
 
     private fun time(millis: Long): String = Instant.fromEpochMilliseconds(millis).toString().substringBefore('.')

@@ -854,7 +854,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private func group(_ characteristic: AVMediaCharacteristic) -> AVMediaSelectionGroup? {
-        player?.currentItem?.asset.mediaSelectionGroup(forMediaCharacteristic: characteristic)
+        // 没读好时问会卡住界面
+        guard let item = player?.currentItem, item.status == .readyToPlay else { return nil }
+        return item.asset.mediaSelectionGroup(forMediaCharacteristic: characteristic)
     }
 
     private func subtitleMenu() -> [UIMenuElement] {

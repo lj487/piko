@@ -41,7 +41,7 @@
   iPhone 上由应用自己读 srt、vtt、ass（ass 只取文字）画在系统播放器的叠层上，大小和底色用字幕设置；暂停时有「字幕」按钮，可换一条或关掉。
   画中画和外部播放器里看不到。
 - **播放器**：1.2 起默认用自带播放器，「我的」里关掉就用原版 1.6.0 的系统播放器。原版之后换上的自绘播放器（画面和按钮都在 Compose 里）在真机上打开视频会闪退，原因没查清，这里不用它。
-- **自带播放器**（`iosApp/Piko/PlayerScreen.swift`、`PlayerControls.swift`、`IosOwnPlayer.kt`）：AVPlayerLayer 放画面，按钮、进度条、面板都用 UIKit 画，播放时不经过 Compose。
+- **自带播放器**（`iosApp/Piko/PlayerScreen.swift`、`PlayerControls.swift`、`PlayerParts.swift`、`IosOwnPlayer.kt`）：AVPlayerLayer 放画面，按钮、进度条、面板都用 UIKit 画，播放时不经过 Compose。
   按钮的样子和布局搬自 [VLC for iOS](https://github.com/videolan/vlc-ios)（提交 `04a8a5eb`，GPLv2 或以后的版本与 MPL 2.0 双许可；搬过来的 `PlayerControls.swift` 按 MPL 2.0）：
   中间放停、快退快进、上一个下一个；左下锁屏、固定方向、字幕；右下倍速、画面比例、旋转、更多；右上列表、投屏、小窗。竖屏时进度条在按钮上面，横屏时在两组按钮中间。iOS 26 起是系统的玻璃。
   单击显示或隐藏按钮；双击两侧快退快进（接着点累加）、中间暂停；横划调进度，划到顶上两角取消；左右竖划调亮度、音量（音量是应用里的，亮度关掉时还原）；长按快放，松手恢复；两指张合铺满或完整。

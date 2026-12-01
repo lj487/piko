@@ -168,7 +168,7 @@ final class TransportControls: UIStackView {
     let back = TransportControls.plain("gobackward", 26)
     let play = GlassButton()
     let forward = TransportControls.plain("goforward", 26)
-    let next = TransportControls.plain("forward.end.fill", 20)
+    let following = TransportControls.plain("forward.end.fill", 20)
 
     private static let playSide: CGFloat = 72
     private static let skipSide: CGFloat = 56
@@ -182,7 +182,7 @@ final class TransportControls: UIStackView {
         alignment = .center
         overrideUserInterfaceStyle = .dark
         play.outset = 14
-        for (button, side) in [(previous, Self.endSide), (back, Self.skipSide), (play, Self.playSide), (forward, Self.skipSide), (next, Self.endSide)] as [(UIButton, CGFloat)] {
+        for (button, side) in [(previous, Self.endSide), (back, Self.skipSide), (play, Self.playSide), (forward, Self.skipSide), (following, Self.endSide)] as [(UIButton, CGFloat)] {
             addArrangedSubview(button)
             let width = button.widthAnchor.constraint(equalToConstant: side)
             width.priority = .defaultHigh
@@ -219,7 +219,7 @@ final class TransportControls: UIStackView {
 
     func showEnds(_ shown: Bool) {
         previous.isHidden = !shown
-        next.isHidden = !shown
+        following.isHidden = !shown
         spacing = shown ? 18 : 40
     }
 
@@ -227,7 +227,7 @@ final class TransportControls: UIStackView {
     func setVisible(_ visible: Bool) {
         isUserInteractionEnabled = visible
         accessibilityElementsHidden = !visible
-        for button in [previous, back, forward, next] { button.alpha = visible ? 1 : 0 }
+        for button in [previous, back, forward, following] { button.alpha = visible ? 1 : 0 }
         play.setVisible(visible)
     }
 }

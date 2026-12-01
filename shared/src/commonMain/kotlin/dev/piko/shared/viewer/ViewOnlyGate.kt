@@ -181,7 +181,7 @@ class ViewOnlyGate {
         /** 新建、上传、离线下载都是它，所以请求的内容要一字不差。 */
         const val FILES_PATH = "/drive/v1/files"
         val FILE_ID = Regex("[A-Za-z0-9_-]{1,64}")
-        val PICTURE_NAME = Regex("(?:[0-9A-F]{40}|p[0-9a-f]{16})\\.jpg")
+        val PICTURE_NAME = Regex("(?:[0-9A-F]{40}|p[0-9a-f]{16}(?:-[0-9a-f]{8})?)\\.jpg")
         const val MAX_PICTURE = 2_000_000L
 
         /** 收文件内容的那几台。 */

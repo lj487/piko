@@ -119,4 +119,4 @@ suspend fun PictureTools.peopleIn(url: String, reader: FaceReader, book: FaceBoo
     return if (pictures == 0) null else book.decide(hits)
 }
 
-private fun Picture.pixels(): Pixels? = rgb()?.let { Pixels(width, height, it) }
+internal fun Picture.pixels(): Pixels? = rgb()?.let { Pixels(width, height, it) }

@@ -22,7 +22,7 @@ fun arrangePeople(
     }
     return people
         .filter { kind == null || kind in it.kinds }
-        .filter { wanted.isEmpty() || wanted in plainName(it.name) }
+        .filter { wanted.isEmpty() || wanted in plainName(it.name) || it.also.any { other -> wanted in plainName(other) } }
         .sortedWith(compareBy<Person> { it.id !in favourites }.then(order).thenBy { plainName(it.name) }.thenBy { it.id })
 }
 

@@ -82,7 +82,7 @@ fun PeopleIndex.growing(fresh: List<FreshVideo>): PeopleIndex {
     val grown = people.map { person ->
         val videos = more[person.id]?.sortedByDescending { it.row.created } ?: return@map person
         // 第一个是封面，电脑挑过的不换
-        Person(person.id, person.name, person.avatarHash, (person.videoIds.take(1) + videos.map { it.row.id } + person.videoIds.drop(1)).distinct(), person.folderId, person.kinds, maxOf(person.latest, videos.first().row.created))
+        person.changed(videoIds = (person.videoIds.take(1) + videos.map { it.row.id } + person.videoIds.drop(1)).distinct(), latest = maxOf(person.latest, videos.first().row.created))
     }
     val latest = fresh.sortedByDescending { it.row.created }.map { it.row.id }
     return changed(

@@ -46,6 +46,12 @@ enum class EditKind(val wire: String) {
     /** 手机做好了一张海报或大头照：[PeopleEdit.person] 是视频指纹或人物 id，[PeopleEdit.video] 是图的指纹。不进改动记录。 */
     PICTURE("pic"),
 
+    /** 用户自己挑的大头照：[PeopleEdit.person] 是人物 id，[PeopleEdit.video] 是图的指纹。电脑核对以后换上，以后也不再换。不进改动记录。 */
+    LOOK("look"),
+
+    /** 电脑自己归的：文件名开头是 [PeopleEdit.from] 的归到 [PeopleEdit.to]。手机只能撤回，不会发。 */
+    SAME("same"),
+
     /** 手机认脸认出来的：[PeopleEdit.video] 里有 [PeopleEdit.person]。电脑记下来写进索引，不进改动记录。 */
     FACE("face"),
 
@@ -90,7 +96,7 @@ val Person.isDraft: Boolean get() = id.startsWith(DRAFT)
 private const val DRAFT = "new-"
 
 /** 不改人物怎么显示的。 */
-private val QUIET = setOf(EditKind.PICTURE, EditKind.FACE, EditKind.APART)
+private val QUIET = setOf(EditKind.PICTURE, EditKind.LOOK, EditKind.FACE, EditKind.APART, EditKind.SAME)
 
 private val UNPADDED = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
 private const val MAX_NAME = 60
@@ -188,14 +194,14 @@ private fun List<Person>.with(edit: PeopleEdit): List<Person> {
         }
         EditKind.TAKE -> without(edit.video, edit.person)
         EditKind.HIDE -> filter { it.id != edit.person }
-        EditKind.UNDO, EditKind.PICTURE, EditKind.FACE, EditKind.APART -> this
+        EditKind.UNDO, EditKind.PICTURE, EditKind.LOOK, EditKind.FACE, EditKind.APART, EditKind.SAME -> this
     }
 }
 
 private fun List<Person>.joined(who: Person, into: Person): List<Person> = mapNotNull {
     when {
         it === who -> null
-        it === into -> it.changed(videoIds = (it.videoIds + who.videoIds).distinct(), kinds = it.kinds + who.kinds, latest = maxOf(it.latest, who.latest))
+        it === into -> it.changed(videoIds = (it.videoIds + who.videoIds).distinct(), kinds = it.kinds + who.kinds, latest = maxOf(it.latest, who.latest), also = (it.also + who.name + who.also).distinct())
         else -> it
     }
 }
@@ -203,13 +209,6 @@ private fun List<Person>.joined(who: Person, into: Person): List<Person> = mapNo
 private fun List<Person>.without(video: String, person: String): List<Person> = mapNotNull {
     if (it.id == person && video in it.videoIds) it.changed(videoIds = it.videoIds - video).takeIf { left -> left.videoIds.isNotEmpty() } else it
 }
-
-private fun Person.changed(
-    name: String = this.name,
-    videoIds: List<String> = this.videoIds,
-    kinds: Set<PersonKind> = this.kinds,
-    latest: String = this.latest,
-) = Person(id, name, avatarHash, videoIds, folderId, kinds, latest)
 
 /**
  * 在 [CHANGES_FOLDER] 里建一个空文件夹，名字就是改动。文件夹不在、有重名都拒绝，什么也不建。

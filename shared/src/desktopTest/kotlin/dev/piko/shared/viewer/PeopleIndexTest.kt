@@ -9,6 +9,17 @@ import kotlin.test.assertNull
 
 class PeopleIndexTest {
     @Test
+    fun `other names are only for searching`() {
+        val index = parsePeopleIndex("""{"version":1,"people":[{"id":"p1","name":"Amy","videos":["a"],"also":["some girl","x"]},{"id":"p2","name":"Bea","videos":["b"]}]}""")!!
+        assertEquals(listOf("some girl", "x"), index.people[0].also)
+        assertEquals(emptyList(), index.people[1].also)
+        assertEquals(listOf("p1"), arrangePeople(index.people, "SomeG").map { it.id })
+        assertEquals(listOf("some girl", "x"), index.without(setOf("b")).people.single().also)
+        val joined = index.changed().with(listOf(PeopleEdit("edit01", 1, EditKind.JOIN, person = "p1", into = "p2")))
+        assertEquals(listOf("Amy", "some girl", "x"), joined.people.single().also)
+    }
+
+    @Test
     fun `an index lists the same video under several people`() {
         val index = assertNotNull(
             parsePeopleIndex(

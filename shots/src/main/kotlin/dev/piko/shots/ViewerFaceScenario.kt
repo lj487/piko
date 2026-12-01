@@ -159,16 +159,15 @@ internal fun verifyViewerFaces() {
                 app.click("我的")
                 check(app.pumpUntil { app.hasText("要下载模型，130 MB") }) { app.texts() }
                 shot("1-me")
-                // 自绘播放器：没打开过时只有开关；异常退出过就显示成关着，再打开从头来
+                // 自带播放器默认开着；异常退出过就显示成关着，再打开从头来
                 val settings = ViewerMode.data!!.settings
-                check(app.hasText("自绘播放器（试用）") && !app.hasText("播放器记录")) { app.texts() }
-                settings.change { it.copy(ownPlayer = true) }
+                check(app.hasText("自带播放器")) { app.texts() }
                 check(app.pumpUntil { app.hasText("播放器记录") && app.hasText("17 · mp4 · 打开") }) { app.texts() }
                 shot("1-player")
-                app.click("自绘播放器（试用）")
+                app.click("自带播放器")
                 check(app.pumpUntil { !app.hasText("播放器记录") }) { app.texts() }
                 check(settings.flow.value.ownPlayer && OwnPlayer.guard?.broken?.value == null) { "没有从头来" }
-                app.click("自绘播放器（试用）")
+                app.click("自带播放器")
                 check(app.pumpUntil { !settings.flow.value.ownPlayer }) { "没关掉" }
                 app.settle(1_500)
                 check(env.server.children(changes.id).isEmpty() && File(env.dir, "viewer-faces").list().orEmpty().isEmpty()) { "没充电就自己做了" }

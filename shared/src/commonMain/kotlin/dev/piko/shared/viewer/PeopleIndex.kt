@@ -49,7 +49,19 @@ class Person(
     val kinds: Set<PersonKind> = setOf(PersonKind.OTHER),
     /** 最近一个视频的时间（ISO 8601，只拿来比先后），不知道为空串。 */
     val latest: String = "",
-)
+    /** 还叫什么：并过来的人、归过来的文件名。只给搜索用。 */
+    val also: List<String> = emptyList(),
+) {
+    /** 换掉一部分，别的照旧。 */
+    internal fun changed(
+        name: String = this.name,
+        avatarHash: String = this.avatarHash,
+        videoIds: List<String> = this.videoIds,
+        kinds: Set<PersonKind> = this.kinds,
+        latest: String = this.latest,
+        also: List<String> = this.also,
+    ) = Person(id, name, avatarHash, videoIds, folderId, kinds, latest, also)
+}
 
 /** 索引里写着的一个视频，够摆出来，不用先问网盘。[hash] 是 GCID。 */
 class IndexedVideo(val name: String, val size: Long, val created: String, val hash: String)
@@ -123,7 +135,7 @@ class PeopleIndex(
         val left = people.mapNotNull { person ->
             if (person.videoIds.none { it in gone }) return@mapNotNull person
             val videos = person.videoIds.filter { it !in gone }
-            if (videos.isEmpty()) null else Person(person.id, person.name, person.avatarHash, videos, person.folderId, person.kinds, person.latest)
+            if (videos.isEmpty()) null else person.changed(videoIds = videos)
         }
         return changed(people = left, recent = recent.filter { it !in gone })
     }
@@ -131,7 +143,7 @@ class PeopleIndex(
 
 /**
  * 读索引。格式：
- * `{"version":1,"updated":"…","people":[{"id":"…","name":"…","avatar":"GCID","kinds":["person"],"latest":"…","videos":["文件 ID",…]}],
+ * `{"version":1,"updated":"…","people":[{"id":"…","name":"…","avatar":"GCID","kinds":["person"],"latest":"…","videos":["文件 ID",…],"also":["还叫什么",…]}],
  *  "posters":{"文件 ID":"GCID"},"recent":["文件 ID",…],"subtitled":["文件 ID",…],"edits":[…],"ops":["name",…],
  *  "files":{"文件 ID":["片名",大小,"存的时间","GCID"]}}`
  *
@@ -148,7 +160,7 @@ fun parsePeopleIndex(text: String): PeopleIndex? {
         val videos = item["videos"].ids()
         if (id.isEmpty() || name.isEmpty() || videos.isEmpty()) return@mapNotNull null
         val kinds = (item["kinds"] as? JsonArray).orEmpty().mapNotNull { PersonKind.of(it.text()) }.toSet()
-        Person(id, name, item["avatar"].text(), videos, kinds = kinds.ifEmpty { setOf(PersonKind.OTHER) }, latest = item["latest"].text())
+        Person(id, name, item["avatar"].text(), videos, kinds = kinds.ifEmpty { setOf(PersonKind.OTHER) }, latest = item["latest"].text(), also = item["also"].ids())
     } ?: return null
     val posters = (root["posters"] as? JsonObject).orEmpty().mapValues { it.value.text() }.filterValues { it.isNotBlank() }
     return PeopleIndex(

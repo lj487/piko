@@ -49,6 +49,7 @@ import dev.piko.ui.components.ActionGroup
 import dev.piko.ui.components.OverflowMenu
 import dev.piko.ui.components.PikoEmptyState
 import dev.piko.ui.components.SheetAction
+import dev.piko.ui.components.ToTopOnTap
 import dev.piko.ui.screens.drive.PosterCard
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.imageThumbnailUrlOf
@@ -60,6 +61,7 @@ internal fun PosterGrid(
     state: LazyGridState = rememberLazyGridState(),
     content: LazyGridScope.() -> Unit,
 ) {
+    ToTopOnTap(state)
     LazyVerticalGrid(
         columns = GridCells.Adaptive(108.dp),
         state = state,

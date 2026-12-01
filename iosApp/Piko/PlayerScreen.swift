@@ -10,11 +10,11 @@ final class PlayerMaker: NSObject, IosPlayerMaker {
 
 /// 自绘的播放界面：AVPlayerLayer 放画面，按钮、进度条、面板都用 UIKit 画，播放时不经过 Compose。
 ///
-/// 布局照原作者的播放器。手势怎么认在 Kotlin 的 `PlayerTouch` 里（电脑上有测试），这里只递手指的坐标、照结果做。
+/// 按钮的样子和布局搬自 VLC for iOS（见 `PlayerControls.swift`）。手势怎么认在 Kotlin 的 `PlayerTouch` 里（电脑上有测试），这里只递手指的坐标、照结果做。
 /// 放哪个地址、续播、字幕内容、上一个下一个都归 `IosVideoPlayerHost`。只在主线程用。
 final class PlayerScreen: UIViewController, IosPlayerScreen {
     private static let hideAfter = 3.0
-    private static let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3]
+    private static let remainingKey = "piko.player.remaining"
 
     private var player: AVPlayer?
     private var host: (any IosPlayerHost)?
@@ -31,6 +31,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private let notice = UILabel()
     private let retry = UIButton(type: .system)
     private let hud = HudView()
+    private let light = LevelView()
+    private let sound = LevelView()
     private let preview = PreviewView()
     private var panel: PanelView?
 
@@ -38,27 +40,33 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private let topShade = ShadeView(up: false)
     private let bottomShade = ShadeView(up: true)
     private let titleLabel = UILabel()
-    private let bottom = PassStack()
     private let bar = SeekBar()
     private let elapsed = UILabel()
-    private let total = UILabel()
-    private let closeButton = UIButton(type: .system)
-    private let pipButton = UIButton(type: .system)
-    private let moreButton = UIButton(type: .system)
-    private let playButton = UIButton(type: .system)
-    private let backButton = UIButton(type: .system)
-    private let forwardButton = UIButton(type: .system)
-    private let previousButton = UIButton(type: .system)
-    private let nextButton = UIButton(type: .system)
-    private let speedButton = UIButton(type: .system)
-    private let subtitleButton = UIButton(type: .system)
-    private let shapeButton = UIButton(type: .system)
-    private let listButton = UIButton(type: .system)
-    private let turnButton = UIButton(type: .system)
-    private let lockButton = UIButton(type: .system)
+    private let remaining = UIButton(type: .custom)
+    private let line = UIStackView()
+    private let closeButton = GlassButton()
+    private let unlockButton = GlassButton()
+    private let transport = TransportControls()
+    private let listButton = UIButton(type: .custom)
+    private let pipButton = UIButton(type: .custom)
+    private let lockButton = UIButton(type: .custom)
+    private let holdButton = UIButton(type: .custom)
+    private let subtitleButton = UIButton(type: .custom)
+    private let speedButton = UIButton(type: .custom)
+    private let shapeButton = UIButton(type: .custom)
+    private let turnButton = UIButton(type: .custom)
+    private let moreButton = UIButton(type: .custom)
+    private let route = AVRoutePickerView()
+    private lazy var outputs = ControlGroup([listButton, route, pipButton])
+    private lazy var leftGroup = ControlGroup([lockButton, holdButton, subtitleButton])
+    private lazy var rightGroup = ControlGroup([speedButton, shapeButton, turnButton, moreButton])
+    private var lineInRow: [NSLayoutConstraint] = []
+    private var lineAboveRow: [NSLayoutConstraint] = []
+    private var lineIsAbove: Bool?
 
     private var chromeShown = true
     private var locked = false
+    private var held = false
     private var shownLandscape: Bool?
     private var hiding: DispatchWorkItem?
     private var touchTimer: DispatchWorkItem?
@@ -87,7 +95,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private var previewShown = -1.0
     private var previewBusy = false
 
-    private let light = UIImpactFeedbackGenerator(style: .light)
+    private let soft = UIImpactFeedbackGenerator(style: .light)
     private let rigid = UIImpactFeedbackGenerator(style: .rigid)
 
     // MARK: - IosPlayerScreen
@@ -111,7 +119,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     var coveredBottom: Double {
         guard chromeShown, !locked, isViewLoaded else { return 0 }
-        return max(0, Double(view.bounds.height - bottom.frame.minY))
+        return max(0, Double(view.bounds.height - line.frame.minY))
     }
 
     func attach(player: AVPlayer, host: any IosPlayerHost) {
@@ -145,8 +153,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         bar.value = 0
         bar.buffered = 0
         elapsed.text = "--:--"
-        total.text = "--:--"
-        spinner.startAnimating()
+        remaining.setTitle("--:--", for: .normal)
+        showWaiting(true)
         showChrome(true)
     }
 
@@ -166,12 +174,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     func refresh() {
         guard isViewLoaded, let host else { return }
-        previousButton.isEnabled = host.hasPrevious
-        nextButton.isEnabled = host.hasNext
+        transport.showEnds(host.hasPrevious || host.hasNext)
+        transport.previous.isEnabled = host.hasPrevious
+        transport.next.isEnabled = host.hasNext
         listButton.isEnabled = host.queueCount > 1
         let skip = Int(host.skipSeconds)
-        backButton.setImage(Self.skipImage("gobackward", skip), for: .normal)
-        forwardButton.setImage(Self.skipImage("goforward", skip), for: .normal)
+        transport.back.setImage(Self.skipImage("gobackward", skip), for: .normal)
+        transport.forward.setImage(Self.skipImage("goforward", skip), for: .normal)
         speedButton.setTitle(Self.speedText(speed), for: .normal)
         (panel?.content as? QueueView)?.reload()
         showState()
@@ -228,17 +237,20 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let wanted = max(0.02, value)
         wantedBrightness = CGFloat(wanted)
         screen.brightness = CGFloat(wanted)
-        hud.show("亮度 \(Int((wanted * 100).rounded()))%", symbol: "sun.max.fill", level: wanted)
+        light.show(wanted, symbol: wanted < 0.4 ? "sun.min.fill" : "sun.max.fill")
         return wanted
     }
 
     func changeVolume(value: Float) -> Float {
         player?.volume = value
-        hud.show("音量 \(Int((value * 100).rounded()))%", symbol: value <= 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", level: value)
+        sound.show(value, symbol: value <= 0 ? "speaker.slash.fill" : value < 0.4 ? "speaker.wave.1.fill" : value < 0.7 ? "speaker.wave.2.fill" : "speaker.wave.3.fill")
         return value
     }
 
-    func levelEnded() { hud.hide(after: 0.5) }
+    func levelEnded() {
+        light.hide(after: 0.5)
+        sound.hide(after: 0.5)
+    }
 
     func fast(on: Bool) {
         guard let player, let host else { return }
@@ -268,7 +280,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     func episodeEnded() { hud.hide(after: 0) }
 
     func haptic(kind: Int32) {
-        if kind == 1 { rigid.impactOccurred() } else { light.impactOccurred() }
+        if kind == 1 { rigid.impactOccurred() } else { soft.impactOccurred() }
     }
 
     // MARK: - 界面
@@ -296,24 +308,41 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         buildChrome()
         buildCenter()
         // 等画面和提示都不该挡手指
-        for part in [hud, preview] as [UIView] {
+        for part in [hud, light, sound, preview] as [UIView] {
             part.isUserInteractionEnabled = false
             view.addSubview(part)
         }
-        styleLock()
         listenToApp()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         host?.touchSize(width: Double(view.bounds.width), height: Double(view.bounds.height))
-        hud.place(in: view.bounds, top: view.safeAreaInsets.top + 56)
+        hud.place(in: view.bounds, top: view.safeAreaInsets.top + 64)
         panel?.place(in: view.bounds, insets: view.safeAreaInsets)
+        let safe = view.bounds.inset(by: view.safeAreaInsets)
+        light.center = CGPoint(x: max(safe.minX, 12) + LevelView.width / 2 + 4, y: view.bounds.midY)
+        sound.center = CGPoint(x: min(safe.maxX, view.bounds.width - 12) - LevelView.width / 2 - 4, y: view.bounds.midY)
         // 只在变了的时候换图：每次排版都换会没完没了地排
         if shownLandscape != landscape {
             shownLandscape = landscape
-            turnButton.setImage(Self.symbol(landscape ? "rectangle.portrait" : "rectangle", 18), for: .normal)
+            turnButton.setImage(Self.turnImage(landscape), for: .normal)
+            turnButton.accessibilityLabel = landscape ? "转成竖屏" : "转成横屏"
         }
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        placeLine()
+    }
+
+    /// 窄的时候进度条自己一行，在按钮上面；宽的时候放在两组按钮中间。
+    private func placeLine() {
+        let above = view.bounds.width < 600
+        guard above != lineIsAbove else { return }
+        lineIsAbove = above
+        NSLayoutConstraint.deactivate(above ? lineInRow : lineAboveRow)
+        NSLayoutConstraint.activate(above ? lineAboveRow : lineInRow)
     }
 
     private var landscape: Bool { view.bounds.width > view.bounds.height }
@@ -323,93 +352,122 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             shade.translatesAutoresizingMaskIntoConstraints = false
             chrome.addSubview(shade)
         }
-        setUp(closeButton, "chevron.down", 20, "关闭") { [weak self] in self?.leave() }
-        setUp(pipButton, "pip.enter", 18, "小窗") { [weak self] in self?.startPip() }
-        setUp(moreButton, "ellipsis.circle", 18, "更多", menu: { [weak self] in self?.moreMenu() ?? [] })
+        setUp(closeButton, "xmark", 18, "关闭") { [weak self] in self?.leave() }
+        closeButton.outset = 8
+        setUp(listButton, "list.bullet", 17, "列表") { [weak self] in self?.openQueue() }
+        setUp(pipButton, "pip.enter", 17, "小窗") { [weak self] in self?.startPip() }
+        pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
+        route.tintColor = .white
+        route.activeTintColor = .systemYellow
+        route.prioritizesVideoDevices = true
+        route.accessibilityLabel = "投屏"
         titleLabel.textColor = .white
-        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
         titleLabel.lineBreakMode = .byTruncatingMiddle
+        titleLabel.layer.shadowColor = UIColor.black.cgColor
+        titleLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+        titleLabel.layer.shadowRadius = 3
+        titleLabel.layer.shadowOpacity = 0.45
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let route = AVRoutePickerView()
-        route.tintColor = .white
-        route.activeTintColor = .systemBlue
-        route.prioritizesVideoDevices = true
-        route.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        route.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        route.accessibilityLabel = "投屏"
-        pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
-        let top = PassStack(arrangedSubviews: [closeButton, titleLabel, pipButton, route, moreButton])
+        let top = PassStack(arrangedSubviews: [closeButton, titleLabel, outputs])
         top.alignment = .center
-        top.spacing = 4
+        top.spacing = 12
 
-        setUp(previousButton, "backward.end.fill", 18, "上一个") { [weak self] in self?.host?.playPrevious() }
-        setUp(nextButton, "forward.end.fill", 18, "下一个") { [weak self] in self?.host?.playNext() }
-        setUp(speedButton, nil, 15, "倍速") { [weak self] in self?.openSpeed() }
-        setUp(subtitleButton, "captions.bubble", 18, "字幕和声音", menu: { [weak self] in self?.subtitleMenu() ?? [] })
-        setUp(shapeButton, "aspectratio", 18, "画面比例", menu: { [weak self] in self?.shapeMenu() ?? [] })
-        setUp(listButton, "list.bullet", 18, "列表") { [weak self] in self?.openQueue() }
-        setUp(turnButton, "rectangle", 18, "横竖屏") { [weak self] in self?.turn() }
+        setUp(lockButton, "lock.open", 17, "锁住屏幕") { [weak self] in self?.toggleLock() }
+        setUp(holdButton, "lock.rotation", 18, "固定方向") { [weak self] in self?.toggleHold() }
+        setUp(subtitleButton, "captions.bubble", 17, "字幕和声音", menu: { [weak self] in self?.subtitleMenu() ?? [] })
+        setUp(speedButton, nil, 14, "倍速") { [weak self] in self?.openSpeed() }
+        speedButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        speedButton.titleLabel?.minimumScaleFactor = 0.7
+        setUp(shapeButton, "aspectratio", 17, "画面比例", menu: { [weak self] in self?.shapeMenu() ?? [] })
+        setUp(turnButton, "rotate.right", 18, "转成横屏") { [weak self] in self?.turn() }
         turnButton.menu = UIMenu(title: "", children: [
-            UIAction(title: "跟着手机转") { [weak self] _ in self?.orient(0) },
-            UIAction(title: "横屏") { [weak self] _ in self?.orient(1) },
-            UIAction(title: "竖屏") { [weak self] _ in self?.orient(2) },
+            UIAction(title: "跟着手机转", image: UIImage(systemName: "iphone")) { [weak self] _ in self?.orient(0) },
+            UIAction(title: "横屏", image: UIImage(systemName: "rectangle")) { [weak self] _ in self?.orient(1) },
+            UIAction(title: "竖屏", image: UIImage(systemName: "rectangle.portrait")) { [weak self] _ in self?.orient(2) },
         ])
-        let gap = UIView()
-        gap.isUserInteractionEnabled = false
-        gap.setContentHuggingPriority(.init(1), for: .horizontal)
-        let row = PassStack(arrangedSubviews: [previousButton, nextButton, gap, speedButton, subtitleButton, shapeButton, listButton, turnButton])
-        row.alignment = .center
+        setUp(moreButton, "ellipsis", 18, "更多", menu: { [weak self] in self?.moreMenu() ?? [] })
 
-        for label in [elapsed, total] {
+        for label in [elapsed, remaining.titleLabel].compactMap({ $0 }) {
             label.textColor = .white
-            label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-            label.text = "--:--"
-            label.setContentCompressionResistancePriority(.required, for: .horizontal)
-            label.setContentHuggingPriority(.required, for: .horizontal)
+            label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
         }
+        elapsed.text = "--:--"
+        elapsed.setContentCompressionResistancePriority(.required, for: .horizontal)
+        elapsed.setContentHuggingPriority(.required, for: .horizontal)
+        remaining.setTitle("--:--", for: .normal)
+        remaining.setTitleColor(.white, for: .normal)
+        remaining.accessibilityLabel = "总长或还剩多久"
+        remaining.setContentCompressionResistancePriority(.required, for: .horizontal)
+        remaining.setContentHuggingPriority(.required, for: .horizontal)
+        remaining.addAction(UIAction { [weak self] _ in self?.switchRemaining() }, for: .touchUpInside)
         bar.onBegin = { [weak self] in self?.barBegan() }
         bar.onMove = { [weak self] value in self?.barMoved(value) }
         bar.onEnd = { [weak self] value in self?.barEnded(value) }
-        let line = PassStack(arrangedSubviews: [elapsed, bar, total])
+        for part in [elapsed, bar, remaining] as [UIView] { line.addArrangedSubview(part) }
         line.alignment = .center
         line.spacing = 10
-        bottom.axis = .vertical
-        bottom.addArrangedSubview(line)
-        bottom.addArrangedSubview(row)
 
-        for part in [top, bottom] as [UIView] {
+        for part in [top, line, leftGroup, rightGroup] as [UIView] {
             part.translatesAutoresizingMaskIntoConstraints = false
             chrome.addSubview(part)
         }
         let safe = chrome.safeAreaLayoutGuide
+        // 左右在安全区里，离屏幕边至少 16
+        let area = UILayoutGuide()
+        chrome.addLayoutGuide(area)
+        let leading = area.leadingAnchor.constraint(equalTo: safe.leadingAnchor)
+        let trailing = area.trailingAnchor.constraint(equalTo: safe.trailingAnchor)
+        let low = leftGroup.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+        for constraint in [leading, trailing, low] { constraint.priority = .defaultHigh }
+        lineInRow = [
+            line.leadingAnchor.constraint(equalTo: leftGroup.trailingAnchor, constant: 14),
+            line.trailingAnchor.constraint(equalTo: rightGroup.leadingAnchor, constant: -14),
+            line.centerYAnchor.constraint(equalTo: leftGroup.centerYAnchor),
+        ]
+        lineAboveRow = [
+            line.leadingAnchor.constraint(equalTo: area.leadingAnchor, constant: 4),
+            line.trailingAnchor.constraint(equalTo: area.trailingAnchor, constant: -4),
+            line.bottomAnchor.constraint(equalTo: leftGroup.topAnchor, constant: -8),
+        ]
         NSLayoutConstraint.activate([
-            top.topAnchor.constraint(equalTo: safe.topAnchor, constant: 4),
-            top.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
-            top.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
-            bottom.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
-            bottom.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
-            bottom.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -2),
+            leading, trailing, low,
+            area.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor),
+            area.leadingAnchor.constraint(greaterThanOrEqualTo: chrome.leadingAnchor, constant: 16),
+            area.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor),
+            area.trailingAnchor.constraint(lessThanOrEqualTo: chrome.trailingAnchor, constant: -16),
+            area.topAnchor.constraint(equalTo: chrome.topAnchor),
+            area.bottomAnchor.constraint(equalTo: chrome.bottomAnchor),
+            top.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            top.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+            top.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+            closeButton.widthAnchor.constraint(equalToConstant: 44),
+            closeButton.heightAnchor.constraint(equalToConstant: 44),
+            leftGroup.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+            leftGroup.bottomAnchor.constraint(lessThanOrEqualTo: chrome.bottomAnchor, constant: -12),
+            rightGroup.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+            rightGroup.centerYAnchor.constraint(equalTo: leftGroup.centerYAnchor),
+            rightGroup.leadingAnchor.constraint(greaterThanOrEqualTo: leftGroup.trailingAnchor, constant: 8),
+            line.heightAnchor.constraint(equalToConstant: 40),
             topShade.topAnchor.constraint(equalTo: chrome.topAnchor),
             topShade.leadingAnchor.constraint(equalTo: chrome.leadingAnchor),
             topShade.trailingAnchor.constraint(equalTo: chrome.trailingAnchor),
-            topShade.bottomAnchor.constraint(equalTo: top.bottomAnchor, constant: 24),
+            topShade.bottomAnchor.constraint(equalTo: top.bottomAnchor, constant: 32),
             bottomShade.bottomAnchor.constraint(equalTo: chrome.bottomAnchor),
             bottomShade.leadingAnchor.constraint(equalTo: chrome.leadingAnchor),
             bottomShade.trailingAnchor.constraint(equalTo: chrome.trailingAnchor),
-            bottomShade.topAnchor.constraint(equalTo: bottom.topAnchor, constant: -32),
+            bottomShade.topAnchor.constraint(equalTo: line.topAnchor, constant: -40),
         ])
     }
 
     private func buildCenter() {
-        setUp(backButton, "gobackward", 28, "后退", side: 64) { [weak self] in self?.skip(-1) }
-        setUp(playButton, "play.fill", 40, "播放或暂停", side: 80) { [weak self] in self?.togglePlay() }
-        setUp(forwardButton, "goforward", 28, "前进", side: 64) { [weak self] in self?.skip(1) }
-        let center = PassStack(arrangedSubviews: [backButton, playButton, forwardButton])
-        center.alignment = .center
-        center.spacing = 28
-        center.translatesAutoresizingMaskIntoConstraints = false
-        chrome.addSubview(center)
+        setUp(transport.previous, nil, 0, "上一个") { [weak self] in self?.host?.playPrevious() }
+        setUp(transport.back, nil, 0, "后退") { [weak self] in self?.skip(-1) }
+        setUp(transport.play, "play.fill", 28, "播放或暂停") { [weak self] in self?.togglePlay() }
+        setUp(transport.forward, nil, 0, "前进") { [weak self] in self?.skip(1) }
+        setUp(transport.next, nil, 0, "下一个") { [weak self] in self?.host?.playNext() }
+        chrome.addSubview(transport)
 
         spinner.color = .white
         spinner.hidesWhenStopped = true
@@ -424,33 +482,41 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         retry.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
         retry.isHidden = true
         retry.addAction(UIAction { [weak self] _ in self?.host?.useSystemPlayer() }, for: .touchUpInside)
-        for part in [spinner, notice, retry, lockButton] as [UIView] {
+        setUp(unlockButton, "lock.fill", 20, "解锁") { [weak self] in self?.toggleLock() }
+        unlockButton.setVisible(false)
+        for part in [spinner, notice, retry, unlockButton] as [UIView] {
             part.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(part)
         }
         let safe = view.safeAreaLayoutGuide
+        let middle = transport.centerYAnchor.constraint(equalTo: chrome.centerYAnchor)
+        middle.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            center.centerXAnchor.constraint(equalTo: chrome.centerXAnchor),
-            center.centerYAnchor.constraint(equalTo: chrome.centerYAnchor),
-            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            transport.centerXAnchor.constraint(equalTo: chrome.centerXAnchor),
+            middle,
+            transport.bottomAnchor.constraint(lessThanOrEqualTo: line.topAnchor, constant: -8),
+            transport.leadingAnchor.constraint(greaterThanOrEqualTo: chrome.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            spinner.centerXAnchor.constraint(equalTo: transport.play.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: transport.play.centerYAnchor),
             notice.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            notice.topAnchor.constraint(equalTo: view.centerYAnchor, constant: 56),
+            notice.topAnchor.constraint(equalTo: transport.bottomAnchor, constant: 16),
             notice.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 24),
             retry.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             retry.topAnchor.constraint(equalTo: notice.bottomAnchor, constant: 4),
             retry.heightAnchor.constraint(equalToConstant: 44),
-            lockButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
-            lockButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            unlockButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            unlockButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            unlockButton.widthAnchor.constraint(equalToConstant: 52),
+            unlockButton.heightAnchor.constraint(equalToConstant: 52),
         ])
     }
 
+    /// 图标、说明、按下去做什么。大小由放它的地方定。
     private func setUp(
         _ button: UIButton,
         _ symbol: String?,
         _ size: CGFloat,
         _ label: String,
-        side: CGFloat = 44,
         action: (() -> Void)? = nil,
         menu: (() -> [UIMenuElement])? = nil
     ) {
@@ -458,12 +524,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         button.accessibilityLabel = label
         if let symbol {
             button.setImage(Self.symbol(symbol, size), for: .normal)
-        } else {
+        } else if size > 0 {
+            button.setTitleColor(.white, for: .normal)
             button.titleLabel?.font = .monospacedDigitSystemFont(ofSize: size, weight: .semibold)
         }
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: side).isActive = true
-        button.heightAnchor.constraint(equalToConstant: side).isActive = true
-        button.setContentHuggingPriority(.required, for: .horizontal)
         if let menu {
             button.showsMenuAsPrimaryAction = true
             // 每次打开时现做
@@ -483,7 +547,12 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private static func skipImage(_ name: String, _ seconds: Int) -> UIImage? {
-        symbol([5, 10, 15, 30, 45, 60, 75, 90].contains(seconds) ? "\(name).\(seconds)" : name, 28) ?? symbol(name, 28)
+        symbol([5, 10, 15, 30, 45, 60, 75, 90].contains(seconds) ? "\(name).\(seconds)" : name, 26) ?? symbol(name, 26)
+    }
+
+    private static func turnImage(_ landscape: Bool) -> UIImage? {
+        // 带转圈箭头的是 iOS 18 起才有
+        symbol(landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate", 18) ?? symbol("rotate.right", 18)
     }
 
     private nonisolated static func speedText(_ speed: Float) -> String {
@@ -507,12 +576,16 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private func showChrome(_ shown: Bool) {
         chromeShown = shown
         let full = shown && !locked
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.chrome.alpha = full ? 1 : 0
-            self.lockButton.alpha = shown ? 1 : 0
-        }
         chrome.isUserInteractionEnabled = full
-        lockButton.isUserInteractionEnabled = shown
+        chrome.accessibilityElementsHidden = !full
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            for part in [self.topShade, self.bottomShade, self.titleLabel, self.line] as [UIView] { part.alpha = full ? 1 : 0 }
+            for group in [self.outputs, self.leftGroup, self.rightGroup] { group.setVisible(full) }
+            self.closeButton.setVisible(full)
+            self.transport.setVisible(full)
+            self.unlockButton.setVisible(shown && self.locked)
+            if self.spinner.isAnimating { self.transport.play.imageView?.alpha = 0 }
+        }
         setNeedsStatusBarAppearanceUpdate()
         setNeedsUpdateOfHomeIndicatorAutoHidden()
         if shown {
@@ -535,19 +608,18 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    private func styleLock() {
-        setUp(lockButton, "lock.open", 18, "锁定", side: 48) { [weak self] in self?.toggleLock() }
-        lockButton.backgroundColor = UIColor.black.withAlphaComponent(0.35)
-        lockButton.layer.cornerRadius = 24
-    }
-
     private func toggleLock() {
         locked.toggle()
-        lockButton.setImage(Self.symbol(locked ? "lock.fill" : "lock.open", 18), for: .normal)
-        lockButton.accessibilityLabel = locked ? "解锁" : "锁定"
         if locked { closePanel() }
         host?.touchLock(locked: locked)
         showChrome(true)
+    }
+
+    private func switchRemaining() {
+        let defaults = UserDefaults.standard
+        defaults.set(!defaults.bool(forKey: Self.remainingKey), forKey: Self.remainingKey)
+        tickUi()
+        keepChrome()
     }
 
     private func leave() {
@@ -727,11 +799,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let item = player.currentItem
         let failed = item?.status == .failed
         let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate || item == nil || item?.status == .unknown
-        if waiting, !failed { spinner.startAnimating() } else { spinner.stopAnimating() }
         let going = player.timeControlStatus != .paused
-        playButton.setImage(Self.symbol(going ? "pause.fill" : "play.fill", 40), for: .normal)
-        // 转圈时不和中间的按钮叠在一起
-        playButton.imageView?.alpha = spinner.isAnimating ? 0 : 1
+        transport.play.setImage(Self.symbol(going ? "pause.fill" : "play.fill", 28), for: .normal)
+        showWaiting(waiting && !failed)
         if failed {
             notice.text = "放不了这个视频"
         } else if player.isExternalPlaybackActive {
@@ -744,10 +814,23 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         tickUi()
     }
 
+    /// 转圈时不和中间的图标叠在一起。
+    private func showWaiting(_ waiting: Bool) {
+        if waiting { spinner.startAnimating() } else { spinner.stopAnimating() }
+        transport.play.imageView?.alpha = waiting || !chromeShown || locked ? 0 : 1
+    }
+
     private func tickUi() {
         guard chromeShown, !locked, isViewLoaded, player != nil else { return }
         let length = duration
-        total.text = length.map(Self.timeText) ?? "--:--"
+        let left = UserDefaults.standard.bool(forKey: Self.remainingKey)
+        let end = length.map { left ? "-" + Self.timeText(max(0, $0 - position)) : Self.timeText($0) } ?? "--:--"
+        if remaining.title(for: .normal) != end {
+            UIView.performWithoutAnimation {
+                remaining.setTitle(end, for: .normal)
+                remaining.layoutIfNeeded()
+            }
+        }
         bar.isEnabled = length != nil
         if let length {
             bar.buffered = CGFloat(bufferedEnd / length)
@@ -770,7 +853,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private func barBegan() {
         scrubbing = true
         hiding?.cancel()
-        light.impactOccurred()
+        soft.impactOccurred()
     }
 
     private func barMoved(_ value: CGFloat) {
@@ -795,7 +878,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private func showPreview(at seconds: Double, x: CGFloat?) {
         guard host?.previewAllowed == true, let item = player?.currentItem, item.status == .readyToPlay else { return }
         previewWanted = seconds
-        let lowest = chromeShown && !locked ? bottom.frame.minY - 8 : view.bounds.height * 0.8
+        let lowest = chromeShown && !locked ? line.frame.minY - 8 : view.bounds.height * 0.8
         preview.place(centerX: x ?? view.bounds.midX, bottom: lowest, in: view.bounds.inset(by: view.safeAreaInsets))
         makePreview(item)
     }
@@ -909,30 +992,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private func openSpeed() {
-        let row = SliderRow("倍速", low: 0.25, high: 3, step: 0.05, value: speed, text: Self.speedText) { [weak self] value in self?.use(speed: value) }
-        let picks = UIStackView()
-        picks.axis = .vertical
-        picks.spacing = 8
-        for part in stride(from: 0, to: Self.speeds.count, by: 4) {
-            let line = UIStackView(arrangedSubviews: Self.speeds[part ..< min(part + 4, Self.speeds.count)].map { value -> UIView in
-                let button = UIButton(type: .system)
-                button.setTitle(Self.speedText(value), for: .normal)
-                button.tintColor = .white
-                button.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
-                button.backgroundColor = UIColor.white.withAlphaComponent(0.12)
-                button.layer.cornerRadius = 10
-                button.heightAnchor.constraint(equalToConstant: 44).isActive = true
-                button.addAction(UIAction { [weak self] _ in
-                    self?.use(speed: value)
-                    row.set(value)
-                }, for: .touchUpInside)
-                return button
-            })
-            line.distribution = .fillEqually
-            line.spacing = 8
-            picks.addArrangedSubview(line)
-        }
-        showPanel("倍速", Self.column([row, picks]))
+        let content = SpeedView(speed: speed, text: Self.speedText) { [weak self] value in self?.use(speed: value) }
+        showPanel("倍速", content, reset: { [weak content] in content?.reset() })
     }
 
     private func openStyle() {
@@ -983,7 +1044,17 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         orient(landscape ? 2 : 1)
     }
 
+    /// 固定在现在这个方向，再按一下又跟着手机转。
+    private func toggleHold() {
+        orient(held ? 0 : (landscape ? 1 : 2))
+        hud.show(held ? "方向固定了" : "跟着手机转", symbol: held ? "lock.rotation" : "iphone")
+        hud.hide(after: 0.8)
+    }
+
     private func orient(_ mode: Int32) {
+        held = mode != 0
+        holdButton.tintColor = held ? .systemYellow : .white
+        holdButton.accessibilityLabel = held ? "跟着手机转" : "固定方向"
         host?.step(word: "转屏")
         host?.orient(mode: mode)
         // 上面那一步要等一轮才改好。全屏盖着时外层界面不在窗口里，它发的转屏请求到不了，这里自己发
@@ -1464,15 +1535,13 @@ private final class SliderRow: UIView {
 /// 横屏在右边、竖屏在下面的一块面板；点外面关掉。
 private final class PanelView: UIView {
     let content: UIView
-    private let sheet = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+    private let sheet = CardView()
     private let onClose: () -> Void
 
     init(title: String, content: UIView, reset: (() -> Void)?, onClose: @escaping () -> Void) {
         self.content = content
         self.onClose = onClose
         super.init(frame: .zero)
-        sheet.layer.cornerRadius = 16
-        sheet.clipsToBounds = true
         addSubview(sheet)
         let titleLabel = UILabel()
         titleLabel.text = title
@@ -1572,6 +1641,7 @@ private final class QueueView: UITableView, UITableViewDataSource, UITableViewDe
         super.init(frame: .zero, style: .plain)
         backgroundColor = .clear
         rowHeight = 68
+        scrollsToTop = false
         separatorColor = UIColor.white.withAlphaComponent(0.1)
         register(QueueCell.self, forCellReuseIdentifier: "video")
         dataSource = self

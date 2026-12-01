@@ -9,10 +9,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SortByAlpha
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,6 +29,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
@@ -33,6 +41,7 @@ import dev.piko.shared.viewer.PeopleSort
 import dev.piko.shared.viewer.PeopleState
 import dev.piko.shared.viewer.Person
 import dev.piko.shared.viewer.PersonKind
+import dev.piko.shared.viewer.SearchTerms
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.arrangePeople
 import dev.piko.ui.LocalPikoServices
@@ -41,11 +50,13 @@ import dev.piko.ui.components.PikoEmptyState
 import dev.piko.ui.components.PikoScaffold
 import dev.piko.ui.components.PikoTopBar
 import dev.piko.ui.components.RefreshBox
+import dev.piko.ui.components.SearchHistoryRow
 import dev.piko.ui.screens.drive.rememberFolderPoster
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.imageThumbnailUrlOf
 import io.github.nihildigit.pikpak.videoThumbnailUrlOf
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** 人物墙：应用打开就是这一页。每个人一张竖版海报，收藏的在最前。 */
@@ -59,6 +70,14 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     var kind by rememberSaveable { mutableStateOf<PersonKind?>(null) }
     val scope = rememberCoroutineScope()
     val grid = rememberLazyGridState()
+    val focus = LocalFocusManager.current
+    var typing by remember { mutableStateOf(false) }
+    // 点那一排时输入框可能先失去焦点：晚一点再收，免得点不着
+    var recalling by remember { mutableStateOf(false) }
+    LaunchedEffect(typing) {
+        if (!typing) delay(400)
+        recalling = typing
+    }
     LaunchedEffect(client?.account) { data.refreshPeople() }
     ScrollToTop(scrollToTop, grid)
     val refresh: () -> Unit = { scope.launch { data.refreshPeople(force = true) } }
@@ -90,8 +109,24 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                                 onValueChange = { query = it },
                                 singleLine = true,
                                 label = { Text(tr("找人物", "Find a person", "人物を検索", "인물 찾기", "找人物")) },
-                                modifier = Modifier.fillMaxWidth(),
+                                trailingIcon = if (query.isEmpty()) {
+                                    null
+                                } else {
+                                    {
+                                        IconButton(onClick = {
+                                            SearchTerms.people.add(query)
+                                            query = ""
+                                        }) { Icon(Icons.Outlined.Close, contentDescription = tr("清除", "Clear", "消去", "지우기", "清除")) }
+                                    }
+                                },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                                modifier = Modifier.fillMaxWidth().onFocusChanged {
+                                    if (typing && !it.isFocused) SearchTerms.people.add(query)
+                                    typing = it.isFocused
+                                },
                             )
+                            if ((typing || recalling) && query.isEmpty()) SearchHistoryRow(SearchTerms.people) { query = it }
                             ChipRow {
                                 SortChip(peopleSorts(), choices.peopleSort) { sort -> data.settings.change { it.copy(peopleSort = sort) } }
                                 if (kinds.isNotEmpty()) {
@@ -109,7 +144,10 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                             file = if (person.folderId != null) rememberFolderPoster(card) else card,
                             starred = person.id in choices.favourites,
                             onLongClick = { data.settings.toggleFavourite(person.id) },
-                        ) { onOpenPerson(person) }
+                        ) {
+                            SearchTerms.people.add(query)
+                            onOpenPerson(person)
+                        }
                     }
                 }
             }

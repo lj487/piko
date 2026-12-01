@@ -137,11 +137,11 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 val broken by guard.broken.collectAsStateWithLifecycle()
                 SettingsSwitchRow(
                     icon = Icons.Outlined.SmartDisplay,
-                    title = tr("自绘播放器（试用）", "Own player (trial)", "独自プレーヤー（試用）", "자체 플레이어(시험)", "自繪播放器（試用）"),
+                    title = tr("自带播放器", "Built-in player", "内蔵プレーヤー", "내장 플레이어", "自帶播放器"),
                     supporting = if (broken != null && choices.ownPlayer) {
                         tr("上次播放时应用异常退出，已改回系统播放器。打开就再试", "The app quit while playing, so the system player is used. Turn on to try again", "再生中に終了したためシステムプレーヤーに戻しました。オンで再試行", "재생 중 종료되어 시스템 플레이어로 돌아갔습니다. 켜면 다시 시도합니다", "上次播放時應用異常結束，已改回系統播放器。打開就再試")
                     } else {
-                        tr("双击、长按、划动都能操作；放不了或出错自动用系统播放器", "Double-tap, hold and swipe to control. Falls back to the system player", "タップやスワイプで操作。失敗時はシステムプレーヤー", "두 번 누르기, 길게 누르기, 밀기로 조작. 실패하면 시스템 플레이어", "雙擊、長按、劃動都能操作；放不了或出錯自動用系統播放器")
+                        tr("有旋转、锁定、倍速、字幕和手势；关掉用系统播放器，放不了或出错也会自动换", "Rotate, lock, speed, subtitles and gestures. Off uses the system player, also used when something fails", "回転、ロック、速度、字幕、ジェスチャー。オフまたは失敗時はシステムプレーヤー", "회전, 잠금, 배속, 자막, 제스처. 끄거나 실패하면 시스템 플레이어", "有旋轉、鎖定、倍速、字幕和手勢；關掉用系統播放器，放不了或出錯也會自動換")
                     },
                     checked = choices.ownPlayer && broken == null,
                     onCheckedChange = { wanted ->

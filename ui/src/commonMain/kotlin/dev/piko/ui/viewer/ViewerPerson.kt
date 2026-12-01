@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.AccountBox
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Checklist
@@ -116,6 +117,13 @@ fun ViewerPersonScreen(
         key = "edit",
     )
     val editable = index?.editable == true && person != null && !person.isDraft
+    val portrait = iconBarItem(
+        icon = Icons.Outlined.AccountBox,
+        label = tr("重新获取头像", "Choose a new portrait", "顔写真を選び直す", "프로필 사진 다시 고르기", "重新取得頭像"),
+        onClick = { person?.let { editing = Editing.Portrait(it) } },
+        priority = PinnedPriority,
+        key = "portrait",
+    )
     if (index != null) {
         EditPanels(data, index, editing, onChange = { editing = it }, onJoined = { joined = true }, onRemoving = { picked = null })
     }
@@ -146,7 +154,7 @@ fun ViewerPersonScreen(
                 key = "remove",
             ),
         )
-        else -> listOfNotNull(star, select.takeIf { !all.isNullOrEmpty() }, edit.takeIf { editable })
+        else -> listOfNotNull(star, select.takeIf { !all.isNullOrEmpty() }, portrait.takeIf { editable && index != null && data.canChangePortrait(index) }, edit.takeIf { editable })
     }
     val title = if (chosen != null) tr("已选 ${chosen.size} 个", "${chosen.size} selected", "${chosen.size} 件選択", "${chosen.size}개 선택", "已選 ${chosen.size} 個") else person?.name ?: personName
     PikoScaffold(topBar = { PikoTopBar(title = title, onBackClick = { if (chosen != null) picked = null else onBack() }, actions = bar) }) { padding ->

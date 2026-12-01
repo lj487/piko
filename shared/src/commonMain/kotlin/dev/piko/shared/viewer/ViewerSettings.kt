@@ -30,8 +30,8 @@ data class ViewerChoices(
     val directPlay: Boolean = true,
     /** 新视频在手机上认脸。 */
     val faces: Boolean = true,
-    /** 用自己画的播放界面；默认用系统的。 */
-    val ownPlayer: Boolean = false,
+    /** 用自带的播放界面；关掉用系统的。 */
+    val ownPlayer: Boolean = true,
     /** 拖进度时出预览小图，只在 Wi‑Fi 上。 */
     val scrubPreview: Boolean = true,
 )
@@ -85,7 +85,7 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("playNext", choices.playNext)
     put("directPlay", choices.directPlay)
     put("faces", choices.faces)
-    put("ownPlayer", choices.ownPlayer)
+    put("player", if (choices.ownPlayer) "own" else "system")
     put("scrubPreview", choices.scrubPreview)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
@@ -101,7 +101,12 @@ internal fun parseChoices(text: String): ViewerChoices? {
         playNext = word("playNext").toBooleanStrictOrNull() ?: defaults.playNext,
         directPlay = word("directPlay").toBooleanStrictOrNull() ?: defaults.directPlay,
         faces = word("faces").toBooleanStrictOrNull() ?: defaults.faces,
-        ownPlayer = word("ownPlayer").toBooleanStrictOrNull() ?: defaults.ownPlayer,
+        // 1.1 以前的 ownPlayer 是试用时的开关，不看它
+        ownPlayer = when (word("player")) {
+            "own" -> true
+            "system" -> false
+            else -> defaults.ownPlayer
+        },
         scrubPreview = word("scrubPreview").toBooleanStrictOrNull() ?: defaults.scrubPreview,
     )
 }

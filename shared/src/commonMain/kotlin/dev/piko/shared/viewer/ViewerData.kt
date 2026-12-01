@@ -134,6 +134,25 @@ class ViewerData(
         }
     }
 
+    /** 用这一张当大头照；不随界面结束。[done] 的参数是没换成的原因，换成了是 null。 */
+    fun useHead(person: String, shot: HeadShot, done: (String?) -> Unit) {
+        val work = work ?: return
+        scope.launch {
+            val problem = try {
+                work.useHead(person, shot.bytes)
+                people.loadCovers()
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ViewOnlyException) {
+                e.errorDescription ?: ViewerMode.REFUSED
+            } catch (e: Exception) {
+                failed(e).label
+            }
+            done(problem)
+        }
+    }
+
     /** 移到“_待删除”的结果。[problem] 是没移完的原因。 */
     class Removal(val moved: Int, val left: Int, val problem: String?)
 
@@ -170,7 +189,7 @@ class ViewerData(
         val index = people.state.value.index
         edits.add(
             PeopleEdit(
-                newEditId(time), time / 1000, kind, person, into, name, video, undo,
+                newEditId(time), time / 1000, kind, person, into, name, video, undo = undo,
                 from = index?.person(person)?.name.orEmpty(),
                 to = name.ifEmpty { index?.person(into)?.name.orEmpty() },
             ),

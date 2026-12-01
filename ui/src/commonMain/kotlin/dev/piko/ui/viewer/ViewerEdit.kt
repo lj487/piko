@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBox
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DriveFileMove
@@ -61,6 +62,9 @@ internal sealed interface Editing {
     class Menu(val person: Person) : Editing
     class Rename(val person: Person) : Editing
     class Join(val person: Person) : Editing
+
+    /** 重新获取头像。 */
+    class Portrait(val person: Person) : Editing
     class JoinConfirm(val person: Person, val into: Person) : Editing
 
     /** 一个视频；[from] 是在谁的页上点的。 */
@@ -114,11 +118,15 @@ internal fun EditPanels(
             actions = listOf(
                 SheetAction(Icons.Outlined.Edit, tr("改名", "Rename", "名前を変更", "이름 변경", "改名"), { onChange(Editing.Rename(editing.person)) }),
                 SheetAction(Icons.Outlined.MergeType, tr("并到另一个人", "Merge into someone else", "別の人物に統合", "다른 인물에 합치기", "併到另一個人"), { onChange(Editing.Join(editing.person)) }),
+            ) + listOfNotNull(
+                portraitAction { onChange(Editing.Portrait(editing.person)) }.takeIf { data.canChangePortrait(index) },
+            ) + listOf(
                 SheetAction(Icons.Outlined.History, tr("改动记录", "Change log", "変更履歴", "변경 기록", "改動記錄"), { onChange(Editing.Log) }),
                 SheetAction(Icons.Outlined.PersonOff, tr("删除人物…", "Delete person…", "人物を削除…", "인물 삭제…", "刪除人物…"), { onChange(Editing.DropPerson(editing.person)) }, destructive = true),
             ),
             onDismiss = close,
         )
+        is Editing.Portrait -> PortraitSheet(data, editing.person, close) { services.postAppNotice(it) }
         is Editing.DropPerson -> ItemDetailsSheet(
             title = tr("删除「${editing.person.name}」", "Delete “${editing.person.name}”", "「${editing.person.name}」を削除", "'${editing.person.name}' 삭제", "刪除「${editing.person.name}」"),
             headerIcon = { Icon(Icons.Outlined.PersonOff, contentDescription = null, modifier = Modifier.padding(8.dp)) },
@@ -283,6 +291,12 @@ internal fun EditPanels(
     }
 }
 
+/** 手机能看图、电脑上的程序也会收才给。 */
+internal fun ViewerData.canChangePortrait(index: PeopleIndex): Boolean = index.can(EditKind.LOOK) && work?.canMakePictures == true
+
+private fun portraitAction(onClick: () -> Unit) =
+    SheetAction(Icons.Outlined.AccountBox, tr("重新获取头像", "Choose a new portrait", "顔写真を選び直す", "프로필 사진 다시 고르기", "重新取得頭像"), onClick)
+
 private val ViewerData.Removal.text: String
     get() = when {
         problem == null -> tr("已移走 $moved 个，在“_待删除”里", "Moved $moved to _待删除", "$moved 件を _待删除 に移動しました", "$moved 개를 _待删除로 옮겼습니다", "已移走 $moved 個，在「_待删除」裡")
@@ -421,6 +435,7 @@ private fun describe(kind: EditKind, from: String, to: String): String = when (k
     EditKind.HIDE -> tr("去掉人物：$from", "Person removed: $from", "人物を外す：$from", "인물 제거: $from", "去掉人物：$from")
     EditKind.FACE -> tr("认脸", "Face", "顔認識", "얼굴 인식", "認臉")
     EditKind.APART -> tr("不是重复", "Not duplicates", "重複ではない", "중복 아님", "不是重複")
-    EditKind.PICTURE -> tr("海报", "Picture", "画像", "이미지", "海報")
+    EditKind.PICTURE, EditKind.LOOK -> tr("海报", "Picture", "画像", "이미지", "海報")
+    EditKind.SAME -> tr("同名归一：文件名 $from 开头的 → $to", "Same name: files starting with $from → $to", "同名：$from で始まる動画 → $to", "같은 이름: $from 로 시작하는 동영상 → $to", "同名歸一：檔名 $from 開頭的 → $to")
     EditKind.UNDO -> tr("撤回一条", "Undo", "元に戻す", "되돌리기", "撤回一條")
 }

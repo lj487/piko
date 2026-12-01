@@ -99,6 +99,38 @@ private final class WeakSystemUiDelegate: NSObject, IosSystemUiDelegate {
     }
 }
 
+/// 点状态栏时系统会叫一个能滚的视图回到顶。Compose 的列表不是系统的滚动视图，垫一个空的在下面收这一下。
+private final class StatusTap: UIScrollView, UIScrollViewDelegate {
+    var tapped: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        scrollsToTop = true
+        showsVerticalScrollIndicator = false
+        contentInsetAdjustmentBehavior = .never
+        accessibilityElementsHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // 已经在顶上时系统不叫，所以总是停在差一点的地方
+        let wanted = CGSize(width: bounds.width, height: bounds.height + 1)
+        if contentSize != wanted { contentSize = wanted }
+        if contentOffset.y != 1 { contentOffset = CGPoint(x: 0, y: 1) }
+    }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        tapped?()
+        return false
+    }
+}
+
 private final class PikoContainerViewController: UIViewController {
     private let hostState: PikoHostUiState
     private let composeController: UIViewController = MainViewControllerKt.MainViewController()
@@ -119,6 +151,10 @@ private final class PikoContainerViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        let status = StatusTap(frame: view.bounds)
+        status.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        status.tapped = { IosHostBridge.shared.topTapped() }
+        view.addSubview(status)
         addChild(composeController)
         composeController.view.frame = view.bounds
         composeController.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]

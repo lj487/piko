@@ -135,7 +135,11 @@ private fun editOf(item: JsonObject): PeopleEdit? {
     val kind = EditKind.of(item["o"].text()) ?: return null
     val id = item["i"].text().ifEmpty { return null }
     val at = (item["t"] as? JsonPrimitive)?.content?.toLongOrNull() ?: return null
-    return PeopleEdit(id, at, kind, item["p"].text(), item["q"].text(), item["n"].text(), item["v"].text(), item["w"].text(), item["u"].text(), item["a"].text(), item["b"].text())
+    return PeopleEdit(
+        id, at, kind,
+        person = item["p"].text(), into = item["q"].text(), name = item["n"].text(), video = item["v"].text(),
+        other = item["w"].text(), undo = item["u"].text(), from = item["a"].text(), to = item["b"].text(),
+    )
 }
 
 /** 索引里记着的一条：电脑已经读到。[from]、[to] 是当时的名字。 */

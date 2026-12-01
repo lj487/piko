@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.viewer.FaceWork
 import dev.piko.shared.viewer.Person
 import dev.piko.shared.viewer.QUALITIES
 import dev.piko.shared.viewer.ViewerData
@@ -271,7 +272,7 @@ private fun QualityRow(quality: Int, onChange: (Int) -> Unit) {
 
 /** 模型不从网盘下，用手机里已经有的文件。 */
 @Composable
-private fun ModelRows(work: ViewerWork) {
+private fun ModelRows(work: FaceWork) {
     val scope = rememberCoroutineScope()
     val links = LocalUriHandler.current
     var said by remember { mutableStateOf("") }
@@ -302,9 +303,9 @@ private const val MODEL_PAGE = "https://github.com/lj487/piko/releases/tag/face-
 @Composable
 private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) -> Unit) {
     val choices by data.settings.flow.collectAsStateWithLifecycle()
-    val faces by work.faces.collectAsStateWithLifecycle()
+    val faces by work.faces.state.collectAsStateWithLifecycle()
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
-    val pictures by work.pictures.collectAsStateWithLifecycle()
+    val pictures by work.pictures.state.collectAsStateWithLifecycle()
     var importing by remember { mutableStateOf(false) }
     var keying by remember { mutableStateOf(false) }
     val active = jobs.count { it.state != JobState.DONE && it.state != JobState.FAILED }
@@ -327,7 +328,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             onClick = { onOpenPane(Screen.Duplicates) },
             trailingIcon = null,
         )
-        if (work.canMakePictures) {
+        if (work.pictures.canMake) {
             SettingsNavigationRow(
                 icon = Icons.Outlined.Image,
                 title = tr("海报和大头照", "Posters and portraits", "ポスターと顔写真", "포스터와 인물 사진", "海報和大頭照"),
@@ -336,11 +337,11 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
                 } else {
                     tr("新视频、新人物的，连 Wi-Fi 充电、手机不烫时自动做；点一下现在做", "For new videos and people, on Wi-Fi while charging. Tap to make now", "新しい動画と人物。Wi-Fi と充電中。タップで今すぐ", "새 동영상과 인물. Wi-Fi와 충전 중. 눌러서 지금 만들기", "新影片、新人物的，連 Wi-Fi 充電、手機不燙時自動做；點一下現在做")
                 },
-                onClick = { work.makePicturesNow() },
+                onClick = { work.pictures.now() },
                 trailingIcon = null,
             )
         }
-        if (work.canRecognise) {
+        if (work.faces.canRecognise) {
             SettingsSwitchRow(
                 icon = Icons.Outlined.Face,
                 title = tr("认脸", "Recognise faces", "顔認識", "얼굴 인식", "認臉"),
@@ -359,10 +360,10 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
                         else -> tr("看过 ${faces.checked} 个，认出 ${faces.found} 个，还有 ${faces.waiting} 个", "${faces.checked} checked, ${faces.found} recognised, ${faces.waiting} left", "確認 ${faces.checked}、判定 ${faces.found}、残り ${faces.waiting}", "확인 ${faces.checked}, 판별 ${faces.found}, 남음 ${faces.waiting}", "看過 ${faces.checked} 個，認出 ${faces.found} 個，還有 ${faces.waiting} 個")
                     },
                     supporting = tr("连 Wi-Fi 充电、手机不烫时自动做；点一下现在做", "Runs on Wi-Fi while charging. Tap to run now", "Wi-Fi と充電中に自動。タップで今すぐ", "Wi-Fi와 충전 중 자동. 눌러서 지금 실행", "連 Wi-Fi 充電、手機不燙時自動做；點一下現在做"),
-                    onClick = { work.facesNow() },
+                    onClick = { work.faces.now() },
                     trailingIcon = null,
                 )
-                if (work.canPickModels && !faces.missing && faces.model < 100) ModelRows(work)
+                if (work.faces.canPickModels && !faces.missing && faces.model < 100) ModelRows(work.faces)
             }
         }
         if (work.canKeepKey) {

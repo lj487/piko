@@ -59,9 +59,9 @@ import dev.piko.shared.viewer.AlikeKind
 import dev.piko.shared.viewer.AlikeProgress
 import dev.piko.shared.viewer.Copy
 import dev.piko.shared.viewer.DuplicateProgress
+import dev.piko.shared.viewer.DuplicateWork
 import dev.piko.shared.viewer.SameCode
 import dev.piko.shared.viewer.ViewerMode
-import dev.piko.shared.viewer.ViewerWork
 import dev.piko.shared.viewer.imports.ImportOrganizer
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.PikoScaffold
@@ -107,7 +107,7 @@ private fun video(id: String, name: String, size: Long, hash: String) = FileStat
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist: List<FileStat>) -> Unit) {
-    val work = ViewerMode.data?.work ?: return
+    val work = ViewerMode.data?.work?.copies ?: return
     val state by work.duplicates.collectAsStateWithLifecycle()
     val alike by work.alike.collectAsStateWithLifecycle()
     var shown by rememberSaveable { mutableStateOf("") }
@@ -352,7 +352,7 @@ private fun Shot(model: Any, modifier: Modifier, onPlay: (() -> Unit)? = null) {
 // ---- 一组里留哪些 ----
 
 @Composable
-private fun AlikePage(work: ViewerWork, group: AlikeGroup, padding: PaddingValues, onPlay: (FileStat, List<FileStat>) -> Unit, onDone: () -> Unit) {
+private fun AlikePage(work: DuplicateWork, group: AlikeGroup, padding: PaddingValues, onPlay: (FileStat, List<FileStat>) -> Unit, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var kept by rememberSaveable(group.key) { mutableStateOf(group.kept.toList()) }
     val frames = remember(group.key) { mutableStateMapOf<String, List<ByteArray>>() }
@@ -374,7 +374,7 @@ private fun AlikePage(work: ViewerWork, group: AlikeGroup, padding: PaddingValue
             if (looking) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (failed) Note(tr("有的画面没取到，点画面直接看", "Some frames could not be read. Tap a picture to watch", "取得できない画面があります", "일부 화면을 가져오지 못했습니다", "有的畫面沒取到，點畫面直接看"))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(enabled = !looking && work.canMakePictures, onClick = {
+                TextButton(enabled = !looking && work.canCompare, onClick = {
                     looking = true
                     failed = false
                     scope.launch {
@@ -439,7 +439,7 @@ private fun AlikeRow(file: AlikeFile, on: Boolean, frames: List<ByteArray>, onPl
 private fun subtitleText(count: Int): String = if (count > 0) tr(" · 字幕 $count", " · $count subtitles", " · 字幕 $count", " · 자막 $count", " · 字幕 $count") else ""
 
 @Composable
-private fun CodePage(work: ViewerWork, group: SameCode, padding: PaddingValues, onPlay: (FileStat, List<FileStat>) -> Unit, onDone: () -> Unit) {
+private fun CodePage(work: DuplicateWork, group: SameCode, padding: PaddingValues, onPlay: (FileStat, List<FileStat>) -> Unit, onDone: () -> Unit) {
     var kept by rememberSaveable(group.key) { mutableStateOf(group.copies.map { it.row.id }) }
     val gone = group.copies.filter { it.row.id !in kept }
     val videos = remember(group) { group.copies.map { it.asVideo() } }

@@ -131,8 +131,8 @@ class ViewerData(
             work.refresh()
             people.loadCovers()
             work.imports.tick()
-            work.makePictures()
-            work.recogniseFaces()
+            work.pictures.make()
+            work.faces.recognise()
             people.loadCovers()
         }
     }
@@ -142,7 +142,7 @@ class ViewerData(
         val work = work ?: return
         scope.launch {
             val problem = try {
-                work.useHead(person, shot.bytes)
+                work.pictures.useHead(person, shot.bytes)
                 people.loadCovers()
                 null
             } catch (e: CancellationException) {
@@ -211,7 +211,8 @@ class ViewerData(
         val index = people.state.value.index
         edits.add(
             PeopleEdit(
-                newEditId(time), time / 1000, kind, person, into, name, video, undo = undo,
+                newEditId(time), time / 1000, kind,
+                person = person, into = into, name = name, video = video, undo = undo,
                 from = index?.person(person)?.name.orEmpty(),
                 to = name.ifEmpty { index?.person(into)?.name.orEmpty() },
             ),
@@ -267,8 +268,8 @@ class ViewerData(
         appendLine("有海报 ${index?.posters?.size ?: 0}；最近添加 ${index?.recent?.size ?: 0}；有字幕 ${index?.subtitled?.size ?: "不明"}")
         appendLine("手动改动 ${index?.edits?.let { "${it.size} 条，没对上 ${it.count { e -> e.state == DoneEdit.State.FAILED }}" } ?: "电脑还不会读"}；等电脑读 ${edits.pending.value.size}")
         work?.let { w ->
-            appendLine("导入 ${w.imports.flow.value.groupingBy { it.state.name }.eachCount()}；海报大头照 ${w.pictures.value}；TPDB ${if (w.tpdb.ready) "填了" else "没填"}")
-            appendLine("认脸 ${w.faces.value}")
+            appendLine("导入 ${w.imports.flow.value.groupingBy { it.state.name }.eachCount()}；海报大头照 ${w.pictures.state.value}；TPDB ${if (w.tpdb.ready) "填了" else "没填"}")
+            appendLine("认脸 ${w.faces.state.value}")
         }
         appendLine("收藏 ${settings.flow.value.favourites.size}；观看记录 ${history.flow.value.size}；接着看 ${history.flow.value.count { it.resumable }}")
         appendLine("开屏锁 ${if (lock == null) "没有" else if (lock.enabled) "开" else "关"}；连续播放 ${if (settings.flow.value.playNext) "开" else "关"}")

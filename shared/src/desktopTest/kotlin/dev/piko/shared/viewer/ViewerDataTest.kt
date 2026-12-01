@@ -7,6 +7,7 @@ import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.io.IOException
 import kotlin.test.Test
@@ -208,6 +209,33 @@ class ViewerDataTest {
         assertEquals<Any?>(mapOf("b" to listOf("v3")) to listOf("v3"), during)
         assertEquals(before, shown(data))
         assertTrue(data.gone.flow.value.isEmpty())
+    }
+
+    @Test
+    fun `a removed video is hidden at once even while the index is loading`() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var loads = 0
+        val people = PeopleStore(
+            cache = Memory(),
+            now = { 1_000_000_000L + loads },
+            load = {
+                if (++loads > 1) gate.await()
+                LoadedPeople(PeopleIndex(listOf(Person("a", "Amy", "", listOf("a1", "a2"), kinds = setOf(PersonKind.PERSON)))), "people-$loads.json", "raw")
+            },
+            videos = { emptyList() },
+        )
+        people.open("me")
+        val loading = launch { people.open("me", force = true) }
+        while (!people.state.value.refreshing) kotlinx.coroutines.yield()
+        // 还在下索引
+        kotlinx.coroutines.withTimeout(2_000) { people.dropped(setOf("a1")) }
+        assertEquals(listOf("a2"), people.state.value.index!!.people.single().videoIds)
+        assertTrue(people.state.value.refreshing)
+        gate.complete(Unit)
+        loading.join()
+        // 新的一份来了也还是不列
+        assertEquals(listOf("a2"), people.state.value.index!!.people.single().videoIds)
+        assertEquals("people-2.json", people.state.value.fileName)
     }
 
     @Test

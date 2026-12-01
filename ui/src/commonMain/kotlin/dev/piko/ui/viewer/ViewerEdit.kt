@@ -292,7 +292,7 @@ internal fun EditPanels(
 }
 
 /** 手机能看图、电脑上的程序也会收才给。 */
-internal fun ViewerData.canChangePortrait(index: PeopleIndex): Boolean = index.can(EditKind.LOOK) && work?.canMakePictures == true
+internal fun ViewerData.canChangePortrait(index: PeopleIndex): Boolean = index.can(EditKind.LOOK) && work?.pictures?.canMake == true
 
 private fun portraitAction(onClick: () -> Unit) =
     SheetAction(Icons.Outlined.AccountBox, tr("重新获取头像", "Choose a new portrait", "顔写真を選び直す", "프로필 사진 다시 고르기", "重新取得頭像"), onClick)

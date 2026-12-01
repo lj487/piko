@@ -46,7 +46,7 @@ import org.jetbrains.compose.resources.decodeToImageBitmap
 /** 重新获取头像：从这个人自己的海报、截图和视频里找脸，一张张列出来，点一张就换。不用网站上的照片。 */
 @Composable
 internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Unit, onNotice: (String) -> Unit) {
-    val work = data.work ?: return
+    val work = data.work?.pictures ?: return
     var round by remember(person.id) { mutableIntStateOf(0) }
     val shots = remember(person.id) { mutableStateListOf<HeadShot>() }
     var busy by remember(person.id) { mutableStateOf(true) }

@@ -17,6 +17,7 @@ import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlin.concurrent.Volatile
 
 /**
  * 弹出来的面板自己记着一份窗口大小，只在它那一层排版时才更新：横着放完视频退出来，记的可能还是横屏的，
@@ -24,6 +25,10 @@ import kotlinx.coroutines.flow.update
  */
 internal object IosLayers {
     val turns = MutableStateFlow(0)
+
+    /** 自测时关掉，比较有没有用。 */
+    @Volatile
+    var on = true
 
     fun turned() = turns.update { it + 1 }
 }
@@ -33,7 +38,7 @@ internal fun KeepLayersInPlace() {
     val turn by IosLayers.turns.collectAsState()
     var settling by remember { mutableStateOf(false) }
     LaunchedEffect(turn) {
-        if (turn == 0) return@LaunchedEffect
+        if (turn == 0 || !IosLayers.on) return@LaunchedEffect
         settling = true
         delay(300)
         settling = false

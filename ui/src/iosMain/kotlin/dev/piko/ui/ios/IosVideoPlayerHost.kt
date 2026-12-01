@@ -35,7 +35,9 @@ import dev.piko.shared.viewer.ParkingLock
 import dev.piko.shared.viewer.QUALITIES
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.media.player.PlayerGestureConfig
+import dev.piko.shared.viewer.player.BlackWatch
 import dev.piko.shared.viewer.player.DirectMemory
+import dev.piko.shared.viewer.player.DirectWatch
 import dev.piko.shared.viewer.player.NetKind
 import dev.piko.shared.viewer.player.OwnPlayer
 import dev.piko.shared.viewer.player.PlayerTouch
@@ -977,30 +979,32 @@ private class PlayerSession(
         targetLog: String,
     ) {
         var lastPeriodicPersistAt = TimeSource.Monotonic.markNow()
-        var waitingSince: TimeSource.Monotonic.ValueTimeMark? = null
-        var steadySince: TimeSource.Monotonic.ValueTimeMark? = null
-        var blackSince: TimeSource.Monotonic.ValueTimeMark? = null
+        val directWatch = DirectWatch()
+        val blackWatch = BlackWatch()
+        var brokenSaid = false
         var measuredAt: TimeSource.Monotonic.ValueTimeMark? = null
         while (scope.isActive && showing === current && ticket == generation) {
             val avPlayer = current.player
+            val now = started.elapsedNow().inWholeMilliseconds
             if (preferDirect && usingDirect && !externalActive) {
-                val waiting = avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
-                if (!waiting) waitingSince = null else if (waitingSince == null) waitingSince = TimeSource.Monotonic.markNow()
-                val waited = waitingSince?.elapsedNow()?.inWholeMilliseconds ?: 0L
                 val broken = item.status == AVPlayerItemStatusFailed
-                if (broken && !directJudged) PikoLog.w(TAG, "Direct link failed (${item.whyFailed()}): $targetLog")
-                if (waited >= DIRECT_WORRY_MS || broken) prepareBacking(current, ticket)
-                if (waiting) {
-                    steadySince = null
-                } else if (avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
-                    val since = steadySince ?: TimeSource.Monotonic.markNow().also { steadySince = it }
-                    if (!directJudged && since.elapsedNow().inWholeMilliseconds >= DIRECT_STEADY_MS) {
-                        directJudged = true
-                        directMemory.worked(netKind())
-                    }
+                if (broken && !brokenSaid) {
+                    brokenSaid = true
+                    PikoLog.w(TAG, "Direct link failed (${item.whyFailed()}): $targetLog")
+                }
+                val direct = directWatch.see(
+                    now,
+                    waiting = avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate,
+                    playing = avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying,
+                    broken = broken,
+                )
+                if (direct.prepare) prepareBacking(current, ticket)
+                if (direct.proven && !directJudged) {
+                    directJudged = true
+                    directMemory.worked(netKind())
                 }
                 val fallback = proxiedUrl
-                if ((waited >= DIRECT_STALL_MS || broken) && fallback != null) {
+                if (direct.leave && fallback != null) {
                     if (!directJudged) {
                         directJudged = true
                         directMemory.stalled(netKind())
@@ -1018,9 +1022,8 @@ private class PlayerSession(
             // 有声音没画面：手机解不了这么大的画面，或者不认这种编码
             if (item.status == AVPlayerItemStatusReadyToPlay && !transcodeTried && watched(current)) {
                 val playing = avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying
-                val black = playing && pictureReady(current) == false
-                if (!black) blackSince = null else if (blackSince == null) blackSince = TimeSource.Monotonic.markNow()
-                if (undecodable(item) || (blackSince?.elapsedNow()?.inWholeMilliseconds ?: 0L) >= BLACK_MS) {
+                val black = blackWatch.see(now, black = playing && pictureReady(current) == false)
+                if (black || undecodable(item)) {
                     transcodeTried = true
                     showTranscode(current, item, ticket, targetLog)
                 }
@@ -1648,8 +1651,6 @@ private class PlayerSession(
         const val PERIODIC_PERSIST_INTERVAL_MS = 10_000L
         const val SPEED_POLL_MS = 700L
 
-        /** 放着、有声音、这么久还没有画面，就当解不了。 */
-        const val BLACK_MS = 4_000L
         const val READY_POLL_MS = 50L
         const val MONITOR_POLL_MS = 1_000L
         const val BACKGROUND_FLUSH_TIMEOUT_MS = 2_000L
@@ -1658,14 +1659,6 @@ private class PlayerSession(
         const val EXTERNAL_RETURN_DELAY_MS = 8_000L
         const val ADJACENT_BACKGROUND_MS = 20_000L
 
-        /** 直接放卡住多久就改回本机地址。 */
-        const val DIRECT_STALL_MS = 8_000L
-
-        /** 等了这么久就先把本机地址备上。 */
-        const val DIRECT_WORRY_MS = 2_000L
-
-        /** 直接放着好好的放了这么久，就算顺。 */
-        const val DIRECT_STEADY_MS = 45_000L
         const val QUICK_LINK_MS = 3_000L
         const val LOCAL_LOOKUP_MS = 1_000L
         const val BACKING_TRIES = 3

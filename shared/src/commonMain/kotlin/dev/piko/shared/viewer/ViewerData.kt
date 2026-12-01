@@ -4,11 +4,13 @@ import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.PikoDriveRepository
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Clock
@@ -43,7 +45,7 @@ class ViewerData(
     cache: PikoCacheStore,
     /** 丢了就没了的放应用私有目录。 */
     kept: PikoCacheStore,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val client: () -> PikPakClient?,
     repository: () -> PikoDriveRepository,
     val lock: ViewerLock? = null,
@@ -62,19 +64,68 @@ class ViewerData(
         onProblem = { problems.note(it.code) },
     )
 
+    /** 手动改的人物，等电脑读。 */
+    val edits = PeopleEdits(kept, now) { edit ->
+        signedIn().sendEdit(ViewerMode.gate ?: throw ViewOnlyException(), edit)
+    }
+
     private fun signedIn(): PikPakClient = client() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
 
     /** 换了账号，或应用刚打开。 */
     suspend fun open(account: String) = opening.withLock {
         settings.open(account)
         history.open(account)
+        edits.open(account)
+        people.edited(edits.pending.value)
     }
 
     suspend fun refreshPeople(force: Boolean = false) {
         val account = client()?.account ?: return
         open(account)
         people.open(account, force)
+        people.state.value.index?.edits?.let { edits.settle(it) }
+        people.edited(edits.pending.value)
         people.loadCovers()
+    }
+
+    /** 改一条：发给电脑，手机上马上照着显示。发不出去抛出来，什么也没改。 */
+    suspend fun edit(kind: EditKind, person: String = "", into: String = "", name: String = "", video: String = "", undo: String = "") {
+        val time = now()
+        val index = people.state.value.index
+        edits.add(
+            PeopleEdit(
+                newEditId(time), time / 1000, kind, person, into, name, video, undo,
+                from = index?.person(person)?.name.orEmpty(),
+                to = name.ifEmpty { index?.person(into)?.name.orEmpty() },
+            ),
+        )
+        people.edited(edits.pending.value)
+        people.loadCovers()
+    }
+
+    /** 同上，不随界面结束。[done] 的参数是没改成的原因，改成了是 null。 */
+    fun change(
+        kind: EditKind,
+        person: String = "",
+        into: String = "",
+        name: String = "",
+        video: String = "",
+        undo: String = "",
+        done: (String?) -> Unit,
+    ) {
+        scope.launch {
+            val problem = try {
+                edit(kind, person, into, name, video, undo)
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ViewOnlyException) {
+                e.errorDescription ?: ViewerMode.REFUSED
+            } catch (e: Exception) {
+                failed(e).label
+            }
+            done(problem)
+        }
     }
 
     suspend fun videosById(ids: List<String>): List<FileStat> = loadVideosById(signedIn(), ids)
@@ -96,6 +147,7 @@ class ViewerData(
         appendLine("索引写于 ${index?.updatedText?.filter { it.isDigit() || it in "-: T" }.orEmpty().ifBlank { "不明" }}")
         appendLine("上次核对 ${if (state.checkedAt > 0) time(state.checkedAt) else "还没有"}；现在的问题 ${state.problem?.code ?: "无"}")
         appendLine("有海报 ${index?.posters?.size ?: 0}；最近添加 ${index?.recent?.size ?: 0}；有字幕 ${index?.subtitled?.size ?: "不明"}")
+        appendLine("手动改动 ${index?.edits?.let { "${it.size} 条，没对上 ${it.count { e -> e.state == DoneEdit.State.FAILED }}" } ?: "电脑还不会读"}；等电脑读 ${edits.pending.value.size}")
         appendLine("收藏 ${settings.flow.value.favourites.size}；观看记录 ${history.flow.value.size}；接着看 ${history.flow.value.count { it.resumable }}")
         appendLine("开屏锁 ${if (lock == null) "没有" else if (lock.enabled) "开" else "关"}；连续播放 ${if (settings.flow.value.playNext) "开" else "关"}")
         appendLine()

@@ -45,14 +45,31 @@ class ViewOnlyException(reason: String = ViewerMode.REFUSED) : PikPakException(
 /**
  * 网盘请求的总出口：只放行读取、登录和验证，其余一律拦下。
  *
- * 默认拒绝：SDK 以后多出的写接口不在放行表里，自然被拦。唯一放行的写操作是 [permittingMove] 期间、
- * 目标与文件都对得上的移动，用来把删除改成移到“_待删除”。
+ * 默认拒绝：SDK 以后多出的写接口不在放行表里，自然被拦。放行的写操作只有两种：[permittingMove] 期间、
+ * 目标与文件都对得上的移动，用来把删除改成移到“_待删除”；[permittingFolder] 期间、在指定的文件夹里建那一个名字的
+ * 空文件夹，用来记手动改的人物（[CHANGES_FOLDER]）。
  */
 class ViewOnlyGate {
     private class MovePermit(val ids: Set<String>, val folderId: String)
 
+    private class FolderPermit(val parentId: String, val name: String)
+
     private val turn = Mutex()
     private val permit = MutableStateFlow<MovePermit?>(null)
+    private val folderPermit = MutableStateFlow<FolderPermit?>(null)
+
+    /** [block] 里只许在 [parentId] 里建名叫 [name] 的文件夹。[name] 只能是一条改动。 */
+    suspend fun <T> permittingFolder(parentId: String, name: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && isEditFolderName(name))
+        return turn.withLock {
+            folderPermit.value = FolderPermit(parentId, name)
+            try {
+                block()
+            } finally {
+                folderPermit.value = null
+            }
+        }
+    }
 
     /** [block] 里只许把 [ids] 这些文件移到 [folderId]，别的移动照样拦。 */
     suspend fun <T> permittingMove(ids: Set<String>, folderId: String, block: suspend () -> T): T {
@@ -88,7 +105,7 @@ class ViewOnlyGate {
         val cleanPath = path.replace("%3A", ":", ignoreCase = true)
         return when (val cleanHost = host.lowercase()) {
             in SIGN_IN_HOSTS -> cleanPath in SIGN_IN_PATHS
-            in DRIVE_HOSTS -> cleanPath == MOVE_PATH && !hasQuery && allowsMove(body)
+            in DRIVE_HOSTS -> !hasQuery && ((cleanPath == MOVE_PATH && allowsMove(body)) || (cleanPath == FILES_PATH && allowsFolder(body)))
             else -> cleanHost in CONFIG_HOSTS && cleanPath == CONFIG_PATH
         }
     }
@@ -101,6 +118,13 @@ class ViewOnlyGate {
         if (to.keys != setOf("parent_id") || to["parent_id"].text() != granted.folderId) return false
         val ids = json["ids"] as? JsonArray ?: return false
         return ids.isNotEmpty() && ids.all { it.text() in granted.ids }
+    }
+
+    private fun allowsFolder(body: String?): Boolean {
+        val granted = folderPermit.value ?: return false
+        val json = runCatching { Json.parseToJsonElement(body.orEmpty()) }.getOrNull() as? JsonObject ?: return false
+        return json.keys == setOf("kind", "parent_id", "name") && json["kind"].text() == "drive#folder" &&
+            json["parent_id"].text() == granted.parentId && json["name"].text() == granted.name
     }
 
     private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -122,6 +146,9 @@ class ViewOnlyGate {
         const val CONFIG_PATH = "/config/v1/high_availability"
 
         const val MOVE_PATH = "/drive/v1/files:batchMove"
+
+        /** 新建、上传、离线下载都是它，所以请求的内容要一字不差。 */
+        const val FILES_PATH = "/drive/v1/files"
     }
 }
 

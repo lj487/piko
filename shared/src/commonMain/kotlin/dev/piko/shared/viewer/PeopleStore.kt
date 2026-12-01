@@ -13,6 +13,7 @@ import kotlinx.serialization.json.Json
 
 /** 人物墙要显示的东西。[index] 为 null 是还没有任何能显示的。 */
 class PeopleState(
+    /** 显示用的：网盘里的索引，加上电脑还没读到的手动改动。 */
     val index: PeopleIndex? = null,
     /** 这一份索引的文件名；按文件夹列的为空串。 */
     val fileName: String = "",
@@ -20,6 +21,8 @@ class PeopleState(
     val checkedAt: Long = 0,
     val refreshing: Boolean = false,
     val problem: LoadProblem? = null,
+    /** 网盘里的索引原样。 */
+    internal val plain: PeopleIndex? = index,
 )
 
 /**
@@ -41,6 +44,17 @@ class PeopleStore(
     private val turn = Mutex()
     private var account: String? = null
     private var coversFor: PeopleIndex? = null
+    private var pending: List<PeopleEdit> = emptyList()
+
+    private fun shown(plain: PeopleIndex?, fileName: String, checkedAt: Long, refreshing: Boolean = false, problem: LoadProblem? = null) =
+        PeopleState(plain?.with(pending), fileName, checkedAt, refreshing, problem, plain)
+
+    /** 电脑还没读到的改动变了：照着重新显示。 */
+    suspend fun edited(edits: List<PeopleEdit>) = turn.withLock {
+        if (edits == pending) return@withLock
+        pending = edits
+        states.value = states.value.run { shown(plain, fileName, checkedAt, refreshing, problem) }
+    }
 
     val state: StateFlow<PeopleState> = states.asStateFlow()
 
@@ -57,15 +71,15 @@ class PeopleStore(
         }
         val before = states.value
         if (!force && before.index != null && now() - before.checkedAt < FRESH) return@withLock
-        states.value = PeopleState(before.index, before.fileName, before.checkedAt, refreshing = true, problem = null)
+        states.value = shown(before.plain, before.fileName, before.checkedAt, refreshing = true)
         try {
             val loaded = load(if (before.index?.fromFolders == false) before.fileName else "")
             // 已经有索引时，不让“网盘里暂时没有”或“读不懂”把它换成文件夹
             val keep = loaded == null || (loaded.raw == null && before.index != null && !before.index.fromFolders)
             states.value = if (keep) {
-                PeopleState(before.index, before.fileName, now(), problem = loaded?.problem)
+                shown(before.plain, before.fileName, now(), problem = loaded?.problem)
             } else {
-                PeopleState(loaded.index, loaded.fileName, now(), problem = loaded.problem)
+                shown(loaded.index, loaded.fileName, now(), problem = loaded.problem)
             }
             if (!keep && loaded.raw != null) save(account, loaded.fileName, loaded.raw)
             loaded?.problem?.takeIf { it != LoadProblem.NO_INDEX }?.let(onProblem)
@@ -75,7 +89,7 @@ class PeopleStore(
         } catch (e: Exception) {
             val problem = problemOf(e)
             onProblem(problem)
-            states.value = PeopleState(before.index, before.fileName, before.checkedAt, problem = problem)
+            states.value = shown(before.plain, before.fileName, before.checkedAt, problem = problem)
         }
     }
 
@@ -102,9 +116,10 @@ class PeopleStore(
         }
     }
 
-    /** 手机上存着的这个人的视频，没有为 null。 */
+    /** 手机上存着的这个人的视频，没有为 null。已经不归这个人的不列。 */
     suspend fun savedVideos(person: Person): List<FileStat>? =
         cache.read(videosKey(person))?.let { text -> runCatching { Json.decodeFromString(FILES, text) }.getOrNull() }
+            ?.filter { person.folderId != null || it.id in person.videoIds }
 
     suspend fun freshVideos(person: Person): List<FileStat> {
         val files = videos(person)
@@ -124,7 +139,7 @@ class PeopleStore(
         val text = cache.read(indexKey(account)) ?: return null
         val fileName = text.substringBefore('\n')
         val index = parsePeopleIndex(text.substringAfter('\n', "")) ?: return null
-        return PeopleState(index, fileName)
+        return shown(index, fileName, 0)
     }
 
     private suspend fun save(account: String, fileName: String, raw: String) {

@@ -757,6 +757,7 @@ fun main(args: Array<String>) {
             "verify-adaptive-workspace" -> { verifyAdaptiveWorkspace(); 0 }
             "verify-adaptive-actions" -> { verifyAdaptiveActions(); 0 }
             "verify-tab-reorder" -> { verifyTabReorder(); 0 }
+            "verify-viewer-edit" -> { verifyViewerEdit(); 0 }
             "verify-shared-details-tasks" -> { verifySharedDetailsTasks(); 0 }
             "verify-file-building-blocks" -> { verifyFileBuildingBlocks(); 0 }
             "verify-import-panel" -> { verifyImportPanel(); 0 }

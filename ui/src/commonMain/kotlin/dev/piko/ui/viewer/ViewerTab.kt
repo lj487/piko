@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PieChart
@@ -64,6 +65,8 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
     val history by data.history.flow.collectAsStateWithLifecycle()
     val people by data.people.state.collectAsStateWithLifecycle()
     var clearing by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Editing?>(null) }
+    val pending by data.edits.pending.collectAsStateWithLifecycle()
     val lock = data.lock
     var locked by remember { mutableStateOf(lock?.enabled == true) }
     Column {
@@ -127,6 +130,20 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 },
                 trailingIcon = null,
             )
+            val index = people.index
+            if (index?.editable == true) {
+                SettingsNavigationRow(
+                    icon = Icons.Outlined.History,
+                    title = tr("改动记录", "Change log", "変更履歴", "변경 기록", "改動記錄"),
+                    supporting = if (pending.isEmpty()) {
+                        tr("改过的名字和归类，可以撤回", "Renames and merges; can be undone", "名前と分類の変更。元に戻せます", "이름과 분류 변경. 되돌릴 수 있습니다", "改過的名字和歸類，可以撤回")
+                    } else {
+                        tr("${pending.size} 条等电脑读", "${pending.size} waiting for the computer", "${pending.size} 件待機中", "${pending.size}개 대기 중", "${pending.size} 條等電腦讀")
+                    },
+                    onClick = { editing = Editing.Log },
+                    trailingIcon = null,
+                )
+            }
             SettingsNavigationRow(
                 icon = Icons.Outlined.DeleteSweep,
                 title = tr("清空观看记录", "Clear watch history", "視聴履歴を消去", "시청 기록 지우기", "清空觀看記錄"),
@@ -150,6 +167,7 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
             )
         }
     }
+    people.index?.let { EditPanels(data, it, editing, onChange = { next -> editing = next }) }
     if (clearing) {
         PikoDialog(
             onDismissRequest = { clearing = false },

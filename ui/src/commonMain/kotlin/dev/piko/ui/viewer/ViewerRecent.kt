@@ -52,6 +52,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     // null 是还没问到；问到了却没有的，是已经删掉的
     var files by remember(client?.account) { mutableStateOf<Map<String, FileStat?>>(emptyMap()) }
     var forgetting by remember { mutableStateOf<Watched?>(null) }
+    var editing by remember { mutableStateOf<Editing?>(null) }
     ScrollToTop(scrollToTop, grid)
     LaunchedEffect(client?.account) { data.refreshPeople() }
 
@@ -124,11 +125,16 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
             if (fresh.isNotEmpty()) {
                 item(key = "added-title", span = { GridItemSpan(maxLineSpan) }) { SectionTitle(tr("最近添加", "Recently added", "最近追加", "최근 추가", "最近新增")) }
                 items(fresh, key = { "added-${it.id}" }) { file ->
-                    Poster(file.withPoster(index), progress = history.progressOf(file.id)) { play(file, "") }
+                    Poster(
+                        file.withPoster(index),
+                        progress = history.progressOf(file.id),
+                        onLongClick = if (index?.editable == true) ({ editing = Editing.Video(file, null) }) else null,
+                    ) { play(file, "") }
                 }
             }
         }
     }
+    if (index != null) EditPanels(data, index, editing, onChange = { editing = it })
     forgetting?.let { entry ->
         PikoDialog(
             onDismissRequest = { forgetting = null },

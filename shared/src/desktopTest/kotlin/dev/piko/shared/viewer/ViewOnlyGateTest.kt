@@ -158,6 +158,36 @@ class ViewOnlyGateTest {
         assertFalse(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"pending"}}"""))
     }
 
+    @Test
+    fun `a folder passes only with the permitted name in the permitted place`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val files = "/drive/v1/files"
+        val name = "e1-abcdefgh"
+        fun body(parent: String = "changes", folder: String = name, kind: String = "drive#folder", more: String = "") =
+            """{"kind":"$kind","parent_id":"$parent","name":"$folder"$more}"""
+        assertFalse(gate.ask("POST", drive, files, body()))
+        gate.permittingFolder("changes", name) {
+            assertTrue(gate.ask("POST", drive, files, body()))
+            assertFalse(gate.ask("POST", drive, files, body(parent = "elsewhere")))
+            assertFalse(gate.ask("POST", drive, files, body(folder = "e1-abcdefgi")))
+            assertFalse(gate.ask("POST", drive, files, body(kind = "drive#file")))
+            assertFalse(gate.ask("POST", drive, files, body(more = ""","upload_type":"UPLOAD_TYPE_URL"""")))
+            assertFalse(gate.ask("POST", drive, files, """{"kind":"drive#folder","name":"$name"}"""))
+            assertFalse(gate.ask("POST", drive, files, null))
+            assertFalse(gate.ask("POST", drive, files, body(), hasQuery = true))
+            assertFalse(gate.ask("POST", "other.test", files, body()))
+            assertFalse(gate.ask("PATCH", drive, "$files/abc", body()))
+            assertFalse(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"changes"}}"""))
+        }
+        assertFalse(gate.ask("POST", drive, files, body()))
+        for (other in listOf("", "随便", "e2-abcdefgh", "e1-abc", "e1-abc/defgh")) {
+            assertFailsWith<IllegalArgumentException>(other) { gate.permittingFolder("changes", other) {} }
+        }
+        assertFailsWith<IllegalArgumentException> { gate.permittingFolder("", name) {} }
+        assertFailsWith<IllegalStateException> { gate.permittingFolder("changes", name) { error("boom") } }
+        assertFalse(gate.ask("POST", drive, files, body()))
+    }
+
     // 以下用真实的 SDK 走一遍：请求要么没有发出，要么发得和放行表一致
 
     private class Cloud(val files: List<FileStat>) {
@@ -275,6 +305,34 @@ class ViewOnlyGateTest {
         assertFailsWith<ViewOnlyException> { cloud.client.moveToPendingDelete(cloud.gate, listOf("people")) }
         assertFailsWith<ViewOnlyException> { cloud.client.moveToPendingDelete(cloud.gate, listOf("pending")) }
         assertFailsWith<ViewOnlyException> { cloud.client.moveToPendingDelete(cloud.gate, listOf("v1", "gone")) }
+        assertEquals(emptyList(), cloud.writes.toList())
+        cloud.client.close()
+    }
+
+    private val edit = PeopleEdit("edit0001", 1_800_000_000, EditKind.NAME, person = "p1", name = "新名字")
+
+    @Test
+    fun `an edit is one empty folder in the changes folder and nothing else`() = runBlocking {
+        val cloud = Cloud(library + folder("lib", "_片库") + folder("changes", "改动", "lib"))
+        runCatching { cloud.client.sendEdit(cloud.gate, edit) }                     // 假云盘不回文件夹的 id，发出去就够了
+        assertEquals(1, cloud.writes.size)
+        assertTrue(cloud.writes.single().startsWith("POST /drive/v1/files {"), cloud.writes.single())
+        assertTrue("\"parent_id\":\"changes\"" in cloud.writes.single() && "\"name\":\"${folderName(edit)}\"" in cloud.writes.single())
+        assertFailsWith<ViewOnlyException> { cloud.client.createFolder("changes", "e1-abcdefgh") }
+        cloud.client.close()
+    }
+
+    @Test
+    fun `no edit without exactly one changes folder, or with a name that does not fit`() = runBlocking {
+        for (files in listOf(library, library + folder("lib", "_片库"), library + folder("lib", "_片库") + folder("lib2", "_片库") + folder("changes", "改动", "lib"),
+            library + folder("lib", "_片库") + folder("c1", "改动", "lib") + folder("c2", "改动", "lib"))) {
+            val cloud = Cloud(files)
+            assertFailsWith<ViewOnlyException> { cloud.client.sendEdit(cloud.gate, edit) }
+            assertEquals(emptyList(), cloud.writes.toList())
+            cloud.client.close()
+        }
+        val cloud = Cloud(library + folder("lib", "_片库") + folder("changes", "改动", "lib"))
+        assertFailsWith<ViewOnlyException> { cloud.client.sendEdit(cloud.gate, edit.copy(name = "长".repeat(60))) }
         assertEquals(emptyList(), cloud.writes.toList())
         cloud.client.close()
     }

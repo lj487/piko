@@ -109,6 +109,8 @@ class FakePikPak {
     fun addFile(name: String, size: Long, parentId: String = "", modified: String = "2026-09-18T21:30:00.000+08:00", trashed: Boolean = false, starred: Boolean = false): Node =
         add(Node(newId(), parentId, name, false, size, modified, trashed, starred))
 
+    fun children(parentId: String): List<Node> = synchronized(nodes) { nodes.values.filter { it.parentId == parentId && !it.trashed } }
+
     fun node(name: String): Node = synchronized(nodes) { nodes.values.first { it.name == name } }
 
     // 带内容的文件（归档清单），直链指向 /blob/<id>，由同一个拦截器作答：没有单独注入 CDN 客户端时，SDK 下载也走它
@@ -288,6 +290,12 @@ class FakePikPak {
                 // 用 4xx：5xx 会被 SDK 退避重试三次，也会被当成网络波动
                 if (listFails) 400 to """{"error_code":3,"error":"invalid_argument","error_description":"服务暂时不可用"}"""
                 else 200 to listFiles(url.queryParameter("parent_id").orEmpty(), url.queryParameter("filters").orEmpty())
+            }
+            path.endsWith("/drive/v1/files:batchGet") && method == "GET" -> {
+                val ids = url.queryParameterValues("ids").toSet()
+                200 to buildJsonObject {
+                    put("files", buildJsonArray { synchronized(nodes) { nodes.values.filter { it.id in ids } }.forEach { add(buildJsonObject { putNode(it) }) } })
+                }.toString()
             }
             path.contains("/drive/v1/files/") && method == "GET" -> synchronized(nodes) { nodes[path.substringAfterLast('/')] }
                 ?.let { 200 to buildJsonObject { putNode(it, detail = true) }.toString() }

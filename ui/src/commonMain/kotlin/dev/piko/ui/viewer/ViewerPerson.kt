@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.SortByAlpha
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.FilledTonalButton
@@ -39,6 +40,7 @@ import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.Watched
 import dev.piko.shared.viewer.arrangeVideos
+import dev.piko.shared.viewer.isDraft
 import dev.piko.ui.components.FullScreenLoading
 import dev.piko.ui.components.PikoEmptyState
 import dev.piko.ui.components.PikoScaffold
@@ -65,14 +67,20 @@ fun ViewerPersonScreen(
     var problem by remember(personId) { mutableStateOf<LoadProblem?>(null) }
     var onlyUnwatched by rememberSaveable(personId) { mutableStateOf(false) }
     var onlySubtitled by rememberSaveable(personId) { mutableStateOf(false) }
-    LaunchedEffect(personId, attempt) {
+    var editing by remember(personId) { mutableStateOf<Editing?>(null) }
+    var joined by remember(personId) { mutableStateOf(false) }
+    val person = state.index?.person(personId)
+    // 并到别人那里以后，这一页就没有了
+    LaunchedEffect(joined, person == null) { if (joined && person == null) onBack() }
+    LaunchedEffect(personId, attempt, person?.videoIds) {
+        if (joined) return@LaunchedEffect
         try {
             problem = null
             if (data.people.state.value.index == null) data.refreshPeople()
-            val person = data.people.state.value.index?.person(personId)
+            val now = data.people.state.value.index?.person(personId)
                 ?: throw LoadFailure(data.people.state.value.problem ?: LoadProblem.GONE)
-            if (videos == null) videos = data.people.savedVideos(person)
-            videos = data.people.freshVideos(person)
+            if (videos == null) videos = data.people.savedVideos(now)
+            videos = data.people.freshVideos(now)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -80,7 +88,8 @@ fun ViewerPersonScreen(
         }
     }
     val index = state.index
-    val all = videos
+    // 刚归到别人那里、拿掉的马上不列，不等网盘
+    val all = videos?.filter { person == null || person.folderId != null || it.id in person.videoIds }
     val retry = { attempt++; Unit }
     val starred = personId in choices.favourites
     val star = iconBarItem(
@@ -90,7 +99,16 @@ fun ViewerPersonScreen(
         priority = PinnedPriority,
         key = "favourite",
     )
-    PikoScaffold(topBar = { PikoTopBar(title = personName, onBackClick = onBack, actions = listOf(star)) }) { padding ->
+    val edit = iconBarItem(
+        icon = Icons.Outlined.Edit,
+        label = tr("改名、归类", "Rename or merge", "名前と分類", "이름과 분류", "改名、歸類"),
+        onClick = { person?.let { editing = Editing.Menu(it) } },
+        priority = PinnedPriority,
+        key = "edit",
+    )
+    val editable = index?.editable == true && person != null && !person.isDraft
+    if (index != null) EditPanels(data, index, editing, onChange = { editing = it }, onJoined = { joined = true })
+    PikoScaffold(topBar = { PikoTopBar(title = person?.name ?: personName, onBackClick = onBack, actions = if (editable) listOf(star, edit) else listOf(star)) }) { padding ->
         val failed = problem
         if (all == null) {
             if (failed != null) ProblemPage(failed, padding, retry) else FullScreenLoading(Modifier.padding(padding))
@@ -136,7 +154,11 @@ fun ViewerPersonScreen(
             }
             items(shown, key = { it.id }) { file ->
                 val card = remember(file, index) { file.withPoster(index) }
-                Poster(card, progress = history.progressOf(file.id)) { play(file) }
+                Poster(
+                    card,
+                    progress = history.progressOf(file.id),
+                    onLongClick = if (editable) ({ editing = Editing.Video(file, person) }) else null,
+                ) { play(file) }
             }
         }
     }

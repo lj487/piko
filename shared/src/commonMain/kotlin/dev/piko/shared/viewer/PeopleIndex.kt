@@ -58,6 +58,8 @@ class PeopleIndex(
     val recent: List<String> = emptyList(),
     /** 有字幕的视频；null 是索引里没有这一项。 */
     val subtitled: Set<String>? = null,
+    /** 电脑读到过的手动改动，新的在前；null 是电脑上的程序还不会读。 */
+    val edits: List<DoneEdit>? = null,
 ) {
     val fromFolders: Boolean get() = people.any { it.folderId != null }
     val kinds: Set<PersonKind> get() = people.flatMapTo(mutableSetOf()) { it.kinds } - PersonKind.OTHER
@@ -78,7 +80,7 @@ class PeopleIndex(
 /**
  * 读索引。格式：
  * `{"version":1,"updated":"…","people":[{"id":"…","name":"…","avatar":"GCID","kinds":["person"],"latest":"…","videos":["文件 ID",…]}],
- *  "posters":{"文件 ID":"GCID"},"recent":["文件 ID",…],"subtitled":["文件 ID",…]}`
+ *  "posters":{"文件 ID":"GCID"},"recent":["文件 ID",…],"subtitled":["文件 ID",…],"edits":[…]}`
  *
  * 第 1 版以内只加字段：不认识的略过，缺的当没有，新旧应用都能读；要改已有字段的意思才升版本。
  * 缺 id、缺名字或没有视频的人物略过。不是第 1 版或读不懂时返回 null。
@@ -102,6 +104,7 @@ fun parsePeopleIndex(text: String): PeopleIndex? {
         updated = root["updated"].text(),
         recent = root["recent"].ids(),
         subtitled = (root["subtitled"] as? JsonArray)?.ids()?.toSet(),
+        edits = doneEdits(root["edits"]),
     )
 }
 

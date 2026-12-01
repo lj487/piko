@@ -15,9 +15,9 @@ import UIKit
 final class CarPlayback: NSObject, IosCarPlaybackDelegate {
     private var session: CarSession?
 
-    func attach(controller: AVPlayerViewController, player: AVPlayer, host: any IosCarPlaybackHost, title: String, artworkUrl: String?) {
+    func attach(view: UIView, player: AVPlayer, host: any IosCarPlaybackHost, title: String, artworkUrl: String?) {
         session?.stop()
-        let next = CarSession(controller: controller, player: player, host: host, title: title)
+        let next = CarSession(view: view, player: player, host: host, title: title)
         session = next
         next.start(artworkUrl: artworkUrl)
     }
@@ -152,7 +152,7 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
     private static let pausedLocationSeconds = 300.0
 
     private let player: AVPlayer
-    private weak var controller: AVPlayerViewController?
+    private weak var view: UIView?
     private let host: any IosCarPlaybackHost
     private let title: String
     private let contentIdentifier = "piko." + UUID().uuidString
@@ -196,8 +196,8 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
     private let button = UIButton(type: .system)
     private var buttonSince = CACurrentMediaTime()
 
-    init(controller: AVPlayerViewController, player: AVPlayer, host: any IosCarPlaybackHost, title: String) {
-        self.controller = controller
+    init(view: UIView, player: AVPlayer, host: any IosCarPlaybackHost, title: String) {
+        self.view = view
         self.player = player
         self.host = host
         self.title = title
@@ -786,11 +786,11 @@ private final class CarSession: NSObject, CLLocationManagerDelegate {
         button.menu = UIMenu(title: "", children: [UIDeferredMenuElement.uncached { [weak self] done in
             done(self?.menuItems() ?? [])
         }])
-        controller?.view.addSubview(button)
+        view?.addSubview(button)
     }
 
     private func updateButton() {
-        guard let view = controller?.view else { return }
+        guard let view else { return }
         let connected = carConnected
         if !connected { buttonSince = CACurrentMediaTime() }
         let visible = connected && (player.rate == 0 || CACurrentMediaTime() - buttonSince < 8)

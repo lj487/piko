@@ -1,7 +1,7 @@
 package dev.piko.ui.ios
 
 import platform.AVFoundation.AVPlayer
-import platform.AVKit.AVPlayerViewController
+import platform.UIKit.UIView
 import kotlin.concurrent.Volatile
 
 /** 播放会话给 `CarPlayback.swift` 用的那一面。只在主线程调用。 */
@@ -30,7 +30,8 @@ interface IosCarPlaybackHost {
 
 /** 车载与锁屏的“正在播放”、方向盘按键、停车小画面，由 `CarPlayback.swift` 实现。 */
 interface IosCarPlaybackDelegate {
-    fun attach(controller: AVPlayerViewController, player: AVPlayer, host: IosCarPlaybackHost, title: String, artworkUrl: String?)
+    /** [view] 上放「车屏」按钮。 */
+    fun attach(view: UIView, player: AVPlayer, host: IosCarPlaybackHost, title: String, artworkUrl: String?)
     fun queueChanged(artworkUrl: String?)
     fun detach()
 }

@@ -30,6 +30,10 @@ data class ViewerChoices(
     val directPlay: Boolean = true,
     /** 新视频在手机上认脸。 */
     val faces: Boolean = true,
+    /** 用自己画的播放界面；默认用系统的。 */
+    val ownPlayer: Boolean = false,
+    /** 拖进度时出预览小图，只在 Wi‑Fi 上。 */
+    val scrubPreview: Boolean = true,
 )
 
 /** 存在应用私有目录的一个文件里，不上传、不同步。按账号分开。 */
@@ -81,6 +85,8 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("playNext", choices.playNext)
     put("directPlay", choices.directPlay)
     put("faces", choices.faces)
+    put("ownPlayer", choices.ownPlayer)
+    put("scrubPreview", choices.scrubPreview)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -95,5 +101,7 @@ internal fun parseChoices(text: String): ViewerChoices? {
         playNext = word("playNext").toBooleanStrictOrNull() ?: defaults.playNext,
         directPlay = word("directPlay").toBooleanStrictOrNull() ?: defaults.directPlay,
         faces = word("faces").toBooleanStrictOrNull() ?: defaults.faces,
+        ownPlayer = word("ownPlayer").toBooleanStrictOrNull() ?: defaults.ownPlayer,
+        scrubPreview = word("scrubPreview").toBooleanStrictOrNull() ?: defaults.scrubPreview,
     )
 }

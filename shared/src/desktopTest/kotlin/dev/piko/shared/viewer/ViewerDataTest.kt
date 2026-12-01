@@ -443,6 +443,8 @@ class ViewerDataTest {
         again.open("me")
         assertEquals(ViewerChoices(PeopleSort.NAME, VideoSort.NEW, setOf("b"), playNext = false), again.flow.value)
         assertEquals(ViewerChoices(), parseChoices("""{"peopleSort":"?","videoSort":1,"favourites":"x"}"""))
+        val changed = ViewerChoices(ownPlayer = true, scrubPreview = false)
+        assertEquals(changed, parseChoices(choicesText(changed)))
         assertNull(parseChoices("x"))
     }
 

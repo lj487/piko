@@ -23,6 +23,7 @@ import dev.piko.shared.media.WrappedAvPlayerUrl
 import dev.piko.shared.media.player.ExternalSubtitle
 import dev.piko.shared.media.player.IosSubtitleLoader
 import dev.piko.shared.media.player.PlayHistoryReporter
+import dev.piko.shared.media.player.SubtitleStylePrefs
 import dev.piko.shared.media.player.isChineseSubtitle
 import dev.piko.shared.media.player.isTextSubtitleName
 import dev.piko.shared.notice.PikoErrorMapper
@@ -30,6 +31,13 @@ import dev.piko.shared.state.launchOnAccountLeave
 import dev.piko.shared.data.ThumbnailClarity
 import dev.piko.shared.viewer.ParkingLock
 import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.media.player.PlayerGestureConfig
+import dev.piko.shared.viewer.player.OwnPlayer
+import dev.piko.shared.viewer.player.PlayerTouch
+import dev.piko.shared.viewer.player.PlayerTouchSink
+import dev.piko.shared.viewer.player.TapZone
+import dev.piko.shared.viewer.player.TouchLevel
+import dev.piko.shared.viewer.player.TouchTick
 import dev.piko.ui.components.resolveThumbnailModelForClarity
 import dev.piko.shared.viewer.subtitleOwners
 import dev.piko.ui.ClipFeedLinks
@@ -55,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -64,6 +73,7 @@ import platform.AVKit.AVPlayerViewController
 import platform.AVKit.AVPlayerViewControllerDelegateProtocol
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMake
+import platform.Foundation.NSBundle
 import platform.Foundation.NSError
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
@@ -93,6 +103,20 @@ fun iosVideoPlayerHost(
     )
 }
 
+/**
+ * 一个播放界面；[own] 为 null 时是系统播放器。自绘的换片子时接着用同一个。
+ * 认是不是同一个界面比这个对象，不比 [controller]：从系统那边拿回来的引用不一定是同一个。
+ */
+private class Frame(val controller: UIViewController, val own: IosPlayerScreen?) {
+    val presented: Boolean get() = controller.presentingViewController != null
+}
+
+/** 正在放的一个。 */
+private class Showing(val frame: Frame, val player: AVPlayer, val system: AVPlayerViewController?) {
+    val controller: UIViewController get() = frame.controller
+    val own: IosPlayerScreen? get() = frame.own
+}
+
 private class PlayerSession(
     private val services: PikoServices,
     private val scope: CoroutineScope,
@@ -103,7 +127,11 @@ private class PlayerSession(
     private var monitorJob: Job? = null
     private var playback: PreparedPlayback? = null
     private var wrappedUrl: WrappedAvPlayerUrl? = null
-    private var controller: AVPlayerViewController? = null
+    private var showing: Showing? = null
+
+    /** 自绘的界面开着，等下一个片子。 */
+    private var waiting: Frame? = null
+    private var orientation = IosHostBridge.ORIENTATION_UNSPECIFIED
     private var dismissalObserver: PlayerDismissalObserver? = null
     private var pipDelegate: PlayerPiPDelegate? = null
     private var pipActive: Boolean = false
@@ -116,6 +144,10 @@ private class PlayerSession(
     private var activeFileId: String = ""
     private var activePositionKey: String = ""
     private var activeTitle: String = ""
+    private var activeRequest: VideoPlayerRequest? = null
+
+    /** 这一次打开以后放起来过。 */
+    private var everPlayed: Boolean = false
     private var activeDurationMs: Long = 0L
     private var pendingInitialSeekMs: Long = 0L
     private var lastReportedCloudSec: Long = -1L
@@ -147,7 +179,13 @@ private class PlayerSession(
     private var clipFeedDismissalObserver: PlayerDismissalObserver? = null
     private var clipFeedDismissing: CompletableDeferred<Unit>? = null
 
-    fun isActive(): Boolean = controller != null || preparing?.isActive == true
+    init {
+        val center = NSNotificationCenter.defaultCenter
+        center.addObserverForName(UIApplicationWillResignActiveNotification, null, NSOperationQueue.mainQueue) { _ -> OwnPlayer.guard?.left() }
+        center.addObserverForName(UIApplicationDidBecomeActiveNotification, null, NSOperationQueue.mainQueue) { _ -> OwnPlayer.guard?.returned() }
+    }
+
+    fun isActive(): Boolean = showing != null || preparing?.isActive == true
 
     fun isClipFeedOpen(): Boolean = clipFeedOpenState
 
@@ -249,14 +287,51 @@ private class PlayerSession(
         preparing?.cancel()
         preparing = null
         closeClipFeed()
+        dropWaiting(dismiss = true)
         val previous = releasePlayer()
         if (previous != null && (previous.presentingViewController != null || previous.presentedViewController != null)) {
             previous.dismissViewControllerAnimated(false, completion = null)
         }
     }
 
-    /** Detach the native input before closing the bridge and proxy it was reading. */
-    private fun releasePlayer(flushProgress: Boolean = true): AVPlayerViewController? {
+    private fun wantsOwn(): Boolean =
+        ViewerMode.data?.settings?.flow?.value?.ownPlayer == true && OwnPlayer.guard?.broken?.value == null && IosPlayerBridge.current() != null
+
+    /** 开着的自绘界面，换片子时接着用，不闪回列表。小窗里的不留。 */
+    private fun keptFrame(): Frame? {
+        if (pipActive || modalDismissedIntoPip) return null
+        val frame = showing?.frame?.takeIf { it.own != null } ?: waiting ?: return null
+        return frame.takeIf { it.presented && !it.controller.beingDismissed }
+    }
+
+    private fun dropWaiting(dismiss: Boolean) {
+        val frame = waiting ?: return
+        waiting = null
+        frame.own?.close()
+        forgetScreen()
+        frame.controller.transitioningDelegate = null
+        if (dismiss && frame.presented) frame.controller.dismissViewControllerAnimated(false, completion = null)
+    }
+
+    /** 自绘的界面收起来以后。 */
+    private fun forgetScreen() {
+        dismissalObserver?.onClosed = null
+        dismissalObserver = null
+        OwnPlayer.guard?.end()
+        orient(IosHostBridge.ORIENTATION_UNSPECIFIED)
+    }
+
+    private fun orient(mode: Int) {
+        if (orientation == mode) return
+        orientation = mode
+        IosHostBridge.setOrientationMode(mode)
+    }
+
+    /**
+     * Detach the native input before closing the bridge and proxy it was reading.
+     * [keep] 是接着要用的自绘界面：只放下片子，不收界面，也不返回它。
+     */
+    private fun releasePlayer(flushProgress: Boolean = true, keep: Frame? = null): UIViewController? {
         if (flushProgress) {
             flushActiveProgress(urgent = true, triggerFlush = true)
         }
@@ -282,20 +357,31 @@ private class PlayerSession(
         activeObservers.forEach { center.removeObserver(it) }
         activeObservers.clear()
 
-        val previous = controller
-        controller = null
-        dismissalObserver?.onClosed = null
-        dismissalObserver = null
+        val previous = showing
+        showing = null
+        val kept = keep != null && previous?.frame === keep
+        val previousOwn = previous?.own
+        when {
+            kept -> previousOwn?.detach(waitingFor = "")
+            previousOwn != null -> {
+                previousOwn.close()
+                forgetScreen()
+            }
+            waiting == null -> {
+                dismissalObserver?.onClosed = null
+                dismissalObserver = null
+            }
+        }
         pipDelegate?.clearCallbacks()
         pipDelegate = null
         pipActive = false
         pipRestoringUi = false
         modalDismissedIntoPip = false
-        previous?.delegate = null
-        previous?.transitioningDelegate = null
+        previous?.system?.delegate = null
+        if (!kept) previous?.controller?.transitioningDelegate = null
         previous?.player?.pause()
         previous?.player?.replaceCurrentItemWithPlayerItem(null)
-        previous?.player = null
+        previous?.system?.player = null
         wrappedUrl?.close()
         wrappedUrl = null
         playback?.close()
@@ -305,12 +391,14 @@ private class PlayerSession(
         activeFileId = ""
         activePositionKey = ""
         activeTitle = ""
+        activeRequest = null
+        everPlayed = false
         activeDurationMs = 0L
         pendingInitialSeekMs = 0L
         lastReportedCloudSec = -1L
         wasPlaying = false
         subtitlesAutoSelected = false
-        return previous
+        return if (kept) null else previous?.controller
     }
 
     private suspend fun awaitPresentableHost(): UIViewController? {
@@ -352,7 +440,10 @@ private class PlayerSession(
         return fallback
     }
 
-    fun open(request: VideoPlayerRequest) {
+    fun open(request: VideoPlayerRequest) = start(request, system = false)
+
+    /** [system] 时一定用系统播放器。 */
+    private fun start(request: VideoPlayerRequest, system: Boolean) {
         val ticket = ++generation
         val sessionClient = services.clientManager.currentClient.value
         val account = sessionClient?.account
@@ -361,7 +452,13 @@ private class PlayerSession(
             var prepared: PreparedPlayback? = null
             var bridgeHandle: WrappedAvPlayerUrl? = null
             try {
-                releasePlayer(flushProgress = true)?.let { previous ->
+                val own = !system && wantsOwn()
+                val kept = if (own) keptFrame() else null
+                if (waiting !== kept) dropWaiting(dismiss = true)
+                val previousController = releasePlayer(flushProgress = true, keep = kept)
+                waiting = kept
+                kept?.own?.detach(waitingFor = request.fileName.substringBeforeLast('.').ifBlank { request.fileName })
+                previousController?.let { previous ->
                     if (previous.presentingViewController != null || previous.presentedViewController != null) {
                         // 锁屏时换下一个，界面可能迟迟不回话：不等到底
                         withTimeoutOrNull(MODAL_TRANSITION_TIMEOUT_MS) {
@@ -413,7 +510,7 @@ private class PlayerSession(
                         val message = result.exceptionOrNull()?.let {
                             PikoErrorMapper.failure(tr("播放", "Play", "再生", "재생", "播放"), it)
                         } ?: tr("无法播放此文件", "Unable to play this file", "このファイルを再生できません", "이 파일을 재생할 수 없습니다", "無法播放此檔案")
-                        presentPlaybackError(message)
+                        fail(message)
                         return@launch
                     }
                     val durationSec = prepared?.info?.durationSeconds?.takeIf { it > 0L } ?: DEFAULT_HLS_DURATION_SECONDS
@@ -434,7 +531,7 @@ private class PlayerSession(
                 if (url == null) {
                     cloudPosJob?.cancel()
                     PikoLog.w(TAG, "Invalid playback URL for $targetLog")
-                    presentPlaybackError(tr("无法播放此文件", "Unable to play this file", "このファイルを再生できません", "이 파일을 재생할 수 없습니다", "無法播放此檔案"))
+                    fail(tr("无法播放此文件", "Unable to play this file", "このファイルを再生できません", "이 파일을 재생할 수 없습니다", "無法播放此檔案"))
                     return@launch
                 }
 
@@ -454,6 +551,7 @@ private class PlayerSession(
                     if (knownDurationMs > 0L && candidate >= knownDurationMs - NEAR_END_MILLIS) 0L else candidate
                 }
 
+                val fastRate = services.preferences.playerBoostSpeedFlow.first()
                 val host = awaitPresentableHost()
                 if (ticket != generation || account != services.clientManager.currentClient.value?.account) {
                     return@launch
@@ -473,80 +571,35 @@ private class PlayerSession(
                 val asset = AVURLAsset.URLAssetWithURL(straight ?: url, options = null)
                 val item = AVPlayerItem.playerItemWithAsset(asset)
                 val avPlayer = AVPlayer.playerWithPlayerItem(item)
-                val next = AVPlayerViewController()
-                next.player = avPlayer
-                next.allowsPictureInPicturePlayback = true
                 val car = IosCarPlaybackBridge.current()
-                next.updatesNowPlayingInfoCenter = car == null
-                next.modalPresentationStyle = UIModalPresentationFullScreen
-                val observer = PlayerDismissalObserver {
-                    if (controller === next) {
-                        if (pipActive) {
-                            modalDismissedIntoPip = true
-                        } else {
-                            generation++
-                            releasePlayer(flushProgress = true)
-                        }
-                    }
+                val reused = waiting?.takeIf { own }
+                waiting = null
+                val screen = if (own) reused?.own ?: IosPlayerBridge.current()?.make() else null
+                val systemPlayer = if (screen == null) AVPlayerViewController() else null
+                val frame = reused ?: Frame(screen?.controller ?: systemPlayer ?: return@launch, screen)
+                val next = Showing(frame, avPlayer, systemPlayer)
+                next.system?.let { vc ->
+                    vc.player = avPlayer
+                    vc.allowsPictureInPicturePlayback = true
+                    vc.updatesNowPlayingInfoCenter = car == null
                 }
-                val delegate = PlayerPiPDelegate(
-                    onWillStart = {
-                        if (controller === next) {
-                            pipActive = true
-                            pipRestoringUi = false
-                        }
-                    },
-                    onFailed = {
-                        if (controller === next) {
-                            pipActive = false
-                            pipRestoringUi = false
-                            if (modalDismissedIntoPip) {
-                                generation++
-                                releasePlayer(flushProgress = true)
-                            }
-                        }
-                    },
-                    onDidStop = {
-                        if (controller === next) {
-                            pipActive = false
-                            val wasRestoring = pipRestoringUi
-                            pipRestoringUi = false
-                            if (!wasRestoring && (modalDismissedIntoPip || next.presentingViewController == null)) {
-                                generation++
-                                releasePlayer(flushProgress = true)
-                            }
-                        }
-                    },
-                    onRestoreUi = restore@{ vc, complete ->
-                        if (controller !== next || vc !== next) {
-                            complete(false)
-                            return@restore
-                        }
-                        pipRestoringUi = true
-                        if (!modalDismissedIntoPip && next.presentingViewController != null) {
-                            complete(true)
-                            return@restore
-                        }
-                        scope.launch(Dispatchers.Main.immediate) {
-                            val restoreHost = awaitPresentableHost()
-                            if (controller !== next || restoreHost == null) {
-                                pipRestoringUi = false
-                                complete(false)
-                                return@launch
-                            }
-                            modalDismissedIntoPip = false
-                            next.transitioningDelegate = dismissalObserver
-                            restoreHost.presentViewController(next, animated = true) {
-                                complete(true)
-                            }
-                        }
-                    },
-                )
-                next.transitioningDelegate = observer
-                next.delegate = delegate
-                controller = next
-                dismissalObserver = observer
-                pipDelegate = delegate
+                next.controller.modalPresentationStyle = UIModalPresentationFullScreen
+                showing = next
+                if (reused == null) {
+                    val observer = PlayerDismissalObserver { onDismissed(frame) }
+                    next.controller.transitioningDelegate = observer
+                    dismissalObserver = observer
+                }
+                next.system?.let { vc ->
+                    val delegate = PlayerPiPDelegate(
+                        onWillStart = { pipStarting(next) },
+                        onFailed = { pipFailed(next) },
+                        onDidStop = { pipStopped(next) },
+                        onRestoreUi = { _, complete -> pipRestore(next, complete) },
+                    )
+                    vc.delegate = delegate
+                    pipDelegate = delegate
+                }
                 pipActive = false
                 pipRestoringUi = false
                 modalDismissedIntoPip = false
@@ -559,6 +612,8 @@ private class PlayerSession(
                 activeFileId = request.fileId
                 activePositionKey = positionKey
                 activeTitle = request.fileName
+                activeRequest = request
+                everPlayed = false
                 activeDurationMs = (playback?.info?.durationSeconds ?: 0L) * 1_000L
                 pendingInitialSeekMs = if (deferInitialSeek) resumeStartMs else 0L
                 lastReportedCloudSec = -1L
@@ -574,19 +629,23 @@ private class PlayerSession(
 
                 attachSessionObservers(next, item, ticket)
                 carDelegate = car
+                if (screen != null) {
+                    OwnPlayer.guard?.begin(aboutPlayback(request.fileName, straight != null))
+                    screen.attach(avPlayer, OwnHost(next, screen, ticket, fastRate))
+                }
                 car?.attach(
-                    controller = next,
+                    view = next.controller.view,
                     player = avPlayer,
                     host = CarHost(next, ticket),
                     title = request.fileName.substringBeforeLast('.').ifBlank { request.fileName },
                     artworkUrl = artworkUrl(request.fileId),
                 )
-                attachSubtitles(next, avPlayer, item, request.fileId, ticket)
+                attachSubtitles(next, item, request.fileId, ticket)
                 monitorJob = scope.launch {
                     monitorPlaybackLoop(next, item, ticket, targetLog)
                 }
 
-                host.presentViewController(next, animated = true, completion = null)
+                if (reused == null) host.presentViewController(next.controller, animated = true, completion = null)
                 if (!deferInitialSeek) {
                     if (resumeStartMs > 0L) {
                         PikoLog.d(TAG, "Resuming iOS AVPlayer at ${resumeStartMs}ms: $targetLog")
@@ -598,12 +657,96 @@ private class PlayerSession(
                 // Includes missing proxy URLs, cancelled preparations, and unavailable UIKit hosts.
                 bridgeHandle?.close()
                 prepared?.close()
+                // 没放起来，也没有更新的一次来接手
+                if (ticket == generation && showing == null) dropWaiting(dismiss = true)
+            }
+        }
+    }
+
+    private suspend fun fail(message: String) {
+        if (waiting != null) {
+            dropWaiting(dismiss = true)
+            awaitPresentableHost()
+        }
+        presentPlaybackError(message)
+    }
+
+    /** 给异常退出的记录用：没有片名和网址。 */
+    private fun aboutPlayback(name: String, straight: Boolean): String {
+        val version = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleVersion") as? String
+        val type = name.substringAfterLast('.', "").lowercase().take(5)
+        return "$version · iOS ${UIDevice.currentDevice.systemVersion} · $type · ${if (straight) "直连" else "本机"}"
+    }
+
+    /** 界面收起来了：用户关的，或者进了小窗。 */
+    private fun onDismissed(frame: Frame) {
+        when {
+            showing?.frame === frame -> if (pipActive) {
+                modalDismissedIntoPip = true
+            } else {
+                generation++
+                releasePlayer(flushProgress = true)
+            }
+            waiting === frame -> {
+                generation++
+                preparing?.cancel()
+                preparing = null
+                dropWaiting(dismiss = false)
+            }
+        }
+    }
+
+    // --- 小窗 ---
+
+    private fun pipStarting(current: Showing) {
+        if (showing !== current) return
+        pipActive = true
+        pipRestoringUi = false
+    }
+
+    private fun pipFailed(current: Showing) {
+        if (showing !== current) return
+        pipActive = false
+        pipRestoringUi = false
+        if (modalDismissedIntoPip) {
+            generation++
+            releasePlayer(flushProgress = true)
+        }
+    }
+
+    private fun pipStopped(current: Showing) {
+        if (showing !== current) return
+        pipActive = false
+        val wasRestoring = pipRestoringUi
+        pipRestoringUi = false
+        if (!wasRestoring && (modalDismissedIntoPip || current.controller.presentingViewController == null)) {
+            generation++
+            releasePlayer(flushProgress = true)
+        }
+    }
+
+    private fun pipRestore(current: Showing, complete: (Boolean) -> Unit) {
+        if (showing !== current) return complete(false)
+        pipRestoringUi = true
+        val vc = current.controller
+        if (!modalDismissedIntoPip && vc.presentingViewController != null) return complete(true)
+        scope.launch(Dispatchers.Main.immediate) {
+            val restoreHost = awaitPresentableHost()
+            if (showing !== current || restoreHost == null) {
+                pipRestoringUi = false
+                complete(false)
+                return@launch
+            }
+            modalDismissedIntoPip = false
+            vc.transitioningDelegate = dismissalObserver
+            restoreHost.presentViewController(vc, animated = true) {
+                complete(true)
             }
         }
     }
 
     private fun attachSessionObservers(
-        playerController: AVPlayerViewController,
+        current: Showing,
         item: AVPlayerItem,
         ticket: Long,
     ) {
@@ -613,7 +756,7 @@ private class PlayerSession(
             `object` = item,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
-            if (controller !== playerController || ticket != generation) return@addObserverForName
+            if (showing !== current || ticket != generation) return@addObserverForName
             val durMs = resolveDurationMillis(item)
             if (activePositionKey.isNotBlank()) {
                 services.mediaRepository.savePlaybackPositionAsync(activePositionKey, 0L)
@@ -639,7 +782,7 @@ private class PlayerSession(
             `object` = null,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
-            if (controller !== playerController || ticket != generation) return@addObserverForName
+            if (showing !== current || ticket != generation) return@addObserverForName
             flushActiveProgress(urgent = true, triggerFlush = true)
         }
     }
@@ -649,8 +792,7 @@ private class PlayerSession(
      * 只按“视频名.”开头配，不跑整个文件夹的命名解析；哪一步出错都只是没有字幕，不影响播放。
      */
     private fun attachSubtitles(
-        playerController: AVPlayerViewController,
-        avPlayer: AVPlayer,
+        current: Showing,
         item: AVPlayerItem,
         fileId: String,
         ticket: Long,
@@ -660,8 +802,9 @@ private class PlayerSession(
         subtitleJob = scope.launch {
             try {
                 val siblings = services.driveRepository.siblingMedia(fileId)
-                if (controller === playerController && ticket == generation) {
+                if (showing === current && ticket == generation) {
                     if (carQueue.isEmpty()) carQueue = siblings.videos
+                    current.own?.refresh()
                     carDelegate?.queueChanged(artworkUrl(fileId))
                 }
                 val mine = siblings.subtitles
@@ -678,14 +821,15 @@ private class PlayerSession(
                     } finally {
                         prepared.stream.close()
                     } ?: continue
-                    if (controller !== playerController || ticket != generation) return@launch
+                    if (showing !== current || ticket != generation) return@launch
                     val overlay = subtitleOverlay ?: IosSubtitleOverlay(
-                        controller = playerController,
-                        player = avPlayer,
+                        surface = current.own?.let(::OwnSubtitleSurface) ?: SystemSubtitleSurface(current.system ?: return@launch),
+                        player = current.player,
                         stylePrefs = services.preferences.currentSnapshot.subtitleStyle,
                         onExternalShown = { if (subtitlesAutoSelected) hideEmbeddedSubtitle(item) },
                     ).also { subtitleOverlay = it }
                     overlay.add(if (isChineseSubtitle(label, null)) tr("中文", "Chinese", "中国語", "중국어", "中文") + " · $label" else label.ifBlank { tr("字幕", "Subtitles", "字幕", "자막", "字幕") }, cues)
+                    current.own?.refresh()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -708,15 +852,15 @@ private class PlayerSession(
     }
 
     private suspend fun monitorPlaybackLoop(
-        playerController: AVPlayerViewController,
+        current: Showing,
         item: AVPlayerItem,
         ticket: Long,
         targetLog: String,
     ) {
         var lastPeriodicPersistAt = TimeSource.Monotonic.markNow()
         var waitingSince: TimeSource.Monotonic.ValueTimeMark? = null
-        while (scope.isActive && controller === playerController && ticket == generation) {
-            val avPlayer = playerController.player ?: break
+        while (scope.isActive && showing === current && ticket == generation) {
+            val avPlayer = current.player
             if (preferDirect && usingDirect && !externalActive) {
                 val waiting = avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
                 if (!waiting) waitingSince = null else if (waitingSince == null) waitingSince = TimeSource.Monotonic.markNow()
@@ -725,7 +869,7 @@ private class PlayerSession(
                 if ((stuck || item.status == AVPlayerItemStatusFailed) && fallback != null) {
                     preferDirect = false
                     usingDirect = false
-                    replaceItem(playerController, fallback, ticket)
+                    replaceItem(current, fallback, ticket)
                     return
                 }
             }
@@ -742,7 +886,7 @@ private class PlayerSession(
                         playAfterSeek = true
                         PikoLog.d(TAG, "Resuming bridged iOS AVPlayer at ${deferredSeek}ms: $targetLog")
                         avPlayer.seekToTime(CMTimeMake(deferredSeek, 1000)) { _ ->
-                            if (resume && controller === playerController && ticket == generation) {
+                            if (resume && showing === current && ticket == generation) {
                                 avPlayer.play()
                             }
                         }
@@ -750,6 +894,13 @@ private class PlayerSession(
                 }
                 AVPlayerItemStatusFailed -> {
                     pendingInitialSeekMs = 0L
+                    val request = activeRequest
+                    if (current.own != null && !everPlayed && request != null) {
+                        // 自绘的里面没放起来，换系统播放器再试一次
+                        PikoLog.w(TAG, "Own player could not start, using the system player: $targetLog")
+                        start(request, system = true)
+                        return
+                    }
                 }
             }
             subtitleOverlay?.refresh()
@@ -759,6 +910,7 @@ private class PlayerSession(
                 avPlayer.timeControlStatus != AVPlayerTimeControlStatusPaused
             if (playingNow) {
                 wasPlaying = true
+                everPlayed = true
                 startHintMs = 0L
                 if (lastPeriodicPersistAt.elapsedNow().inWholeMilliseconds >= PERIODIC_PERSIST_INTERVAL_MS) {
                     lastPeriodicPersistAt = TimeSource.Monotonic.markNow()
@@ -786,7 +938,10 @@ private class PlayerSession(
     }
 
     private fun playAdjacent(step: Int) {
-        val target = adjacent(step) ?: return
+        play(adjacent(step) ?: return)
+    }
+
+    private fun play(target: FileStat) {
         val queue = activePlaylist.ifEmpty { carQueue }
         keepAwakeBriefly()
         open(VideoPlayerRequest(target.id, target.name, localPath = null, playlist = queue))
@@ -822,7 +977,7 @@ private class PlayerSession(
         return NSURL.URLWithString(info.currentUrl)
     }
 
-    private fun onExternalPlayback(active: Boolean, playerController: AVPlayerViewController, ticket: Long) {
+    private fun onExternalPlayback(active: Boolean, current: Showing, ticket: Long) {
         externalJob?.cancel()
         externalJob = scope.launch(Dispatchers.Main.immediate) {
             if (active) externalActive = true
@@ -830,15 +985,15 @@ private class PlayerSession(
             if (!active) delay(EXTERNAL_RETURN_DELAY_MS)
             externalActive = active
             val direct = active || preferDirect
-            if (controller !== playerController || ticket != generation || direct == usingDirect) return@launch
+            if (showing !== current || ticket != generation || direct == usingDirect) return@launch
             val url = (if (direct) directUrl else proxiedUrl) ?: return@launch
             usingDirect = direct
-            replaceItem(playerController, url, ticket)
+            replaceItem(current, url, ticket)
         }
     }
 
-    private fun replaceItem(playerController: AVPlayerViewController, url: NSURL, ticket: Long) {
-        val avPlayer = playerController.player ?: return
+    private fun replaceItem(current: Showing, url: NSURL, ticket: Long) {
+        val avPlayer = current.player
         flushActiveProgress(urgent = false, triggerFlush = false)
         val seconds = CMTimeGetSeconds(avPlayer.currentTime())
         val positionMs = if (seconds.isFinite() && seconds > 0.0) (seconds * 1_000.0).roundToLong() else startHintMs
@@ -852,21 +1007,21 @@ private class PlayerSession(
         pendingInitialSeekMs = positionMs
         playAfterSeek = playing
         avPlayer.replaceCurrentItemWithPlayerItem(item)
-        attachSessionObservers(playerController, item, ticket)
+        attachSessionObservers(current, item, ticket)
         val targetLog = logFile(activeFileId, activeTitle)
         PikoLog.d(TAG, "Switched AVPlayer source (external=$usingDirect): $targetLog")
         monitorJob = scope.launch {
-            monitorPlaybackLoop(playerController, item, ticket, targetLog)
+            monitorPlaybackLoop(current, item, ticket, targetLog)
         }
         if (positionMs <= 0L && playing) avPlayer.play()
     }
 
     private inner class CarHost(
-        private val playerController: AVPlayerViewController,
+        private val mine: Showing,
         private val ticket: Long,
     ) : IosCarPlaybackHost {
         private val lock = ParkingLock()
-        private val current: Boolean get() = controller === playerController && ticket == generation
+        private val current: Boolean get() = showing === mine && ticket == generation
 
         override val hasNext: Boolean get() = current && adjacent(1) != null
         override val hasPrevious: Boolean get() = current && adjacent(-1) != null
@@ -894,13 +1049,192 @@ private class PlayerSession(
         override fun secondsUntilParked(now: Double): Int = lock.secondsLeft(now) ?: -1
 
         override fun externalPlayback(active: Boolean) {
-            if (current) onExternalPlayback(active, playerController, ticket)
+            if (current) onExternalPlayback(active, mine, ticket)
         }
+    }
+
+    /** 自绘界面用的那一面：列表、字幕、手势。换了片子以后旧的什么都不做。 */
+    private inner class OwnHost(
+        private val mine: Showing,
+        private val screen: IosPlayerScreen,
+        private val ticket: Long,
+        override val fastRate: Float,
+    ) : IosPlayerHost, PlayerTouchSink {
+        private val current: Boolean get() = showing === mine && ticket == generation
+        private val touch = PlayerTouch(this).also { it.config = services.preferences.currentSnapshot.playerLayout.gestures }
+
+        override val name: String = activeTitle.substringBeforeLast('.').ifBlank { activeTitle }
+
+        override val hasNext: Boolean get() = current && adjacent(1) != null
+        override val hasPrevious: Boolean get() = current && adjacent(-1) != null
+        override val skipSeconds: Int get() = services.preferences.currentSnapshot.playerLayout.effectiveDoubleTapSeekSeconds
+
+        // 本机转出来的分段流取不了单张画面
+        override val previewAllowed: Boolean
+            get() = current && wrappedUrl?.isHls != true && ViewerMode.data?.let { it.settings.flow.value.scrubPreview && it.onWifi } == true
+
+        override fun playNext() {
+            if (current) playAdjacent(1)
+        }
+
+        override fun playPrevious() {
+            if (current) playAdjacent(-1)
+        }
+
+        override val queueCount: Int get() = if (current) carQueue.size else 0
+        override val queueIndex: Int get() = if (current) carQueue.indexOfFirst { it.id == activeFileId } else -1
+        override fun queueName(index: Int): String = carQueue.getOrNull(index)?.name?.let { it.substringBeforeLast('.').ifBlank { it } }.orEmpty()
+        override fun queuePicture(index: Int): String? = carQueue.getOrNull(index)?.let { artworkUrl(it.id) }
+
+        override fun playAt(index: Int) {
+            if (current && index != queueIndex) carQueue.getOrNull(index)?.let { play(it) }
+        }
+
+        private val subtitles: IosSubtitleOverlay? get() = if (current) subtitleOverlay else null
+        private val subtitleStyle get() = services.preferences.currentSnapshot.subtitleStyle
+        override val subtitleCount: Int get() = subtitles?.titles?.size ?: 0
+        override val subtitleIndex: Int get() = subtitles?.selectedIndex ?: -1
+        override fun subtitleName(index: Int): String = subtitles?.titles?.getOrNull(index).orEmpty()
+
+        override fun chooseSubtitle(index: Int) {
+            subtitles?.choose(index)
+        }
+
+        override val subtitleSize: Int get() = subtitleStyle.fontSize
+        override val subtitlePosition: Int get() = subtitleStyle.position
+        override val subtitleShade: Int get() = subtitleStyle.let { if (it.showBackground) it.backgroundOpacity else 0 }
+        override val subtitleDelayMs: Int get() = subtitles?.delayMs ?: 0
+
+        override fun changeSubtitles(size: Int, position: Int, shade: Int, delayMs: Int) {
+            val before = subtitleStyle
+            val style = before.copy(
+                fontSize = size,
+                position = position,
+                showBackground = shade > 0,
+                backgroundOpacity = if (shade > 0) shade else before.backgroundOpacity,
+            ).sanitize()
+            subtitles?.delayMs = delayMs
+            subtitles?.restyle(style)
+            if (style != before) scope.launch { services.preferences.setSubtitleStylePrefs(style) }
+        }
+
+        override fun resetSubtitles() {
+            val style = SubtitleStylePrefs.DEFAULT
+            subtitles?.delayMs = 0
+            subtitles?.restyle(style)
+            scope.launch { services.preferences.setSubtitleStylePrefs(style) }
+        }
+
+        // --- 手势开关 ---
+
+        private val gestures = listOf<Triple<String, (PlayerGestureConfig) -> Boolean, (PlayerGestureConfig, Boolean) -> PlayerGestureConfig>>(
+            Triple(tr("双击两侧快退快进", "Double-tap sides to seek", "両側ダブルタップで移動", "양쪽 두 번 눌러 이동", "雙擊兩側快退快進"), { it.doubleTapSeekEnabled }, { c, on -> c.copy(doubleTapSeekEnabled = on) }),
+            Triple(tr("长按快放", "Hold to speed up", "長押しで倍速", "길게 눌러 빠르게", "長按快放"), { it.longPressSpeedEnabled }, { c, on -> c.copy(longPressSpeedEnabled = on) }),
+            Triple(tr("横划调进度", "Swipe to seek", "横スワイプで移動", "가로로 밀어 이동", "橫划調進度"), { it.swipeSeekEnabled }, { c, on -> c.copy(swipeSeekEnabled = on) }),
+            Triple(tr("划到顶上两角取消", "Cancel in the top corners", "上の角でキャンセル", "위쪽 모서리에서 취소", "划到頂上兩角取消"), { it.swipeSeekCancelZone }, { c, on -> c.copy(swipeSeekCancelZone = on) }),
+            Triple(tr("竖划调亮度和音量", "Swipe for brightness and volume", "縦スワイプで明るさと音量", "세로로 밀어 밝기와 음량", "豎划調亮度和音量"), { it.swipeBrightnessVolumeEnabled }, { c, on -> c.copy(swipeBrightnessVolumeEnabled = on) }),
+        )
+
+        override val gestureCount: Int get() = gestures.size + 1
+
+        override fun gestureName(index: Int): String =
+            gestures.getOrNull(index)?.first ?: tr("拖进度时出预览图（Wi‑Fi）", "Preview while seeking (Wi‑Fi)", "移動中のプレビュー（Wi‑Fi）", "이동 중 미리보기(Wi‑Fi)", "拖進度時出預覽圖（Wi‑Fi）")
+
+        override fun gestureOn(index: Int): Boolean =
+            gestures.getOrNull(index)?.second?.invoke(touch.config) ?: (ViewerMode.data?.settings?.flow?.value?.scrubPreview == true)
+
+        override fun changeGesture(index: Int, on: Boolean) {
+            val change = gestures.getOrNull(index)?.third
+            if (change == null) {
+                ViewerMode.data?.settings?.change { it.copy(scrubPreview = on) }
+                return
+            }
+            touch.config = change(touch.config, on)
+            scope.launch { services.preferences.setPlayerLayoutPrefs(services.preferences.currentSnapshot.playerLayout.updateGestures { change(it, on) }) }
+        }
+
+        override fun orient(mode: Int) {
+            if (current) this@PlayerSession.orient(mode)
+        }
+
+        override fun pipStarting() {
+            OwnPlayer.guard?.step("小窗")
+            this@PlayerSession.pipStarting(mine)
+        }
+
+        override fun pipFailed() {
+            this@PlayerSession.pipFailed(mine)
+        }
+
+        override fun pipStopped() {
+            this@PlayerSession.pipStopped(mine)
+        }
+
+        override fun pipRestore(reply: IosPlayerReply) {
+            this@PlayerSession.pipRestore(mine) { reply.done(it) }
+        }
+
+        override fun step(word: String) {
+            if (current) OwnPlayer.guard?.step(word)
+        }
+
+        override fun useSystemPlayer() {
+            val request = activeRequest ?: return
+            if (current) start(request, system = true)
+        }
+
+        // --- 手指 ---
+
+        override fun touchSize(width: Double, height: Double) = touch.resize(width.toFloat(), height.toFloat())
+        override fun touchDown(finger: Int, x: Double, y: Double, now: Double) = touch.down(finger, x.toFloat(), y.toFloat(), now)
+        override fun touchMove(finger: Int, x: Double, y: Double, now: Double) = touch.move(finger, x.toFloat(), y.toFloat(), now)
+        override fun touchUp(finger: Int, x: Double, y: Double, now: Double) = touch.up(finger, x.toFloat(), y.toFloat(), now)
+        override fun touchCancel() = touch.cancel()
+
+        override fun touchLock(locked: Boolean) {
+            touch.locked = locked
+        }
+
+        override fun touchTick(now: Double): Double {
+            touch.tick(now)
+            return touch.deadline
+        }
+
+        override val durationMs: Long get() = screen.durationMs
+        override val positionMs: Long get() = screen.positionMs
+        override val canFast: Boolean get() = current && screen.playing
+        override val canPrevious: Boolean get() = hasPrevious
+        override val canNext: Boolean get() = hasNext
+        override fun tapped() = screen.tapped()
+
+        override fun doubleTapped(zone: TapZone) = screen.doubleTapped(
+            when (zone) {
+                TapZone.REWIND -> -1
+                TapZone.PLAY -> 0
+                TapZone.FORWARD -> 1
+            },
+        )
+
+        override fun seeking(startMs: Long, targetMs: Long, cancelled: Boolean) = screen.seeking(startMs, targetMs, cancelled)
+        override fun seekEnded(targetMs: Long?) = screen.seekEnded(targetMs ?: -1L)
+        override fun level(kind: TouchLevel): Float = if (kind == TouchLevel.BRIGHTNESS) screen.brightness else screen.volume
+        override fun changeLevel(kind: TouchLevel, value: Float): Float = if (kind == TouchLevel.BRIGHTNESS) screen.changeBrightness(value) else screen.changeVolume(value)
+        override fun levelEnded() = screen.levelEnded()
+        override fun fast(on: Boolean) = screen.fast(on)
+        override fun pinched(fill: Boolean) = screen.pinched(fill)
+        override fun episodeSwiping(direction: Int, armed: Boolean) = screen.episodeSwiping(direction, armed)
+
+        override fun episodeEnded(direction: Int) {
+            screen.episodeEnded()
+            if (direction != 0 && current) playAdjacent(direction)
+        }
+
+        override fun tick(kind: TouchTick) = screen.haptic(kind.ordinal)
     }
 
     private fun flushActiveProgress(urgent: Boolean, triggerFlush: Boolean) {
         if (pendingInitialSeekMs > 0L) return
-        val avPlayer = controller?.player ?: return
+        val avPlayer = showing?.player ?: return
         val item = avPlayer.currentItem
         val posSec = CMTimeGetSeconds(avPlayer.currentTime())
         if (!posSec.isFinite() || posSec < 0.0) return

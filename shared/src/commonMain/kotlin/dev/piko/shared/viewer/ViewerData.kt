@@ -55,12 +55,15 @@ class ViewerData(
     val lock: ViewerLock? = null,
     /** 查资料用的网络；没有就不做新视频、海报这些。 */
     web: ViewerWeb? = null,
-    tools: PictureTools? = null,
+    private val tools: PictureTools? = null,
     secrets: ViewerSecrets? = null,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val moveAway: suspend (List<String>) -> Result<Unit> = { repository().trash(it) },
     faces: FaceKit? = null,
 ) {
+    /** 现在连着 Wi‑Fi。 */
+    val onWifi: Boolean get() = tools?.onWifi == true
+
     private val opening = Mutex()
     val problems = ViewerProblems(now)
     val history = WatchHistory(kept, scope, now)

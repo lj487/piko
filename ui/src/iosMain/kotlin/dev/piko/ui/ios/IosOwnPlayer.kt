@@ -1,0 +1,171 @@
+package dev.piko.ui.ios
+
+import dev.piko.shared.viewer.player.PlayerMarks
+import platform.AVFoundation.AVPlayer
+import platform.Foundation.NSUserDefaults
+import platform.UIKit.UIView
+import platform.UIKit.UIViewController
+import kotlin.concurrent.Volatile
+
+/** 小窗要收回来时，界面摆好了没有。 */
+interface IosPlayerReply {
+    fun done(ok: Boolean)
+}
+
+/** 播放会话给 `PlayerScreen.swift` 用的那一面。只在主线程调用；[detach] 以后的会话什么都不做。 */
+interface IosPlayerHost {
+    val name: String
+    val hasNext: Boolean
+    val hasPrevious: Boolean
+
+    /** 双击、按钮一下跳多少秒。 */
+    val skipSeconds: Int
+
+    /** 长按时放多快。 */
+    val fastRate: Float
+
+    /** 这时拖进度可不可以取预览图。 */
+    val previewAllowed: Boolean
+    fun playNext()
+    fun playPrevious()
+
+    val queueCount: Int
+
+    /** 现在放的是第几个；不在列表里为 -1。 */
+    val queueIndex: Int
+    fun queueName(index: Int): String
+    fun queuePicture(index: Int): String?
+    fun playAt(index: Int)
+
+    val subtitleCount: Int
+
+    /** 画着的是第几条外挂字幕；没有为 -1。 */
+    val subtitleIndex: Int
+    fun subtitleName(index: Int): String
+
+    /** -1 是不画外挂字幕。 */
+    fun chooseSubtitle(index: Int)
+    val subtitleSize: Int
+    val subtitlePosition: Int
+
+    /** 底色的不透明度；没有底色为 0。 */
+    val subtitleShade: Int
+
+    /** 正数是字幕晚出来。 */
+    val subtitleDelayMs: Int
+    fun changeSubtitles(size: Int, position: Int, shade: Int, delayMs: Int)
+    fun resetSubtitles()
+
+    /** 手势的开关，顺序见 [gestureName]。 */
+    val gestureCount: Int
+    fun gestureName(index: Int): String
+    fun gestureOn(index: Int): Boolean
+    fun changeGesture(index: Int, on: Boolean)
+
+    /** 0 跟着手机，1 横，2 竖。 */
+    fun orient(mode: Int)
+    fun pipStarting()
+    fun pipFailed()
+    fun pipStopped()
+    fun pipRestore(reply: IosPlayerReply)
+
+    /** 给异常退出的记录用：做到哪一步了。 */
+    fun step(word: String)
+
+    /** 这个片子在这里放不了，换系统播放器。 */
+    fun useSystemPlayer()
+
+    // 手指的坐标（点）和时间（秒）；规则见 PlayerTouch
+    fun touchSize(width: Double, height: Double)
+    fun touchDown(finger: Int, x: Double, y: Double, now: Double)
+    fun touchMove(finger: Int, x: Double, y: Double, now: Double)
+    fun touchUp(finger: Int, x: Double, y: Double, now: Double)
+    fun touchCancel()
+    fun touchLock(locked: Boolean)
+
+    /** 到点了。返回下一次什么时候叫，没有为负数。 */
+    fun touchTick(now: Double): Double
+}
+
+/** 自绘的播放界面，由 `PlayerScreen.swift` 实现。 */
+interface IosPlayerScreen {
+    val controller: UIViewController
+
+    /** 外挂字幕画在这里：画面之上、按钮之下。 */
+    val overlay: UIView
+
+    // 画面在 overlay 里的位置
+    val videoX: Double
+    val videoY: Double
+    val videoWidth: Double
+    val videoHeight: Double
+
+    /** 下面被按钮挡住多高。 */
+    val coveredBottom: Double
+
+    /** 换一个片子放。倍速、画面比例照上一个的。 */
+    fun attach(player: AVPlayer, host: IosPlayerHost)
+
+    /** 放下现在这个片子，留着界面等下一个。 */
+    fun detach(waitingFor: String)
+
+    /** 不再用了。 */
+    fun close()
+
+    /** 列表、字幕有变化。 */
+    fun refresh()
+
+    // 手势认出来以后
+    val durationMs: Long
+    val positionMs: Long
+    val playing: Boolean
+    fun tapped()
+
+    /** -1 后退，0 放或停，1 前进。 */
+    fun doubleTapped(side: Int)
+    fun seeking(startMs: Long, targetMs: Long, cancelled: Boolean)
+
+    /** 不跳为负数。 */
+    fun seekEnded(targetMs: Long)
+    val brightness: Float
+    val volume: Float
+    fun changeBrightness(value: Float): Float
+    fun changeVolume(value: Float): Float
+    fun levelEnded()
+    fun fast(on: Boolean)
+    fun pinched(fill: Boolean)
+    fun episodeSwiping(direction: Int, armed: Boolean)
+    fun episodeEnded()
+
+    /** 0 起手，1 到头，2 点一下。 */
+    fun haptic(kind: Int)
+}
+
+/** 做一个自绘的播放界面，由 `PlayerScreen.swift` 实现。 */
+interface IosPlayerMaker {
+    fun make(): IosPlayerScreen
+}
+
+/** 在 `PikoApp.swift` 启动时注册；没注册时只有系统播放器。 */
+object IosPlayerBridge {
+    @Volatile
+    private var maker: IosPlayerMaker? = null
+
+    fun register(maker: IosPlayerMaker) {
+        this.maker = maker
+    }
+
+    internal fun current(): IosPlayerMaker? = maker
+}
+
+internal object IosPlayerMarks : PlayerMarks {
+    private val defaults get() = NSUserDefaults.standardUserDefaults
+
+    override fun read(key: String): String? = defaults.stringForKey(key)
+
+    override fun write(key: String, value: String?) {
+        if (value == null) defaults.removeObjectForKey(key) else defaults.setObject(value, forKey = key)
+        // 应用随时可能崩，别等系统攒着写
+        defaults.synchronize()
+    }
+}

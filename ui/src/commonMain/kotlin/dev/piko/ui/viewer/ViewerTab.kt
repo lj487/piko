@@ -16,6 +16,7 @@ import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.QueuePlayNext
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.outlined.SwapVerticalCircle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,6 +33,7 @@ import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.ViewerWork
 import dev.piko.shared.viewer.imports.JobState
+import dev.piko.shared.viewer.player.OwnPlayer
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.PikoDialog
 import dev.piko.ui.components.PikoDialogConfirm
@@ -131,6 +133,32 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 checked = choices.directPlay,
                 onCheckedChange = { wanted -> data.settings.change { it.copy(directPlay = wanted) } },
             )
+            OwnPlayer.guard?.let { guard ->
+                val broken by guard.broken.collectAsStateWithLifecycle()
+                SettingsSwitchRow(
+                    icon = Icons.Outlined.SmartDisplay,
+                    title = tr("自绘播放器（试用）", "Own player (trial)", "独自プレーヤー（試用）", "자체 플레이어(시험)", "自繪播放器（試用）"),
+                    supporting = if (broken != null && choices.ownPlayer) {
+                        tr("上次播放时应用异常退出，已改回系统播放器。打开就再试", "The app quit while playing, so the system player is used. Turn on to try again", "再生中に終了したためシステムプレーヤーに戻しました。オンで再試行", "재생 중 종료되어 시스템 플레이어로 돌아갔습니다. 켜면 다시 시도합니다", "上次播放時應用異常結束，已改回系統播放器。打開就再試")
+                    } else {
+                        tr("双击、长按、划动都能操作；放不了或出错自动用系统播放器", "Double-tap, hold and swipe to control. Falls back to the system player", "タップやスワイプで操作。失敗時はシステムプレーヤー", "두 번 누르기, 길게 누르기, 밀기로 조작. 실패하면 시스템 플레이어", "雙擊、長按、劃動都能操作；放不了或出錯自動用系統播放器")
+                    },
+                    checked = choices.ownPlayer && broken == null,
+                    onCheckedChange = { wanted ->
+                        if (wanted) guard.forgive()
+                        data.settings.change { it.copy(ownPlayer = wanted) }
+                    },
+                )
+                val record = broken
+                if (record != null && choices.ownPlayer) {
+                    SettingsNavigationRow(
+                        icon = Icons.Outlined.BugReport,
+                        title = tr("播放器记录", "Player record", "プレーヤー記録", "플레이어 기록", "播放器記錄"),
+                        supporting = record,
+                        onClick = { services.postAppNotice(record) },
+                    )
+                }
+            }
             SettingsNavigationRow(
                 icon = Icons.Outlined.People,
                 title = tr("人物索引", "People index", "人物索引", "인물 색인", "人物索引"),

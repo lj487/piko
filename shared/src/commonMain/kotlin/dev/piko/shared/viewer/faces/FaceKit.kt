@@ -90,6 +90,9 @@ class FaceKit(private val dir: Path, private val web: ViewerWeb, private val mat
     }
 }
 
+/** [directory] 放模型，缓存目录就行。 */
+fun faceKit(directory: String, web: ViewerWeb, math: FaceMath): FaceKit = FaceKit(Path(directory), web, math)
+
 /** 在片子的哪些地方取画面认人。 */
 val FACE_MOMENTS = listOf(0.06, 0.15, 0.28, 0.42, 0.58, 0.75)
 

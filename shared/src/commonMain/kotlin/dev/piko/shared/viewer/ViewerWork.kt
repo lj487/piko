@@ -109,7 +109,7 @@ class ViewerWork(
     val catalog = DriveCatalog.of(client, cache, now)
     val avbase = Avbase(cache, web, now)
     val tpdb = Tpdb(web) { secrets?.read(TPDB_KEY) }
-    val imports = ImportJobs(kept, now, cloud = { importCloud() }, rules = { rules() }, onPlaced = { refresh() })
+    val imports = ImportJobs(kept, now, cloud = { importCloud() }, rules = { rules() }, onPlaced = { refresh(atOnce = true) })
     val canMakePictures: Boolean get() = tools != null
     val canKeepKey: Boolean get() = secrets != null
     val canRecognise: Boolean get() = faceKit != null && tools != null
@@ -192,11 +192,12 @@ class ViewerWork(
     // ---- 新视频进人物 ----
 
     /** 看有没有新来的视频，先用已经知道的显示，再去查不知道的。出错只记一笔：没有它人物照样能看。 */
-    suspend fun refresh() {
+    suspend fun refresh(atOnce: Boolean = false) {
         val owner = client()?.account ?: return
         try {
             val index = people.state.value.plain?.takeIf { !it.fromFolders } ?: return
-            val view = catalog.view(owner)
+            // 刚放好文件的要马上看到，不用刚列过的目录
+            val view = if (atOnce) catalog.view(owner, fresh = 0) else catalog.view(owner)
             val table = rules()
             val rules = table?.let(::ImportRules)
             show(index, view, rules)

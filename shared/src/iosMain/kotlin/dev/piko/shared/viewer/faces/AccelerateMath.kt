@@ -2,14 +2,9 @@
 
 package dev.piko.shared.viewer.faces
 
-import dev.piko.shared.viewer.ViewerWeb
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
-import kotlinx.io.files.Path
 import platform.Accelerate.vDSP_mmul
-
-/** [directory] 放模型，放缓存目录就行。 */
-fun createIosFaceKit(directory: String, web: ViewerWeb): FaceKit = FaceKit(Path(directory), web, AccelerateMath)
 
 /** 用系统的矩阵乘。 */
 object AccelerateMath : FaceMath {

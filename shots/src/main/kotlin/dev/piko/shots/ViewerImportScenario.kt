@@ -13,7 +13,7 @@ import dev.piko.shared.viewer.ViewerWeb
 import dev.piko.ui.theme.ThemeMode
 import java.io.File
 
-private const val RULES = """{"version":1,"watermarks":["ad-site.com@"],"useless":["高清","合集"],"ad_file_words":["发布页"],"ad_file_ext":[".zip"],"ad_image_words":["二维码"],
+internal const val VIEWER_RULES = """{"version":1,"watermarks":["ad-site.com@"],"useless":["高清","合集"],"ad_file_words":["发布页"],"ad_file_ext":[".zip"],"ad_image_words":["二维码"],
 "ad_video_words":["现场直播"],"junk_names":["thumbs.db"],"junk_ext":[".nfo",".txt",".torrent"],"junk_folders":["screens"],"person_aliases":[],"studio_aliases":{},"not_studios":[],
 "uncensored":{"carib":"Carib"},"code_stop":["vol","part"],"trad":{"區":"区"},"names":{}}"""
 
@@ -42,7 +42,7 @@ internal fun verifyViewerImport() {
         addFolder("封面", parentId = library.id)
         val text = """{"version":1,"updated":"20261201-100000","people":[{"id":"pa","name":"Person A","avatar":"","kinds":["person"],"latest":"2026-11-01","videos":["${old.id}"]}],"posters":{},"recent":[],"subtitled":[],"edits":[]}"""
         addBlob("people-20261201-100000.json", text.encodeToByteArray(), parentId = library.id)
-        addBlob("规则-20261201-100000.json", RULES.encodeToByteArray(), parentId = library.id)
+        addBlob("规则-20261201-100000.json", VIEWER_RULES.encodeToByteArray(), parentId = library.id)
     }
     ShotEnv("verify-viewer-import", localDownloads = false, extraSeed = { library() }).use { env ->
         val server = env.server
@@ -127,6 +127,10 @@ internal fun verifyViewerImport() {
                 check(app.pumpUntil(15_000) { app.hasText("Person A（3）") }) { app.texts() }
                 shot("8-people")
 
+                // 平时充电时才做；点一下现在做
+                app.click("我的")
+                check(app.pumpUntil { app.hasText("海报和大头照") }) { app.texts() }
+                app.click("海报和大头照")
                 // 海报传上去了，也告诉电脑了
                 check(app.pumpUntil(20_000) { server.paths().count { it.startsWith("/_片库/改动/e1-") } >= 1 }) { server.paths() }
                 check(server.paths().any { it.startsWith("/_片库/封面/") && it.endsWith(".jpg") }) { server.paths() }

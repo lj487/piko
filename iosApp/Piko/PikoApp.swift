@@ -36,6 +36,23 @@ struct PikoApp: App {
                 // Compose 自己处理安全区与键盘避让，SwiftUI 再加一层会重复留白
                 .ignoresSafeArea()
                 .statusBar(hidden: hostState.statusBarHidden)
+                .onOpenURL { url in PikoApp.open(url) }
+        }
+    }
+}
+
+extension PikoApp {
+    /// 浏览器里点的磁力链接，和在“文件”里用 Piko 打开的种子。只交给 Kotlin，提交前还会问一句。
+    static func open(_ url: URL) {
+        if url.scheme?.lowercased() == "magnet" {
+            IosOpenBridge.shared.openLink(text: url.absoluteString)
+            return
+        }
+        guard url.isFileURL, url.pathExtension.lowercased() == "torrent" else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let data = try? Data(contentsOf: url) {
+            IosOpenBridge.shared.openTorrent(data: data)
         }
     }
 }

@@ -12,6 +12,7 @@ import dev.piko.shared.download.PikoDownloadCoordinator
 import dev.piko.shared.download.createIosDownloadStorage
 import dev.piko.shared.media.IosClipCache
 import dev.piko.shared.media.PikoMediaRepository
+import dev.piko.shared.auth.IosKeychainVault
 import dev.piko.shared.network.createIosAuxiliaryHttpClient
 import dev.piko.shared.network.createIosGatedClients
 import dev.piko.shared.preferences.createIosPreferences
@@ -123,6 +124,9 @@ fun createIosServices(
         client = { services.clientManager.currentClient.value },
         repository = { services.driveRepository },
         lock = IosViewerLock,
+        web = IosViewerWeb(),
+        tools = IosPictureTools(),
+        secrets = IosViewerSecrets(IosKeychainVault("dev.piko.viewer")),
     )
     ViewerMode.data = viewer
     appScope.launch {

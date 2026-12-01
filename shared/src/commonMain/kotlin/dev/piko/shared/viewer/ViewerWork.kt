@@ -1,0 +1,430 @@
+package dev.piko.shared.viewer
+
+import dev.piko.shared.data.PikoCacheStore
+import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.viewer.imports.ImportCloud
+import dev.piko.shared.viewer.imports.ImportFolders
+import dev.piko.shared.viewer.imports.ImportJobs
+import dev.piko.shared.viewer.imports.ImportProblem
+import dev.piko.shared.viewer.imports.ImportRules
+import dev.piko.shared.viewer.imports.PikPakImportCloud
+import dev.piko.shared.viewer.imports.RuleData
+import dev.piko.shared.viewer.imports.stemOf
+import io.github.nihildigit.pikpak.PikPakClient
+import io.github.nihildigit.pikpak.getFile
+import io.github.nihildigit.pikpak.listFiles
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+
+/** 手机上放 TPDB 密钥的地方，由入口用钥匙串实现。 */
+interface ViewerSecrets {
+    fun read(name: String): String?
+    fun write(name: String, value: String)
+}
+
+/** 海报、大头照做到哪了。 */
+data class PictureProgress(val waiting: Int = 0, val made: Int = 0, val failed: Int = 0, val running: Boolean = false)
+
+/** 查重做到哪了。[moved] 是移走了几个视频。 */
+data class DuplicateProgress(val report: DuplicateReport? = null, val busy: Boolean = false, val moved: Int = 0, val problem: String? = null)
+
+@Serializable
+private data class SavedPerformer(val name: String, val gender: String = "", val image: String = "")
+
+@Serializable
+private data class SavedCast(val at: Long, val cast: List<SavedPerformer> = emptyList())
+
+@Serializable
+private data class SavedPictures(
+    /** 视频指纹 → 海报的指纹。 */
+    val posters: Map<String, String> = emptyMap(),
+    /** 人物 id → 大头照的指纹。 */
+    val heads: Map<String, String> = emptyMap(),
+    /** 做不成的，到什么时候再试（秒）。 */
+    val later: Map<String, Long> = emptyMap(),
+)
+
+/**
+ * 电脑不在时手机自己做的事：导入整理、新视频进人物、查重、海报和大头照。
+ * 都只在应用开着时做。
+ */
+class ViewerWork(
+    cache: PikoCacheStore,
+    private val kept: PikoCacheStore,
+    private val scope: CoroutineScope,
+    private val client: () -> PikPakClient?,
+    private val repository: () -> PikoDriveRepository,
+    private val people: PeopleStore,
+    private val now: () -> Long,
+    private val web: ViewerWeb,
+    private val tools: PictureTools?,
+    private val secrets: ViewerSecrets?,
+    private val onProblem: (LoadProblem) -> Unit,
+) {
+    private val cacheStore = cache
+    private val turn = Mutex()
+    private var account = ""
+    val catalog = DriveCatalog.of(client, cache, now)
+    val avbase = Avbase(cache, web, now)
+    val tpdb = Tpdb(web) { secrets?.read(TPDB_KEY) }
+    val imports = ImportJobs(kept, now, cloud = { importCloud() }, rules = { rules() }, onPlaced = { refresh() })
+    val canMakePictures: Boolean get() = tools != null
+    val canKeepKey: Boolean get() = secrets != null
+
+    private val pictureState = MutableStateFlow(PictureProgress())
+    val pictures: StateFlow<PictureProgress> = pictureState.asStateFlow()
+    private val duplicateState = MutableStateFlow(DuplicateProgress())
+    val duplicates: StateFlow<DuplicateProgress> = duplicateState.asStateFlow()
+
+    private var ruleFile = ""
+    private var ruleData: RuleData? = null
+    private var ruleAt = 0L
+    private var casts: MutableMap<String, SavedCast>? = null
+    private var saved = SavedPictures()
+    private var fresh: List<FreshVideo> = emptyList()
+
+    fun setTpdbKey(value: String) {
+        secrets?.write(TPDB_KEY, value.trim())
+    }
+
+    private fun gate() = ViewerMode.gate ?: throw ViewOnlyException()
+    private fun importCloud(): ImportCloud? = client()?.let { PikPakImportCloud(it, gate()) }
+    private fun drive(): PikPakClient = client() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+
+    suspend fun open(account: String) {
+        imports.open(account)
+        turn.withLock {
+            if (account == this.account) return@withLock
+            this.account = account
+            saved = kept.read(picturesKey())?.let { runCatching { JSON.decodeFromString(SavedPictures.serializer(), it) }.getOrNull() } ?: SavedPictures()
+            fresh = emptyList()
+            duplicateState.value = DuplicateProgress()
+            pictureState.value = PictureProgress()
+        }
+    }
+
+    /** 网盘里最新的一份规则；还没有为 null。十分钟内不再去看。 */
+    suspend fun rules(): RuleData? {
+        ruleData?.takeIf { now() - ruleAt < RULES_FRESH }?.let { return it }
+        val drive = drive()
+        val library = drive.listFiles("").singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER } ?: return null
+        val file = drive.listFiles(library.id)
+            .filter { !it.isFolder && !it.trashed && Regex("规则-[0-9]{8}-[0-9]{6}\\.json").matches(it.name) && it.sizeBytes in 1..2_000_000 }
+            .maxByOrNull { it.name } ?: return null
+        if (file.name != ruleFile || ruleData == null) {
+            ruleData = RuleData.parse(repository().readBytes(file.id).getOrThrow().decodeToString())
+            ruleFile = file.name
+        }
+        ruleAt = now()
+        return ruleData
+    }
+
+    // ---- 新视频进人物 ----
+
+    /** 看有没有新来的视频，先用已经知道的显示，再去查不知道的。出错只记一笔：没有它人物照样能看。 */
+    suspend fun refresh() {
+        val owner = client()?.account ?: return
+        try {
+            val index = people.state.value.plain?.takeIf { !it.fromFolders } ?: return
+            val view = catalog.view(owner)
+            val table = rules()
+            val rules = table?.let(::ImportRules)
+            show(index, view, rules)
+            if (rules == null) return
+            var learned = false
+            for (code in unknownCodes(fresh, rules).filter { avbase.known(it) == null }.take(LOOKUPS)) {
+                val work = avbase.work(code) ?: break
+                learned = learned || work.found
+            }
+            learned = askTpdb() || learned
+            if (learned) show(index, view, rules)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onProblem(problemOf(e))
+        }
+    }
+
+    private suspend fun show(index: PeopleIndex, view: CatalogView, rules: ImportRules?) {
+        val codes = mutableMapOf<String, List<String>>()
+        if (rules != null) {
+            for ((row, _) in view.videos) {
+                val code = rules.javName(stemOf(row.name))?.code ?: continue
+                if (code !in codes) avbase.known(code)?.takeIf { it.found }?.let { work -> codes[code] = work.actors.map { rules.data.names[it] ?: it } }
+            }
+        }
+        val known = loadCasts()
+        fresh = freshVideos(index, view, rules, { codes[it] }, { row -> known[row.hash]?.cast?.map { it.name }?.ifEmpty { null } })
+        val posters = saved.posters
+        val heads = saved.heads
+        val byHash = view.videos.filter { it.first.hash in posters }.associate { it.first.id to posters.getValue(it.first.hash) }
+        val found = fresh
+        people.grow { plain -> plain.growing(found).decorated(byHash, heads) }
+    }
+
+    private suspend fun loadCasts(): MutableMap<String, SavedCast> = casts
+        ?: (cacheStore.read(CASTS)?.let { runCatching { JSON.decodeFromString(CAST_TABLE, it) }.getOrNull() }.orEmpty().toMutableMap()).also { casts = it }
+
+    /** 新来的欧美片去 TPDB 查。返回查到了没有。 */
+    private suspend fun askTpdb(): Boolean {
+        if (!tpdb.ready) return false
+        val known = loadCasts()
+        val todo = fresh.filter { it.kind == PersonKind.WESTERN && it.row.hash.isNotEmpty() && (known[it.row.hash]?.let { c -> c.cast.isEmpty() && now() - c.at > TPDB_RETRY } ?: true) }.take(LOOKUPS)
+        val prints = mutableMapOf<String, String>()
+        for (video in todo) fingerprint(video.row)?.let { prints[video.row.hash] = it }
+        if (prints.isEmpty()) return false
+        val found = tpdb.byHash(prints.values.toList())
+        prints.forEach { (hash, print) -> known[hash] = SavedCast(now(), found[print].orEmpty().map { SavedPerformer(it.name, it.gender, it.image) }) }
+        cacheStore.write(CASTS, JSON.encodeToString(CAST_TABLE, known))
+        return found.isNotEmpty()
+    }
+
+    private suspend fun fingerprint(row: CatalogRow): String? {
+        if (row.size <= 2L * Tpdb.CHUNK) return null
+        val url = drive().getFile(row.id).downloadUrl ?: return null
+        val head = web.part(url, 0, Tpdb.CHUNK)
+        val tail = web.part(url, row.size - Tpdb.CHUNK, Tpdb.CHUNK)
+        return if (head.size == Tpdb.CHUNK && tail.size == Tpdb.CHUNK) Tpdb.oshash(row.size, head, tail).ifEmpty { null } else null
+    }
+
+    // ---- 查重 ----
+
+    fun findDuplicates() {
+        if (duplicateState.value.busy) return
+        duplicateState.value = DuplicateProgress(busy = true)
+        scope.launch {
+            duplicateState.value = try {
+                val owner = client()?.account ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+                val table = rules() ?: throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
+                DuplicateProgress(findDuplicates(catalog.view(owner, fresh = 0), ImportRules(table)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DuplicateProgress(problem = reason(e))
+            }
+        }
+    }
+
+    /** 把一样的多余几份移到 `/_待删除/重复`。每份移之前现看：还在原处、名字大小指纹没变，要留的那份也在。 */
+    fun moveSame() {
+        val report = duplicateState.value.report ?: return
+        if (duplicateState.value.busy || report.same.isEmpty()) return
+        duplicateState.update { it.copy(busy = true, problem = null) }
+        scope.launch {
+            var moved = 0
+            var problem: String? = null
+            try {
+                for (group in report.same) for (copy in group.extra) if (moveAway(copy, group.keep)) moved++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                problem = reason(e)
+            }
+            if (problem == null) duplicateState.value = DuplicateProgress(DuplicateReport(emptyList(), report.unclear), moved = moved) else findAgain(moved, problem)
+        }
+    }
+
+    private suspend fun findAgain(moved: Int, problem: String) {
+        val owner = client()?.account ?: return
+        val table = runCatching { rules() }.getOrNull() ?: return
+        val report = runCatching { findDuplicates(catalog.view(owner, fresh = 0), ImportRules(table)) }.getOrNull()
+        duplicateState.value = DuplicateProgress(report, moved = moved, problem = problem)
+    }
+
+    /** 同一集留哪些由人定：[gone] 移到 `/_待删除/重复`。 */
+    fun settle(group: SameCode, gone: List<Copy>) {
+        if (duplicateState.value.busy) return
+        val left = duplicateState.value.report?.let { DuplicateReport(it.same, it.unclear - group) }
+        if (gone.isEmpty() || gone.size >= group.copies.size) {
+            duplicateState.update { it.copy(report = left) }
+            return
+        }
+        duplicateState.update { it.copy(busy = true, problem = null) }
+        scope.launch {
+            var moved = 0
+            val problem = try {
+                gone.forEach { if (moveAway(it, null)) moved++ }
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reason(e)
+            }
+            duplicateState.update { DuplicateProgress(if (problem == null) left else it.report, moved = it.moved + moved, problem = problem) }
+        }
+    }
+
+    private suspend fun moveAway(copy: Copy, keep: Copy?): Boolean {
+        val cloud = importCloud() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        fun same(items: List<dev.piko.shared.viewer.imports.CloudItem>, row: CatalogRow) = items.any { it.id == row.id && it.name == row.name && it.size == row.size && it.hash.uppercase() == row.hash }
+        if (!same(cloud.list(copy.row.parent), copy.row)) return false
+        if (keep != null && !same(cloud.list(keep.row.parent), keep.row)) return false
+        val folders = ImportFolders(cloud)
+        for ((id, path) in movesOf(copy)) {
+            if (!duplicateMayPutInto(path)) throw ImportProblem("不能放到 $path")
+            cloud.move(listOf(id), folders.ensure(path))
+        }
+        return true
+    }
+
+    // ---- 海报和大头照 ----
+
+    private class PictureTask(val key: String, val make: suspend () -> ByteArray?)
+
+    /** 连着 Wi-Fi 时做几张。应用在前台时叫；[most] 是这次最多几张。 */
+    suspend fun makePictures(most: Int = 20) {
+        val tools = tools ?: return
+        if (pictureState.value.running) return
+        try {
+            val todo = wanted(tools)
+            pictureState.update { it.copy(waiting = todo.size) }
+            if (!tools.onWifi || todo.isEmpty()) return
+            pictureState.update { it.copy(running = true) }
+            var done = 0
+            for (task in todo.take(most)) {
+                if (!tools.onWifi) break
+                val ok = try {
+                    val bytes = task.make()
+                    if (bytes != null && bytes.size in 2_000..2_000_000) {
+                        upload(task.key, bytes)
+                        true
+                    } else {
+                        false
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ViewOnlyException) {
+                    throw e
+                } catch (e: Exception) {
+                    onProblem(problemOf(e))
+                    false
+                }
+                if (!ok) saved = saved.copy(later = saved.later + (task.key to now() / 1000 + PICTURE_RETRY))
+                savePictures()
+                done++
+                pictureState.update { it.copy(waiting = todo.size - done, made = it.made + if (ok) 1 else 0, failed = it.failed + if (ok) 0 else 1) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onProblem(problemOf(e))
+        } finally {
+            pictureState.update { it.copy(running = false) }
+        }
+        if (pictureState.value.made > 0) refresh()
+    }
+
+    /** 还没有海报的新视频、还没有大头照的新人物。做不成的过几天再试。 */
+    private suspend fun wanted(tools: PictureTools): List<PictureTask> {
+        val owner = client()?.account ?: return emptyList()
+        val index = people.state.value.plain?.takeIf { !it.fromFolders } ?: return emptyList()
+        val table = rules() ?: return emptyList()
+        val rules = ImportRules(table)
+        val time = now() / 1000
+        fun due(key: String) = (saved.later[key] ?: 0) < time
+        val view = catalog.view(owner)
+        val from = dayBefore(index.updated) ?: return emptyList()
+        val posters = view.videos
+            .filter { (row, _) -> row.hash.length == 40 && row.id !in index.posters && row.hash !in saved.posters && due(row.hash) && row.created.take(10) >= from && !isTall(row.width, row.height) }
+            .distinctBy { it.first.hash }.sortedByDescending { it.first.created }
+            .map { (row, path) -> PictureTask(row.hash) { posterFor(tools, rules, row, path) } }
+        val named = fresh.flatMap { video -> video.people.map { it to video } }.groupBy({ it.first }, { it.second })
+        val heads = named.keys.filter { name -> index.person(personIdOf(name)) == null && personIdOf(name) !in saved.heads && due(personIdOf(name)) }
+            .map { name -> PictureTask(personIdOf(name)) { headFor(tools, rules, name, named.getValue(name)) } }
+        return heads + posters
+    }
+
+    private suspend fun posterFor(tools: PictureTools, rules: ImportRules, row: CatalogRow, path: String): ByteArray? {
+        val code = if (path.startsWith("/日本番号/")) rules.javName(stemOf(row.name))?.code else null
+        val cover = code?.let { avbase.work(it) }?.cover.orEmpty()
+        if (cover.isNotEmpty()) {
+            val picture = tools.open(web.picture(cover)) ?: return null
+            try {
+                return picture.front()
+            } finally {
+                picture.close()
+            }
+        }
+        return drive().getFile(row.id).downloadUrl?.let { tools.posterOf(it) }
+    }
+
+    /** 番号：本人单独主演的封面上最大的脸；欧美：TPDB 的照片。没有就不做，不猜。 */
+    private suspend fun headFor(tools: PictureTools, rules: ImportRules, name: String, videos: List<FreshVideo>): ByteArray? {
+        val image = loadCasts().values.flatMap { it.cast }.firstOrNull { it.name == name && it.image.isNotEmpty() }?.image
+        val cover = videos.filter { it.kind == PersonKind.CODE && it.people == listOf(name) }
+            .mapNotNull { rules.javName(stemOf(it.row.name))?.code }.firstNotNullOfOrNull { code -> avbase.known(code)?.takeIf { it.actors.size == 1 }?.cover?.ifEmpty { null } }
+        val url = image ?: cover ?: return null
+        val picture = tools.open(web.picture(url)) ?: return null
+        try {
+            return picture.head(rightHalf = image == null)
+        } finally {
+            picture.close()
+        }
+    }
+
+    /** 传到 `/_片库/封面`，再告诉电脑一声。 */
+    private suspend fun upload(key: String, bytes: ByteArray) {
+        val drive = drive()
+        val gate = gate()
+        val library = drive.listFiles("").singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER } ?: throw ViewOnlyException("网盘里要有且只有一个“$LIBRARY_FOLDER”文件夹")
+        val covers = drive.listFiles(library.id).singleOrNull { it.isFolder && !it.trashed && it.name == COVERS_FOLDER } ?: throw ViewOnlyException("网盘里要有“$LIBRARY_FOLDER/$COVERS_FOLDER”文件夹")
+        val name = if (key.startsWith("p")) HEADS_FOLDER else key.take(2)
+        val there = drive.listFiles(covers.id).firstOrNull { it.isFolder && !it.trashed && it.name == name }?.id
+            ?: PikPakImportCloud(drive, gate).mkdir(covers.id, name)
+        val file = "$key.jpg"
+        val hash = gcidOf(bytes)
+        if (drive.listFiles(there).none { !it.trashed && it.name == file && it.hash.uppercase() == hash }) {
+            gate.permittingUpload(there, file, bytes.size.toLong(), hash) { repository().uploadBytes(there, file, bytes).getOrThrow() }
+        }
+        saved = if (key.startsWith("p")) saved.copy(heads = saved.heads + (key to hash)) else saved.copy(posters = saved.posters + (key to hash))
+        savePictures()
+        drive.sendEdit(gate, PeopleEdit(newEditId(now()), now() / 1000, EditKind.PICTURE, person = key, video = hash))
+    }
+
+    private suspend fun savePictures() {
+        if (account.isEmpty()) return
+        val keep = saved.copy(later = saved.later.filterValues { it > now() / 1000 })
+        saved = keep
+        kept.write(picturesKey(), JSON.encodeToString(SavedPictures.serializer(), keep))
+    }
+
+    private fun picturesKey() = "pictures-${accountKey(account)}.json"
+
+    private fun reason(e: Exception): String = (e as? ImportProblem)?.message ?: (e as? ViewOnlyException)?.errorDescription ?: problemOf(e).label
+
+    companion object {
+        private const val TPDB_KEY = "tpdb"
+        private const val CASTS = "tpdb-casts.json"
+        private const val LOOKUPS = 10
+        private const val RULES_FRESH = 10 * 60_000L
+        private const val TPDB_RETRY = 30L * 24 * 3600 * 1000
+        private const val PICTURE_RETRY = 5L * 24 * 3600
+        private val JSON = Json { ignoreUnknownKeys = true }
+        private val CAST_TABLE = MapSerializer(String.serializer(), SavedCast.serializer())
+    }
+}
+
+const val COVERS_FOLDER = "封面"
+const val HEADS_FOLDER = "头像"
+
+/** PikPak 的文件指纹，大写。 */
+internal suspend fun gcidOf(bytes: ByteArray): String =
+    io.github.nihildigit.pikpak.PikPakHash.fromSource(kotlinx.io.Buffer().apply { write(bytes) }, bytes.size.toLong()).uppercase()
+
+/** 换上手机刚做好、电脑还没写进索引的海报和大头照。索引里已经有的不换。 */
+internal fun PeopleIndex.decorated(made: Map<String, String>, heads: Map<String, String>): PeopleIndex {
+    if (made.isEmpty() && heads.isEmpty()) return this
+    val shown = people.map { if (it.avatarHash.isBlank() && it.id in heads) Person(it.id, it.name, heads.getValue(it.id), it.videoIds, it.folderId, it.kinds, it.latest) else it }
+    return PeopleIndex(shown, made + posters, updated, recent, subtitled, edits)
+}

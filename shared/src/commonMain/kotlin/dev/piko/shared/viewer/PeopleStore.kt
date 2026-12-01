@@ -45,9 +45,16 @@ class PeopleStore(
     private var account: String? = null
     private var coversFor: PeopleIndex? = null
     private var pending: List<PeopleEdit> = emptyList()
+    private var grow: (PeopleIndex) -> PeopleIndex = { it }
 
     private fun shown(plain: PeopleIndex?, fileName: String, checkedAt: Long, refreshing: Boolean = false, problem: LoadProblem? = null) =
-        PeopleState(plain?.with(pending), fileName, checkedAt, refreshing, problem, plain)
+        PeopleState(plain?.let(grow)?.with(pending), fileName, checkedAt, refreshing, problem, plain)
+
+    /** 索引写成以后新来的视频：照着加上去再显示。 */
+    suspend fun grow(how: (PeopleIndex) -> PeopleIndex) = turn.withLock {
+        grow = how
+        states.value = states.value.run { shown(plain, fileName, checkedAt, refreshing, problem) }
+    }
 
     /** 电脑还没读到的改动变了：照着重新显示。 */
     suspend fun edited(edits: List<PeopleEdit>) = turn.withLock {
@@ -65,6 +72,7 @@ class PeopleStore(
     suspend fun open(account: String, force: Boolean = false) = turn.withLock {
         if (account != this.account) {
             this.account = account
+            grow = { it }
             states.value = cached(account) ?: PeopleState()
             covers.value = cache.read(coversKey(account))?.let(::parseCovers).orEmpty()
             coversFor = null

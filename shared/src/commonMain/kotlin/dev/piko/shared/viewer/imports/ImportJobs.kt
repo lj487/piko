@@ -1,0 +1,241 @@
+package dev.piko.shared.viewer.imports
+
+import dev.piko.shared.data.PikoCacheStore
+import dev.piko.shared.viewer.ViewOnlyException
+import dev.piko.shared.viewer.ViewOnlyGate
+import dev.piko.shared.viewer.accountKey
+import io.github.nihildigit.pikpak.CreateUrlResult
+import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.PikPakClient
+import io.github.nihildigit.pikpak.PikPakException
+import io.github.nihildigit.pikpak.TaskPhase
+import io.github.nihildigit.pikpak.batchGetFiles
+import io.github.nihildigit.pikpak.batchMove
+import io.github.nihildigit.pikpak.createFolder
+import io.github.nihildigit.pikpak.createUrlFile
+import io.github.nihildigit.pikpak.getTask
+import io.github.nihildigit.pikpak.getTasks
+import io.github.nihildigit.pikpak.listFiles
+import io.github.nihildigit.pikpak.rename
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+
+/** 真的网盘。每个写操作只放行它自己那一个请求。 */
+class PikPakImportCloud(private val client: PikPakClient, private val gate: ViewOnlyGate) : ImportCloud {
+    override suspend fun list(folderId: String): List<CloudItem> = client.listFiles(folderId).filter { !it.trashed }.map(::cloudItem)
+
+    override suspend fun mkdir(parentId: String, name: String): String =
+        gate.permittingNewFolder(parentId, name) { client.createFolder(parentId, name) }
+
+    override suspend fun move(ids: List<String>, folderId: String) {
+        gate.permittingMove(ids.toSet(), folderId) { client.batchMove(ids, folderId) }
+    }
+
+    override suspend fun rename(id: String, name: String) {
+        try {
+            gate.permittingRename(id, name) { client.rename(id, name) }
+        } catch (e: PikPakException) {
+            // 上次其实改成了，只是没来得及记下
+            if (e is ViewOnlyException || client.batchGetFiles(listOf(id)).singleOrNull()?.name != name) throw e
+        }
+    }
+
+    override suspend fun add(magnet: String, folderId: String): AddedTask =
+        when (val made = gate.permittingOffline(folderId, magnet) { client.createUrlFile(folderId, magnet) }) {
+            is CreateUrlResult.Queued -> AddedTask(made.task.id, made.task.fileId, made.task.fileName.ifEmpty { made.task.name })
+            is CreateUrlResult.InstantComplete -> AddedTask("", made.file?.id.orEmpty(), made.file?.name.orEmpty())
+        }
+
+    override suspend fun tasks(ids: List<String>): Map<String, TaskState> = client.getTasks(ids).associate { listed ->
+        // 列表会把“做完以后文件被移走”的任务说成出错，单独问才是任务自己的状态
+        val task = if (listed.phase == TaskPhase.ERROR) client.getTask(listed.id) else listed
+        task.id to TaskState(task.phase, task.progress, task.message, task.fileId, task.fileName.ifEmpty { task.name })
+    }
+}
+
+internal fun cloudItem(file: FileStat): CloudItem {
+    fun number(key: String) = file.params[key]?.toDoubleOrNull() ?: 0.0
+    return CloudItem(file.id, file.name, file.isFolder, file.sizeBytes, file.hash, number("duration"), number("width").toInt(), number("height").toInt())
+}
+
+/** 手机提交的导入。下载是 PikPak 做的；整理在打开应用时做（[tick]）。存在应用私有目录，按账号分开。 */
+class ImportJobs(
+    private val store: PikoCacheStore,
+    private val now: () -> Long,
+    private val cloud: () -> ImportCloud?,
+    /** 规则；网盘里还没有为 null。 */
+    private val rules: suspend () -> RuleData?,
+    /** 放好了东西：人物那边要重新看一遍。 */
+    private val onPlaced: suspend () -> Unit = {},
+) {
+    private val shown = MutableStateFlow<List<ImportJob>>(emptyList())
+    private val turn = Mutex()
+    private val jobs = mutableListOf<ImportJob>()
+    private var account = ""
+
+    /** 新的在前。 */
+    val flow: StateFlow<List<ImportJob>> = shown.asStateFlow()
+    val waiting: Boolean get() = shown.value.any { it.state == JobState.DOWNLOADING || it.state == JobState.ORGANIZING }
+
+    class Submitted(val added: Int, val repeated: Int)
+
+    suspend fun open(account: String) = turn.withLock {
+        if (account == this.account) return@withLock
+        val text = store.read(key(account))
+        this.account = account
+        jobs.clear()
+        jobs += text?.let { runCatching { JSON.decodeFromString(LIST, it) }.getOrNull() }.orEmpty()
+        publish()
+    }
+
+    /** 提交磁力。已经提交过、没失败的不再提交。 */
+    suspend fun submit(magnets: List<String>): Submitted = turn.withLock {
+        val drive = cloud() ?: throw ImportProblem("没有登录")
+        val known = jobs.filter { it.state != JobState.FAILED }.mapTo(mutableSetOf()) { magnetHash(it.magnet).ifEmpty { it.magnet } }
+        val fresh = magnets.filter { known.add(magnetHash(it).ifEmpty { it }) }
+        if (fresh.isNotEmpty()) {
+            if (rules() == null) throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
+            val folder = ImportFolders(drive).find(IMPORT_ROOT)?.ifEmpty { null } ?: throw ImportProblem("网盘根目录要有 $IMPORT_ROOT 文件夹")
+            for (magnet in fresh) {
+                val made = drive.add(magnet, folder)
+                val time = now()
+                val job = ImportJob(time.toString(36) + magnetHash(magnet).take(8), magnet, time / 1000, name = made.name, taskId = made.taskId, fileId = made.fileId)
+                if (made.taskId.isEmpty()) job.state = JobState.ORGANIZING
+                jobs.add(0, job)
+                save()
+            }
+        }
+        Submitted(fresh.size, magnets.size - fresh.size)
+    }
+
+    /** 看一遍进度，下好的整理。出错的隔一会儿再试，不往外抛（除了取消）。 */
+    suspend fun tick() = turn.withLock {
+        val drive = cloud() ?: return@withLock
+        val loading = jobs.filter { it.state == JobState.DOWNLOADING }
+        if (loading.isNotEmpty()) {
+            val states = try {
+                drive.tasks(loading.map { it.taskId })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            loading.forEach { progress(it, states[it.taskId]) }
+            save()
+        }
+        for (job in jobs.filter { it.state == JobState.ORGANIZING && now() >= it.nextTry }) organize(drive, job)
+    }
+
+    private fun progress(job: ImportJob, task: TaskState?) {
+        if (task == null) {
+            if (now() / 1000 - job.created > DOWNLOAD_DAYS * 86400) fail(job, "找不到这个下载任务")
+            return
+        }
+        if (task.name.isNotEmpty()) job.name = task.name
+        if (task.fileId.isNotEmpty()) job.fileId = task.fileId
+        job.progress = task.progress
+        job.message = task.message
+        when {
+            task.phase == TaskPhase.COMPLETE -> {
+                job.state = JobState.ORGANIZING
+                notSaved(task.message)?.let { if (it !in job.report.confirm) job.report.confirm += it }
+            }
+            task.phase == TaskPhase.ERROR -> fail(job, task.message.ifEmpty { "PikPak 没下成" })
+            now() / 1000 - job.created > DOWNLOAD_DAYS * 86400 -> fail(job, "$DOWNLOAD_DAYS 天还没下完")
+        }
+    }
+
+    private fun fail(job: ImportJob, why: String) {
+        job.state = JobState.FAILED
+        job.message = why
+    }
+
+    private suspend fun organize(drive: ImportCloud, job: ImportJob) {
+        try {
+            val table = rules() ?: throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
+            ImportOrganizer(drive, ImportRules(table)) { save() }.run(job)
+            job.state = JobState.DONE
+            job.message = ""
+            job.question = null
+            save()
+            onPlaced()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AskUser) {
+            job.state = JobState.ASKING
+            job.question = e.question
+            save()
+        } catch (e: Exception) {
+            job.errors++
+            job.message = (e as? ImportProblem)?.message ?: (e as? ViewOnlyException)?.errorDescription ?: "整理时出错，稍后再试"
+            if (job.errors >= ERROR_LIMIT) job.state = JobState.FAILED
+            job.nextTry = now() + 60_000L * (1L shl (job.errors - 1).coerceIn(0, 4))
+            save()
+        }
+    }
+
+    suspend fun answer(jobId: String, answer: Answer) = turn.withLock {
+        val job = jobs.firstOrNull { it.id == jobId } ?: return@withLock
+        val asked = job.question ?: return@withLock
+        job.answers[asked.videoId] = answer
+        job.question = null
+        job.state = JobState.ORGANIZING
+        job.nextTry = 0
+        save()
+    }
+
+    /** 失败的再来一次：下好了的从没做完的那一步接着整理，没下好的重新看进度。 */
+    suspend fun retry(jobId: String) = turn.withLock {
+        val job = jobs.firstOrNull { it.id == jobId && it.state == JobState.FAILED } ?: return@withLock
+        job.errors = 0
+        job.nextTry = 0
+        job.message = ""
+        job.state = if (job.taskId.isEmpty() || job.progress >= 100) JobState.ORGANIZING else JobState.DOWNLOADING
+        save()
+    }
+
+    /** 从列表里去掉。不动网盘里的东西。 */
+    suspend fun forget(jobId: String) = turn.withLock {
+        jobs.removeAll { it.id == jobId && it.state != JobState.ORGANIZING }
+        save()
+    }
+
+    private suspend fun save() {
+        publish()
+        if (account.isEmpty()) return
+        store.write(key(account), JSON.encodeToString(LIST, jobs.take(KEPT)))
+    }
+
+    private fun publish() {
+        shown.value = JSON.decodeFromString(LIST, JSON.encodeToString(LIST, jobs))      // 各看各的一份，免得边改边显示
+    }
+
+    companion object {
+        private const val DOWNLOAD_DAYS = 7
+        private const val ERROR_LIMIT = 5
+        private const val KEPT = 100
+        private val LIST = ListSerializer(ImportJob.serializer())
+        private val JSON = Json { ignoreUnknownKeys = true }
+        private val NOT_SAVED = Regex("not saved|未保存|保存失败", RegexOption.IGNORE_CASE)
+        private val AMOUNT = Regex("([0-9.]+)\\s*([KMGT]?)B\\b", RegexOption.IGNORE_CASE)
+
+        internal fun key(account: String) = "imports-${accountKey(account)}.json"
+
+        /** PikPak 说有内容没存成：要提醒的话；没有、或少得不用提为 null。 */
+        internal fun notSaved(message: String): String? {
+            if (!NOT_SAVED.containsMatchIn(message)) return null
+            val m = AMOUNT.find(message)
+            val value = m?.groupValues?.get(1)?.toDoubleOrNull()
+            if (m == null || value == null) return "PikPak 说有内容没存成：$message"
+            var bytes: Double = value
+            repeat(" KMGT".indexOf(m.groupValues[2].uppercase().ifEmpty { " " })) { bytes *= 1024 }
+            return if (bytes < 20_000_000) null else "PikPak 说有 ${ImportOrganizer.sizeText(bytes.toLong())} 没存成，可能不全"
+        }
+    }
+}

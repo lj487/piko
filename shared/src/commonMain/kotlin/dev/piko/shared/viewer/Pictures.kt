@@ -1,0 +1,126 @@
+package dev.piko.shared.viewer
+
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** 一张脸：中心的位置（0 到 1）、短边像素、正脸程度（0 到 1）、框（0 到 1：左、上、宽、高）。 */
+class FaceBox(val x: Double, val y: Double, val pixels: Double, val front: Double, val left: Double, val top: Double, val width: Double, val height: Double)
+
+class PixelBox(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+}
+
+/** 一张图。[light] 是平均亮度，0 到 255。用完要 [close]。 */
+interface Picture {
+    val width: Int
+    val height: Int
+    val light: Double
+    val faces: List<FaceBox>
+
+    /** 裁下来存成 JPEG，宽不超过 [maxWidth]，不放大。 */
+    fun jpeg(box: PixelBox, maxWidth: Int): ByteArray?
+    fun close()
+}
+
+/** 看图的本事，由入口给；没有就不做海报和大头照。 */
+interface PictureTools {
+    /** 现在连的是 Wi-Fi，不按流量算钱。 */
+    val onWifi: Boolean
+
+    /** 视频在 [fraction]（0 到 1）处的一张画面；取不到为 null。 */
+    suspend fun frame(url: String, fraction: Double): Picture?
+
+    fun open(bytes: ByteArray): Picture?
+}
+
+// 照电脑的 tools/make_posters.py、pikpak_hub/poster_worker.py
+const val POSTER_WIDTH = 720
+val POSTER_MOMENTS = listOf(0.35, 0.55, 0.20, 0.75)
+private const val BIG = 90.0
+private const val FRONT = 0.45
+private const val DARK = 35.0
+private const val BRIGHT = 225.0
+private const val HEAD = 0.44
+private const val TALL = 1.2
+
+/** 竖的（截图已经够清楚，不做海报）。不知道宽高当横的。 */
+fun isTall(width: Int, height: Int): Boolean = width > 0 && height >= width * TALL
+
+internal fun Picture.goodEnough(): Boolean {
+    val face = faces.maxByOrNull { it.pixels } ?: return false
+    return face.pixels >= BIG && face.front >= FRONT && light in DARK..BRIGHT
+}
+
+private fun FaceBox.worth() = min(pixels, 200.0) * (0.3 + front)
+
+/** 没有一张够好时挑最好的：有脸的先、脸大脸正的先，太黑太亮的扣分。 */
+internal fun Picture.score(): Double {
+    val face = faces.maxByOrNull { it.worth() }
+    return (if (face != null) 1000 + face.worth() else 1.0) * (if (light in DARK..BRIGHT) 1.0 else 0.5)
+}
+
+/** 海报的裁剪框：2:3，中心尽量在最清楚的脸上。 */
+fun posterBox(width: Int, height: Int, x: Double): PixelBox {
+    val w: Int
+    val h: Int
+    if (width * 3 >= height * 2) {
+        w = (height * 2 / 3.0).roundToInt()
+        h = height
+    } else {
+        w = width
+        h = (width * 3 / 2.0).roundToInt()
+    }
+    val left = (x * width - w / 2.0).roundToInt().coerceIn(0, width - w)
+    val top = (height * 0.4 - h / 2.0).roundToInt().coerceIn(0, height - h)
+    return PixelBox(left, top, left + w, top + h)
+}
+
+/** 大头照的裁剪框：脸宽占四成多，脸的中心在上面四成处；超出画面就往里挪、再不够就缩小。 */
+fun headBox(width: Int, height: Int, face: FaceBox): PixelBox {
+    val left = face.left * width
+    val top = face.top * height
+    val w = face.width * width
+    val h = face.height * height
+    val side = min(min(max(w, h * 0.75) / HEAD, width.toDouble()), height * 2 / 3.0)
+    val wide = side.roundToInt()
+    val tall = (side * 1.5).roundToInt()
+    val x = (left + w / 2 - wide / 2.0).roundToInt().coerceIn(0, max(0, width - wide))
+    val y = (top + h / 2 - tall * 0.42).roundToInt().coerceIn(0, max(0, height - tall))
+    return PixelBox(x, y, x + wide, min(y + tall, height))
+}
+
+/** 番号封面：展开的（左背面、中书脊、右正面）只要右边的正面，只有正面的就原样。 */
+fun frontBox(width: Int, height: Int): PixelBox =
+    if (width > height * 1.2) PixelBox(width - min(width, (height * 0.705).roundToInt()), 0, width, height) else PixelBox(0, 0, width, height)
+
+fun Picture.poster(): ByteArray? = jpeg(posterBox(width, height, faces.maxByOrNull { it.worth() }?.x ?: 0.5), POSTER_WIDTH)
+
+fun Picture.front(): ByteArray? = jpeg(frontBox(width, height), POSTER_WIDTH)
+
+/** 最大的那张脸裁成大头照；[rightHalf] 时只看右边（展开封面的正面）。没有脸为 null。 */
+fun Picture.head(rightHalf: Boolean = false, smallest: Double = 40.0): ByteArray? =
+    faces.filter { it.pixels >= smallest && (!rightHalf || width <= height * 1.2 || it.x * width >= width - height * 0.705) }
+        .maxByOrNull { it.pixels }?.let { jpeg(headBox(width, height, it), POSTER_WIDTH) }
+
+/** 从视频里做一张海报：最多看四张画面，脸够大够正就用，不然用最好的。一张都取不到为 null。 */
+suspend fun PictureTools.posterOf(url: String): ByteArray? {
+    var best: Picture? = null
+    try {
+        for (moment in POSTER_MOMENTS) {
+            val picture = frame(url, moment) ?: continue
+            val old = best
+            if (old == null || picture.score() > old.score()) {
+                old?.close()
+                best = picture
+            } else {
+                picture.close()
+            }
+            if (best?.goodEnough() == true) break
+        }
+        return best?.poster()
+    } finally {
+        best?.close()
+    }
+}

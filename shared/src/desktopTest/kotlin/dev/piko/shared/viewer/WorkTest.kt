@@ -1,0 +1,253 @@
+package dev.piko.shared.viewer
+
+import dev.piko.shared.data.PikoCacheStore
+import dev.piko.shared.viewer.imports.Answer
+import dev.piko.shared.viewer.imports.FakeCloud
+import dev.piko.shared.viewer.imports.IMPORT_RULES_FIXTURE_FOR_TESTS
+import dev.piko.shared.viewer.imports.IMPORT_ROOT
+import dev.piko.shared.viewer.imports.ImportJobs
+import dev.piko.shared.viewer.imports.ImportProblem
+import dev.piko.shared.viewer.imports.JobState
+import dev.piko.shared.viewer.imports.RuleData
+import dev.piko.shared.viewer.imports.TaskState
+import kotlinx.coroutines.runBlocking
+import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** 导入任务、海报怎么挑怎么裁、外来的磁力。 */
+class WorkTest {
+    private class Memory : PikoCacheStore {
+        val files = mutableMapOf<String, String>()
+        override suspend fun read(key: String): String? = files[key]
+        override suspend fun write(key: String, value: String) {
+            files[key] = value
+        }
+    }
+
+    private val table = assertNotNull(RuleData.parse(IMPORT_RULES_FIXTURE_FOR_TESTS))
+    private fun magnet(n: Int) = "magnet:?xt=urn:btih:" + n.toString().padStart(40, '0')
+
+    private class World(table: RuleData?) {
+        val cloud = FakeCloud().apply {
+            folder(IMPORT_ROOT)
+            folder("/按人物/张三 Zhang San")
+            folder("/欧美片商")
+        }
+        val memory = Memory()
+        var now = 1_800_000_000_000
+        var placed = 0
+        private val make = { ImportJobs(memory, { now }, { cloud }, { table }) { placed++ } }
+        var jobs = make()
+        suspend fun restart() {
+            jobs = make()
+            jobs.open("me")
+        }
+
+        fun finish(id: String, name: String, vararg files: String, message: String = "") {
+            files.forEach { cloud.put("/_导入中/$name/$it", 2_000_000_000) }
+            val folder = cloud.folder("/_导入中/$name")
+            cloud.tasks[id] = TaskState("PHASE_TYPE_COMPLETE", 100, message, folder, name)
+        }
+
+        val states get() = jobs.flow.value.map { it.state }
+    }
+
+    @Test
+    fun `a magnet is submitted once and sorted when it is there`() = runBlocking {
+        val w = World(table)
+        w.restart()
+        assertEquals(2 to 1, w.jobs.submit(listOf(magnet(1), magnet(2), magnet(1).uppercase().replace("MAGNET", "magnet").replace("XT=URN:BTIH", "xt=urn:btih"))).let { it.added to it.repeated })
+        assertEquals(0, w.jobs.submit(listOf(magnet(2))).added)
+        assertEquals(listOf("add /_导入中", "add /_导入中"), w.cloud.calls)
+        w.jobs.tick()
+        assertEquals(listOf(JobState.DOWNLOADING, JobState.DOWNLOADING), w.states)
+        assertTrue(w.jobs.waiting)
+        w.finish("t1", "Zhang San show", "Zhang San show.mp4", message = "1.5 GB not saved")
+        w.restart()                                                  // 重开应用接着看
+        w.jobs.tick()
+        val done = w.jobs.flow.value.single { it.taskId == "t1" }
+        assertEquals(JobState.DONE, done.state)
+        assertTrue("/按人物/张三 Zhang San/Zhang San show.mp4" in w.cloud.files() && w.placed == 1)
+        assertTrue(done.report.confirm.single().contains("没存成"), done.report.confirm.toString())
+        assertTrue(w.memory.files.keys.none { "me" == it })
+    }
+
+    @Test
+    fun `nothing is submitted without the rules or the folder`() = runBlocking {
+        val w = World(null)
+        w.restart()
+        assertFailsWith<ImportProblem> { w.jobs.submit(listOf(magnet(1))) }
+        val other = World(table)
+        other.cloud.nodes.entries.removeAll { it.value.name == "_导入中" }
+        other.restart()
+        assertFailsWith<ImportProblem> { other.jobs.submit(listOf(magnet(1))) }
+        assertEquals(emptyList(), other.cloud.calls.filter { it.startsWith("add") || it.startsWith("mkdir") })
+    }
+
+    @Test
+    fun `a question waits for an answer and then goes on`() = runBlocking {
+        val w = World(table)
+        w.restart()
+        w.cloud.put("/日本番号/QXZA/QXZA-557.mp4", 3_000_000_000, "A".repeat(40))
+        w.jobs.submit(listOf(magnet(1)))
+        w.finish("t1", "t", "QXZA-557.mp4")
+        w.jobs.tick()
+        assertEquals(listOf(JobState.ASKING), w.states)
+        w.jobs.tick()
+        assertEquals(listOf(JobState.ASKING), w.states)
+        w.restart()
+        val job = w.jobs.flow.value.single()
+        w.jobs.answer("someone else", Answer.NEW)
+        w.jobs.answer(job.id, Answer.OLD)
+        w.jobs.tick()
+        assertEquals(listOf(JobState.DONE), w.states)
+        assertEquals(1, w.jobs.flow.value.single().report.kept.size)
+    }
+
+    @Test
+    fun `trouble is tried again later and then given up`() = runBlocking {
+        val w = World(table)
+        w.restart()
+        w.jobs.submit(listOf(magnet(1)))
+        w.finish("t1", "t", "Zhang San show.mp4")
+        w.cloud.fail = { it == "list" }
+        w.jobs.tick()
+        assertEquals(1, w.jobs.flow.value.single().errors)
+        w.jobs.tick()
+        assertEquals(1, w.jobs.flow.value.single().errors)           // 没到时候不再试
+        repeat(4) {
+            w.now += 3_600_000
+            w.jobs.tick()
+        }
+        assertEquals(listOf(JobState.FAILED), w.states)
+        w.cloud.fail = { false }
+        w.jobs.retry(w.jobs.flow.value.single().id)
+        w.jobs.tick()
+        assertEquals(listOf(JobState.DONE), w.states)
+        w.jobs.forget(w.jobs.flow.value.single().id)
+        assertEquals(emptyList(), w.states)
+    }
+
+    @Test
+    fun `a download that fails or never ends is said so`() = runBlocking {
+        val w = World(table)
+        w.restart()
+        w.jobs.submit(listOf(magnet(1), magnet(2)))
+        w.cloud.tasks["t1"] = TaskState("PHASE_TYPE_ERROR", 0, "no peers", "", "")
+        w.jobs.tick()
+        assertEquals("no peers", w.jobs.flow.value.single { it.taskId == "t1" }.message)
+        w.now += 8L * 24 * 3_600_000
+        w.jobs.tick()
+        assertEquals(setOf(JobState.FAILED), w.states.toSet())
+        assertEquals(1, w.jobs.submit(listOf(magnet(1))).added)       // 失败的可以再交
+    }
+
+    @Test
+    fun `what PikPak could not save is only mentioned when it matters`() {
+        assertNull(ImportJobs.notSaved("Saved"))
+        assertNull(ImportJobs.notSaved("3 MB not saved"))
+        assertEquals("PikPak 说有 1.6 GB 没存成，可能不全", ImportJobs.notSaved("1.5 GB not saved"))
+        assertTrue(assertNotNull(ImportJobs.notSaved("未保存")).contains("未保存"))
+    }
+
+    // --- 外来的磁力 ---
+
+    @Test
+    fun `links from other apps wait for a yes`() {
+        ViewerInbox.clear()
+        ViewerInbox.offer("没有")
+        ViewerInbox.offer("${magnet(1)} ${magnet(2)}")
+        ViewerInbox.offer(magnet(1))
+        assertEquals(listOf(magnet(1), magnet(2)), ViewerInbox.waiting.value)
+        ViewerInbox.offerTorrent("junk".encodeToByteArray())
+        assertNotNull(ViewerInbox.problem.value)
+        ViewerInbox.clear()
+        assertTrue(ViewerInbox.waiting.value.isEmpty() && ViewerInbox.problem.value == null)
+    }
+
+    // --- 海报和大头照 ---
+
+    private class Shot(override val width: Int, override val height: Int, override val faces: List<FaceBox>, override val light: Double = 120.0) : Picture {
+        var closed = false
+        var cut: PixelBox? = null
+        override fun jpeg(box: PixelBox, maxWidth: Int): ByteArray {
+            cut = box
+            return ByteArray(1)
+        }
+
+        override fun close() {
+            closed = true
+        }
+    }
+
+    private fun face(x: Double, pixels: Double, front: Double, y: Double = 0.3, w: Double = 0.1, h: Double = 0.2) = FaceBox(x, y, pixels, front, x - w / 2, y - h / 2, w, h)
+
+    @Test
+    fun `posters are two by three around the clearest face`() {
+        for ((size, x, want) in listOf(Triple(1920 to 1080, 0.5, listOf(600, 0, 1320, 1080)), Triple(1920 to 1080, 0.0, listOf(0, 0, 720, 1080)), Triple(1920 to 1080, 1.0, listOf(1200, 0, 1920, 1080)), Triple(720 to 1280, 0.5, listOf(0, 0, 720, 1080)))) {
+            val box = posterBox(size.first, size.second, x)
+            assertEquals(want, listOf(box.left, box.top, box.right, box.bottom))
+        }
+        val shot = Shot(1920, 1080, listOf(face(0.2, 100.0, 0.1), face(0.8, 90.0, 0.9)))
+        shot.poster()
+        assertEquals(1176, shot.cut?.left)
+    }
+
+    @Test
+    fun `a portrait has the face in it and stays inside the picture`() {
+        for (f in listOf(face(0.5, 200.0, 1.0), face(0.02, 200.0, 1.0, y = 0.05), face(0.98, 200.0, 1.0, y = 0.97), face(0.5, 900.0, 1.0, w = 0.5, h = 0.9))) {
+            val box = headBox(1920, 1080, f)
+            assertTrue(box.left >= 0 && box.top >= 0 && box.right <= 1920 && box.bottom <= 1080 && box.width > 0)
+            assertTrue(abs(box.width * 1.5 - box.height) < 3, "${box.width}x${box.height}")
+            assertTrue((f.x * 1920).toInt() in box.left..box.right && (f.y * 1080).toInt() in box.top..box.bottom)
+        }
+    }
+
+    @Test
+    fun `a spread cover shows only the front, and the portrait comes from it`() {
+        val box = frontBox(800, 538)
+        assertEquals(listOf(421, 0, 800, 538), listOf(box.left, box.top, box.right, box.bottom))
+        assertEquals(400, frontBox(400, 560).width)
+        val cover = Shot(800, 538, listOf(face(0.2, 120.0, 1.0), face(0.8, 100.0, 1.0)))
+        cover.head(rightHalf = true)
+        assertTrue(assertNotNull(cover.cut).left > 400)
+        assertNull(Shot(800, 538, listOf(face(0.2, 120.0, 1.0))).head(rightHalf = true))
+        assertNull(Shot(800, 538, listOf(face(0.8, 20.0, 1.0))).head())
+    }
+
+    @Test
+    fun `the first good frame is used, otherwise the best, and all are closed`() = runBlocking {
+        fun tools(vararg shots: Shot?) = object : PictureTools {
+            var asked = 0
+            override val onWifi = true
+            override suspend fun frame(url: String, fraction: Double): Picture? = shots.getOrNull(asked++)
+            override fun open(bytes: ByteArray): Picture? = null
+        }
+        val good = Shot(1920, 1080, listOf(face(0.5, 150.0, 0.9)))
+        val plain = Shot(1920, 1080, emptyList())
+        val small = Shot(1920, 1080, listOf(face(0.5, 30.0, 0.9)))
+        val dark = Shot(1920, 1080, listOf(face(0.5, 150.0, 0.9)), light = 5.0)
+        val first = tools(plain, good, small)
+        assertNotNull(first.posterOf("u"))
+        assertEquals(2, first.asked)
+        assertTrue(good.cut != null && plain.closed && good.closed)
+        assertNotNull(tools(plain, dark, small, null).posterOf("u"))
+        assertTrue(small.cut != null && dark.cut == null)
+        assertNull(tools(null, null, null, null).posterOf("u"))
+        assertTrue(isTall(720, 1280) && !isTall(1920, 1080) && !isTall(0, 0))
+    }
+
+    @Test
+    fun `pictures made here show until the index has its own`() {
+        val index = PeopleIndex(listOf(Person("a", "A", "", listOf("v1")), Person("b", "B", "OLD", listOf("v2"))), posters = mapOf("v2" to "P2"))
+        val shown = index.decorated(mapOf("v1" to "N1", "v2" to "N2"), mapOf("a" to "H", "b" to "H2"))
+        assertEquals(mapOf("v1" to "N1", "v2" to "P2"), shown.posters)
+        assertEquals(listOf("H", "OLD"), shown.people.map { it.avatarHash })
+        assertTrue(index.decorated(emptyMap(), emptyMap()) === index)
+    }
+}

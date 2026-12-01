@@ -39,6 +39,9 @@ enum class EditKind(val wire: String) {
 
     /** 撤回一条。 */
     UNDO("undo"),
+
+    /** 手机做好了一张海报或大头照：[PeopleEdit.person] 是视频指纹或人物 id，[PeopleEdit.video] 是图的指纹。不进改动记录。 */
+    PICTURE("pic"),
     ;
 
     companion object {
@@ -137,7 +140,7 @@ internal fun doneEdits(element: JsonElement?): List<DoneEdit>? = (element as? Js
 /** 电脑还没读到的改动，先照着显示。撤回的要等电脑。索引里已经有的不再算。 */
 fun PeopleIndex.with(pending: List<PeopleEdit>): PeopleIndex {
     val known = edits.orEmpty().mapTo(mutableSetOf()) { it.id }
-    val fresh = pending.filter { it.id !in known && it.kind != EditKind.UNDO }.sortedBy { it.at }
+    val fresh = pending.filter { it.id !in known && it.kind != EditKind.UNDO && it.kind != EditKind.PICTURE }.sortedBy { it.at }
     if (fresh.isEmpty() || fromFolders) return this
     val shown = fresh.fold(people) { list, edit -> list.with(edit) }
     return PeopleIndex(shown, posters, updated, recent, subtitled, edits)
@@ -169,7 +172,7 @@ private fun List<Person>.with(edit: PeopleEdit): List<Person> {
             if (target != null && target.id == edit.person) put else put.without(edit.video, edit.person)
         }
         EditKind.TAKE -> without(edit.video, edit.person)
-        EditKind.UNDO -> this
+        EditKind.UNDO, EditKind.PICTURE -> this
     }
 }
 

@@ -3,8 +3,12 @@ package dev.piko.ui.viewer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PieChart
@@ -24,6 +28,8 @@ import dev.piko.shared.i18n.tr
 import dev.piko.shared.viewer.Person
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.ViewerWork
+import dev.piko.shared.viewer.imports.JobState
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.PikoDialog
 import dev.piko.ui.components.PikoDialogConfirm
@@ -47,6 +53,7 @@ fun ViewerTab(
     onOpenPane: (Screen) -> Unit,
 ) {
     val data = ViewerMode.data ?: return
+    data.work?.let { WorkHost(it) }
     when (tab) {
         MainTab.PEOPLE -> PeopleTab(data, scrollToTop, onOpenPerson)
         MainTab.RECENT -> RecentTab(data, scrollToTop, onPlay)
@@ -90,6 +97,7 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 onClick = { onOpenPane(Screen.Settings) },
             )
         }
+        data.work?.let { WorkRows(it) }
         SettingsGroup(tr("看片版", "Viewer", "ビューアー", "뷰어", "看片版")) {
             if (lock != null) {
                 SettingsSwitchRow(
@@ -183,3 +191,60 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
         )
     }
 }
+
+/** 电脑不在时手机自己做的事。 */
+@Composable
+private fun WorkRows(work: ViewerWork) {
+    val jobs by work.imports.flow.collectAsStateWithLifecycle()
+    val pictures by work.pictures.collectAsStateWithLifecycle()
+    var importing by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
+    var keying by remember { mutableStateOf(false) }
+    val active = jobs.count { it.state != JobState.DONE && it.state != JobState.FAILED }
+    SettingsGroup(tr("整理", "Sorting", "整理", "정리", "整理")) {
+        SettingsNavigationRow(
+            icon = Icons.Outlined.CloudDownload,
+            title = tr("导入整理", "Import", "取り込み", "가져오기", "匯入整理"),
+            supporting = if (active > 0) {
+                tr("$active 个没做完", "$active in progress", "$active 件進行中", "$active 개 진행 중", "$active 個沒做完")
+            } else {
+                tr("磁力链接和种子，下好以后自动去广告、改名、归类", "Magnet links and torrents; sorted when done", "マグネットとトレント。完了後に整理", "마그넷과 토렌트. 완료 후 정리", "磁力連結和種子，下好以後自動去廣告、改名、歸類")
+            },
+            onClick = { importing = true },
+            trailingIcon = null,
+        )
+        SettingsNavigationRow(
+            icon = Icons.Outlined.ContentCopy,
+            title = tr("查重", "Duplicates", "重複", "중복", "查重"),
+            supporting = tr("一样的移到待删除，分不出的你来选", "Identical files are moved away; you choose the rest", "同一のものは移動、それ以外は選択", "동일한 것은 이동, 나머지는 선택", "一樣的移到待刪除，分不出的你來選"),
+            onClick = { checking = true },
+            trailingIcon = null,
+        )
+        if (work.canMakePictures) {
+            SettingsNavigationRow(
+                icon = Icons.Outlined.Image,
+                title = tr("海报和大头照", "Posters and portraits", "ポスターと顔写真", "포스터와 인물 사진", "海報和大頭照"),
+                supporting = if (pictures.running || pictures.waiting > 0 || pictures.made > 0) {
+                    tr("做好 ${pictures.made}，还有 ${pictures.waiting}，没做成 ${pictures.failed}；连 Wi-Fi 时做", "${pictures.made} made, ${pictures.waiting} waiting, ${pictures.failed} failed; on Wi-Fi only", "作成 ${pictures.made}、残り ${pictures.waiting}、失敗 ${pictures.failed}（Wi-Fi のみ）", "완료 ${pictures.made}, 남음 ${pictures.waiting}, 실패 ${pictures.failed}(Wi-Fi 전용)", "做好 ${pictures.made}，還有 ${pictures.waiting}，沒做成 ${pictures.failed}；連 Wi-Fi 時做")
+                } else {
+                    tr("新视频、新人物的，连 Wi-Fi 时自动做", "For new videos and people, on Wi-Fi", "新しい動画と人物。Wi-Fi 接続時", "새 동영상과 인물. Wi-Fi에서", "新影片、新人物的，連 Wi-Fi 時自動做")
+                },
+                onClick = {},
+                trailingIcon = null,
+            )
+        }
+        if (work.canKeepKey) {
+            SettingsNavigationRow(
+                icon = Icons.Outlined.Key,
+                title = tr("TPDB 密钥", "TPDB key", "TPDB キー", "TPDB 키", "TPDB 密鑰"),
+                supporting = if (work.tpdb.ready) tr("填好了", "Set", "設定済み", "설정됨", "填好了") else tr("没填：新的欧美片不查出演者", "Not set: performers of new Western videos are not looked up", "未設定", "설정 안 됨", "沒填：新的歐美片不查出演者"),
+                onClick = { keying = true },
+                trailingIcon = null,
+            )
+        }
+    }
+    if (importing) ImportPanel(work) { importing = false }
+    if (checking) DuplicatePanel(work) { checking = false }
+    if (keying) TpdbDialog(work) { keying = false }
+}
+

@@ -1,0 +1,66 @@
+package dev.piko.ui.ios
+
+import dev.piko.shared.viewer.FaceBox
+import dev.piko.shared.viewer.Picture
+import dev.piko.shared.viewer.PixelBox
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.FilterMipmap
+import org.jetbrains.skia.FilterMode
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.MipmapMode
+import org.jetbrains.skia.Rect
+import org.jetbrains.skia.Surface
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private const val QUALITY = 86
+private const val SAMPLE = 32
+
+/** 裁图、存图用 Skia；脸由外面找好。 */
+internal class SkiaPicture(private val image: Image, override val faces: List<FaceBox>) : Picture {
+    override val width: Int get() = image.width
+    override val height: Int get() = image.height
+
+    override val light: Double by lazy {
+        val small = draw(PixelBox(0, 0, width, height), SAMPLE, SAMPLE)
+        try {
+            val pixels = Bitmap.makeFromImage(small).use { it.readPixels() } ?: return@lazy 0.0
+            var sum = 0.0
+            for (i in pixels.indices step 4) {
+                val b = pixels[i].toInt() and 255
+                val g = pixels[i + 1].toInt() and 255
+                val r = pixels[i + 2].toInt() and 255
+                sum += 0.299 * r + 0.587 * g + 0.114 * b
+            }
+            sum / max(1, pixels.size / 4)
+        } finally {
+            small.close()
+        }
+    }
+
+    private fun draw(box: PixelBox, w: Int, h: Int): Image {
+        val surface = Surface.makeRasterN32Premul(w, h)
+        try {
+            val from = Rect.makeLTRB(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(), box.bottom.toFloat())
+            surface.canvas.drawImageRect(image, from, Rect.makeWH(w.toFloat(), h.toFloat()), FilterMipmap(FilterMode.LINEAR, MipmapMode.LINEAR), null, true)
+            return surface.makeImageSnapshot()
+        } finally {
+            surface.close()
+        }
+    }
+
+    override fun jpeg(box: PixelBox, maxWidth: Int): ByteArray? {
+        if (box.width <= 0 || box.height <= 0) return null
+        val w = box.width.coerceAtMost(maxWidth)
+        val h = max(1, (box.height.toDouble() * w / box.width).roundToInt())
+        val drawn = draw(box, w, h)
+        try {
+            return drawn.encodeToData(EncodedImageFormat.JPEG, QUALITY)?.use { it.bytes }
+        } finally {
+            drawn.close()
+        }
+    }
+
+    override fun close() = image.close()
+}

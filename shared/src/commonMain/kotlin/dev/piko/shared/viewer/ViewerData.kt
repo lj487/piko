@@ -6,6 +6,7 @@ import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +50,10 @@ class ViewerData(
     private val client: () -> PikPakClient?,
     repository: () -> PikoDriveRepository,
     val lock: ViewerLock? = null,
+    /** 查资料用的网络；没有就不做新视频、海报这些。 */
+    web: ViewerWeb? = null,
+    tools: PictureTools? = null,
+    secrets: ViewerSecrets? = null,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
     private val opening = Mutex()
@@ -64,6 +69,9 @@ class ViewerData(
         onProblem = { problems.note(it.code) },
     )
 
+    /** 电脑不在时手机自己做的事。 */
+    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets) { problem -> problems.note(problem.code) } }
+
     /** 手动改的人物，等电脑读。 */
     val edits = PeopleEdits(kept, now) { edit ->
         signedIn().sendEdit(ViewerMode.gate ?: throw ViewOnlyException(), edit)
@@ -77,6 +85,7 @@ class ViewerData(
         history.open(account)
         edits.open(account)
         people.edited(edits.pending.value)
+        work?.open(account)
     }
 
     suspend fun refreshPeople(force: Boolean = false) {
@@ -86,6 +95,22 @@ class ViewerData(
         people.state.value.index?.edits?.let { edits.settle(it) }
         people.edited(edits.pending.value)
         people.loadCovers()
+        background()
+    }
+
+    private var busy: Job? = null
+
+    /** 人物先显示出来，这些在后面慢慢做；上一轮没做完就不再开一轮。 */
+    private fun background() {
+        val work = work ?: return
+        if (busy?.isActive == true) return
+        busy = scope.launch {
+            work.refresh()
+            people.loadCovers()
+            work.imports.tick()
+            work.makePictures()
+            people.loadCovers()
+        }
     }
 
     /** 改一条：发给电脑，手机上马上照着显示。发不出去抛出来，什么也没改。 */
@@ -148,6 +173,9 @@ class ViewerData(
         appendLine("上次核对 ${if (state.checkedAt > 0) time(state.checkedAt) else "还没有"}；现在的问题 ${state.problem?.code ?: "无"}")
         appendLine("有海报 ${index?.posters?.size ?: 0}；最近添加 ${index?.recent?.size ?: 0}；有字幕 ${index?.subtitled?.size ?: "不明"}")
         appendLine("手动改动 ${index?.edits?.let { "${it.size} 条，没对上 ${it.count { e -> e.state == DoneEdit.State.FAILED }}" } ?: "电脑还不会读"}；等电脑读 ${edits.pending.value.size}")
+        work?.let { w ->
+            appendLine("导入 ${w.imports.flow.value.groupingBy { it.state.name }.eachCount()}；海报大头照 ${w.pictures.value}；TPDB ${if (w.tpdb.ready) "填了" else "没填"}")
+        }
         appendLine("收藏 ${settings.flow.value.favourites.size}；观看记录 ${history.flow.value.size}；接着看 ${history.flow.value.count { it.resumable }}")
         appendLine("开屏锁 ${if (lock == null) "没有" else if (lock.enabled) "开" else "关"}；连续播放 ${if (settings.flow.value.playNext) "开" else "关"}")
         appendLine()

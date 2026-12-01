@@ -295,5 +295,6 @@ private fun describe(kind: EditKind, from: String, to: String): String = when (k
         else -> tr("视频：$from → $to", "Video: $from → $to", "動画：$from → $to", "동영상: $from → $to", "影片：$from → $to")
     }
     EditKind.TAKE -> tr("视频从 $from 拿掉", "Video removed from $from", "動画を $from から外す", "동영상을 $from 에서 뺌", "影片從 $from 拿掉")
+    EditKind.PICTURE -> tr("海报", "Picture", "画像", "이미지", "海報")
     EditKind.UNDO -> tr("撤回一条", "Undo", "元に戻す", "되돌리기", "撤回一條")
 }

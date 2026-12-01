@@ -43,7 +43,7 @@ class FakePikPak {
     class Node(
         val id: String,
         var parentId: String,
-        val name: String,
+        @Volatile var name: String,
         val isFolder: Boolean,
         val size: Long,
         val modified: String,
@@ -52,6 +52,8 @@ class FakePikPak {
         /** 列表与详情里的 params：时长、分辨率（duration、width、height）、来源（url）。 */
         @Volatile var params: Map<String, String> = emptyMap(),
         @Volatile var thumbnail: String = "",
+        /** 内容的指纹；空的按 id 编一个。 */
+        @Volatile var hash: String = "",
     )
 
     class Task(
@@ -200,12 +202,37 @@ class FakePikPak {
 
     private fun add(node: Node) = synchronized(nodes) { nodes[node.id] = node; node }
 
+    /** 提交过的离线下载：(地址, 存到哪个文件夹)。 */
+    val offline = CopyOnWriteArrayList<Pair<String, String>>()
+    private val offlineTasks = CopyOnWriteArrayList<String>()
+
+    /** 最后提交的那个下好了，内容是 [result]。 */
+    fun finishOffline(result: Node) {
+        val id = offlineTasks.last()
+        val old = tasks.first { it.id == id }
+        tasks.remove(old)
+        tasks += Task(id, result.name, "PHASE_TYPE_COMPLETE", 100, old.size, old.created, fileId = result.id)
+    }
+
+    /** 全部没进回收站的东西的路径。 */
+    fun paths(): Set<String> = synchronized(nodes) {
+        fun path(node: Node): String = (nodes[node.parentId]?.let(::path) ?: "") + "/" + node.name
+        nodes.values.filter { !it.trashed }.map(::path).toSet()
+    }
+
     private fun createFile(body: String): String {
         val json = Json.parseToJsonElement(body).jsonObject
+        if (json["upload_type"]?.jsonPrimitive?.content == "UPLOAD_TYPE_URL") {
+            val url = json["url"]?.jsonObject?.get("url")?.jsonPrimitive?.content.orEmpty()
+            offline += url to json["parent_id"]?.jsonPrimitive?.content.orEmpty()
+            val id = addTask("task", "PHASE_TYPE_RUNNING", 0, 0, url = url)
+            offlineTasks += id
+            return buildJsonObject { put("upload_type", "UPLOAD_TYPE_URL"); put("task", taskJson(tasks.first { it.id == id })) }.toString()
+        }
         val name = json["name"]?.jsonPrimitive?.content.orEmpty()
         val parentId = json["parent_id"]?.jsonPrimitive?.content.orEmpty()
         val isFolder = json["kind"]?.jsonPrimitive?.content == "drive#folder"
-        val node = if (isFolder) addFolder(name, parentId) else addFile(name, 0, parentId)
+        val node = if (isFolder) addFolder(name, parentId) else addFile(name, 0, parentId).also { it.hash = json["hash"]?.jsonPrimitive?.content.orEmpty() }
         return buildJsonObject {
             if (!isFolder) put("upload_type", "UPLOAD_TYPE_RESUMABLE")
             put("file", buildJsonObject { putNode(node) })
@@ -227,7 +254,7 @@ class FakePikPak {
                 }
             }
         }
-        return "{}"
+        return buildJsonObject { put("ids", buildJsonArray { ids.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }) }.toString()
     }
 
     private fun okhttp3.Request.bodyText(): String {
@@ -296,6 +323,10 @@ class FakePikPak {
                 200 to buildJsonObject {
                     put("files", buildJsonArray { synchronized(nodes) { nodes.values.filter { it.id in ids } }.forEach { add(buildJsonObject { putNode(it) }) } })
                 }.toString()
+            }
+            path.contains("/drive/v1/files/") && method == "PATCH" -> {
+                synchronized(nodes) { nodes[path.substringAfterLast('/')] }?.name = Json.parseToJsonElement(request.bodyText()).jsonObject["name"]!!.jsonPrimitive.content
+                200 to "{}"
             }
             path.contains("/drive/v1/files/") && method == "GET" -> synchronized(nodes) { nodes[path.substringAfterLast('/')] }
                 ?.let { 200 to buildJsonObject { putNode(it, detail = true) }.toString() }
@@ -367,12 +398,14 @@ class FakePikPak {
         val listed = synchronized(nodes) {
             when {
                 compact.contains("\"trashed\":{\"eq\":true}") -> nodes.values.filter { it.trashed }
+                parentId == "*" -> nodes.values.toList()
                 compact.contains("STAR") -> nodes.values.filter { it.starred && !it.trashed }
                 else -> nodes.values.filter { it.parentId == parentId && !it.trashed }
             }
         }
         return buildJsonObject {
             put("next_page_token", "")
+            put("sync_time", "2026-12-01T12:00:00.000+08:00")
             put("files", buildJsonArray { listed.forEach { add(buildJsonObject { putNode(it) }) } })
         }.toString()
     }
@@ -460,7 +493,7 @@ class FakePikPak {
         put("parent_id", node.parentId)
         put("name", node.name)
         put("size", node.size.toString())
-        put("hash", if (node.isFolder) "" else "GCID${node.id}")
+        put("hash", if (node.isFolder) "" else node.hash.ifEmpty { "GCID${node.id}" })
         put("trashed", node.trashed)
         put("phase", "PHASE_TYPE_COMPLETE")
         put("file_extension", if (node.isFolder) "" else "." + node.name.substringAfterLast('.', ""))

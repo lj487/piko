@@ -309,6 +309,62 @@ class ViewOnlyGateTest {
         cloud.client.close()
     }
 
+    @Test
+    fun `the permits for importing pass exactly one request each`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val files = "/drive/v1/files"
+        val magnet = "magnet:?xt=urn:btih:0000000000000000000000000000000000000001"
+        fun folder(parent: String = "p", name: String = "QXZA") = """{"kind":"drive#folder","parent_id":"$parent","name":"$name"}"""
+        fun offline(parent: String = "p", url: String = magnet, type: String = "UPLOAD_TYPE_URL") = """{"kind":"drive#file","upload_type":"$type","parent_id":"$parent","url":{"url":"$url"}}"""
+        gate.permittingNewFolder("p", "QXZA") {
+            assertTrue(gate.ask("POST", drive, files, folder()))
+            for (body in listOf(folder(parent = "q"), folder(name = "QXZC"), offline(), """{"kind":"drive#folder","name":"QXZA"}""")) assertFalse(gate.ask("POST", drive, files, body), body)
+            assertFalse(gate.ask("PATCH", drive, "$files/a", """{"name":"QXZA"}"""))
+        }
+        gate.permittingRename("abc", "new.mp4") {
+            assertTrue(gate.ask("PATCH", drive, "$files/abc", """{"name":"new.mp4"}"""))
+            for ((path, body) in listOf("$files/abd" to """{"name":"new.mp4"}""", "$files/abc" to """{"name":"old.mp4"}""", "$files/abc" to """{"name":"new.mp4","trashed":true}""", "$files/trash:empty" to """{"name":"new.mp4"}""")) {
+                assertFalse(gate.ask("PATCH", drive, path, body), path + body)
+            }
+            assertFalse(gate.ask("POST", drive, "$files/abc", """{"name":"new.mp4"}"""))
+            assertFalse(gate.ask("DELETE", drive, "$files/abc"))
+        }
+        gate.permittingOffline("p", magnet) {
+            assertTrue(gate.ask("POST", drive, files, offline()))
+            for (body in listOf(offline(parent = "q"), offline(url = "https://evil.test/a"), offline(type = "UPLOAD_TYPE_RESUMABLE"), folder())) assertFalse(gate.ask("POST", drive, files, body), body)
+        }
+        assertFalse(gate.ask("POST", drive, files, offline()))
+        for (bad in listOf("https://x.test/a.mp4", "", "thunder://x")) assertFailsWith<IllegalArgumentException>(bad) { gate.permittingOffline("p", bad) {} }
+        assertFailsWith<IllegalArgumentException> { gate.permittingNewFolder("", "x") {} }
+        assertFailsWith<IllegalArgumentException> { gate.permittingNewFolder("p", "a/b") {} }
+        for (id in listOf("", "trash:empty", "a/b", "a?b")) assertFailsWith<IllegalArgumentException>(id) { gate.permittingRename(id, "x") {} }
+        Unit
+    }
+
+    @Test
+    fun `a picture can be uploaded and nothing else`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val files = "/drive/v1/files"
+        val name = "A".repeat(40) + ".jpg"
+        val storage = "vip-lixian-07.mypikpak.com"
+        fun body(parent: String = "p", file: String = name, size: String = "50000", hash: String = "H", type: String = "UPLOAD_TYPE_RESUMABLE") =
+            """{"kind":"drive#file","name":"$file","size":"$size","hash":"$hash","upload_type":"$type","parent_id":"$parent","body":{"duration":""},"objProvider":{"provider":"UPLOAD_TYPE_UNKNOWN"}}"""
+        assertFalse(gate.ask("PUT", storage, "/x", hasQuery = true))
+        gate.permittingUpload("p", name, 50_000, "H") {
+            assertTrue(gate.ask("POST", drive, files, body()))
+            assertTrue(gate.ask("PUT", storage, "/x", hasQuery = true))
+            assertTrue(gate.ask("POST", storage, "/x", hasQuery = true))
+            for (wrong in listOf(body(parent = "q"), body(file = "B".repeat(40) + ".jpg"), body(size = "50001"), body(hash = "I"), body(type = "UPLOAD_TYPE_URL"))) assertFalse(gate.ask("POST", drive, files, wrong), wrong)
+            for (host in listOf("vip-lixian-07.mypikpak.com.evil.test", "evil.test", "vip-lixian-x.mypikpak.com", user)) assertFalse(gate.ask("PUT", host, "/x", hasQuery = true), host)
+            assertFalse(gate.ask("DELETE", storage, "/x", hasQuery = true))
+            assertFalse(gate.ask("PUT", storage, "/x", hasQuery = true, protocol = "http"))
+        }
+        assertFalse(gate.ask("PUT", storage, "/x", hasQuery = true))
+        for (bad in listOf("a.jpg", "A".repeat(40) + ".mp4", "../" + name, "P" + "a".repeat(16) + ".jpg")) assertFailsWith<IllegalArgumentException>(bad) { gate.permittingUpload("p", bad, 1, "H") {} }
+        assertFailsWith<IllegalArgumentException> { gate.permittingUpload("p", name, 3_000_000, "H") {} }
+        Unit
+    }
+
     private val edit = PeopleEdit("edit0001", 1_800_000_000, EditKind.NAME, person = "p1", name = "新名字")
 
     @Test

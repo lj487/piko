@@ -21,17 +21,12 @@ class DuplicateReport(val same: List<SameFiles>, val unclear: List<SameCode>) {
     val extraBytes: Long get() = same.sumOf { group -> group.extra.sumOf { it.row.size } }
 }
 
-private val ROOT_ORDER = mapOf("日本番号" to 0, "按人物" to 1, "欧美片商" to 2, "其他" to 3)
-private val CHINESE = setOf("zh", "chs", "cht", "zh-cn", "zh-tw", "zh-hans", "zh-hant", "chi", "zho", "sc", "tc")
+/** 认一个视频自己的字幕：同文件夹和“字幕”里“视频名.”开头的，几个视频名都对得上时归名字最长的。 */
+class Copies(catalog: CatalogView) {
+    private val subs = catalog.subtitles.groupBy { it.second }
+    private val stems = catalog.videos.groupBy({ it.second }, { stemOf(it.first.name).lowercase() }).mapValues { it.value.toSet() }
 
-/**
- * 库里的重复。规则照电脑的 `pikpak_hub/people.py`：指纹和大小都一样才算一样，留字幕最全的，
- * 一样全就留番号文件夹里的、最早保存的。同一集内容不一样的列出来问人。
- */
-fun findDuplicates(catalog: CatalogView, rules: ImportRules): DuplicateReport {
-    val subs = catalog.subtitles.groupBy { it.second }
-    val stems = catalog.videos.groupBy({ it.second }, { stemOf(it.first.name).lowercase() }).mapValues { it.value.toSet() }
-    fun copyOf(row: CatalogRow, path: String): Copy {
+    fun of(row: CatalogRow, path: String): Copy {
         val stem = stemOf(row.name).lowercase()
         val longer = stems[path].orEmpty().filter { it.length > stem.length && it.startsWith("$stem.") }
         val mine = listOf(path, "$path/字幕").flatMap { subs[it].orEmpty() }.filter { (sub, _) ->
@@ -40,6 +35,18 @@ fun findDuplicates(catalog: CatalogView, rules: ImportRules): DuplicateReport {
         }
         return Copy(row, path, mine)
     }
+}
+
+private val ROOT_ORDER = mapOf("日本番号" to 0, "按人物" to 1, "欧美片商" to 2, "其他" to 3)
+private val CHINESE = setOf("zh", "chs", "cht", "zh-cn", "zh-tw", "zh-hans", "zh-hant", "chi", "zho", "sc", "tc")
+
+/**
+ * 库里的重复。规则照电脑的 `pikpak_hub/people.py`：指纹和大小都一样才算一样，留字幕最全的，
+ * 一样全就留番号文件夹里的、最早保存的。同一集内容不一样的列出来问人。
+ */
+fun findDuplicates(catalog: CatalogView, rules: ImportRules): DuplicateReport {
+    val copies = Copies(catalog)
+    fun copyOf(row: CatalogRow, path: String): Copy = copies.of(row, path)
 
     fun rank(copy: Copy): List<Comparable<*>> {
         val stem = stemOf(copy.row.name)
@@ -69,9 +76,14 @@ fun findDuplicates(catalog: CatalogView, rules: ImportRules): DuplicateReport {
     return DuplicateReport(same.sortedBy { it.keep.where }, unclear.sortedBy { it.code + it.part })
 }
 
-/** 多余的一份和它自己的字幕要移到哪里：文件 ID → `/_待删除/重复/<原文件夹>`。字幕先移。 */
-fun movesOf(copy: Copy): List<Pair<String, String>> =
-    copy.subtitles.map { (sub, path) -> sub.id to "$DUPLICATE_TRASH$path" } + (copy.row.id to "$DUPLICATE_TRASH${copy.path}")
+/**
+ * 多余的一份和它自己的字幕要移到哪里：文件 ID → `/_待删除/重复/<原文件夹>`。字幕先移。
+ * [stay] 是留下的那几份：它们也用的字幕（两份视频同名、只有扩展名不同）不移。
+ */
+fun movesOf(copy: Copy, stay: List<Copy> = emptyList()): List<Pair<String, String>> {
+    val needed = stay.flatMapTo(HashSet()) { other -> other.subtitles.map { it.first.id } }
+    return copy.subtitles.filter { it.first.id !in needed }.map { (sub, path) -> sub.id to "$DUPLICATE_TRASH$path" } + (copy.row.id to "$DUPLICATE_TRASH${copy.path}")
+}
 
 const val DUPLICATE_TRASH = "/_待删除/重复"
 

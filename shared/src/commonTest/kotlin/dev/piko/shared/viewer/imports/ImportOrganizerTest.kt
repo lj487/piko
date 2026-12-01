@@ -158,6 +158,52 @@ class ImportOrganizerTest {
         }
     }
 
+    // --- 换过编码、画质、名字的同一个视频 ---
+
+    private class Alike(val cloud: FakeCloud, val job: ImportJob, val old: ExistingItem, val video: String)
+
+    private fun alike(): Alike {
+        val cloud = FakeCloud()
+        val old = cloud.put("/按人物/Amy/Old name.mp4", 2_000_000_000, "OLD", 600.0)
+        cloud.folder("/其他")
+        cloud.folder("/_待删除")
+        val video = cloud.put("/_导入中/Amy summer/Amy summer.mp4", 4_000_000_000, "NEW", 600.3)
+        val job = ImportJob("j", "magnet:?", 0, name = "Amy summer", fileId = cloud.nodes.getValue(video).parent)
+        return Alike(cloud, job, ExistingItem("/按人物/Amy", cloud.nodes.getValue(old).item), video)
+    }
+
+    private suspend fun Alike.run(vararg found: ExistingItem = arrayOf(old)) = ImportOrganizer(cloud, rules, { found.toList() }).run(job)
+
+    @Test
+    fun `a download that looks like one in the library asks first`() = runBlocking {
+        val case = alike()
+        val before = case.cloud.all()
+        val ask = assertFailsWith<AskUser> { case.run() }
+        assertEquals("", ask.question.code)
+        assertEquals(listOf("/按人物/Amy"), ask.question.existing.map { it.path })
+        assertEquals(before, case.cloud.all())
+    }
+
+    @Test
+    fun `the answer decides which one stays`() = runBlocking {
+        for (answer in Answer.entries) {
+            val case = alike()
+            case.job.answers[case.video] = answer
+            case.run()
+            val files = case.cloud.files()
+            assertEquals(answer != Answer.OLD, "/按人物/Amy/Amy summer.mp4" in files, "$answer $files")
+            assertEquals(answer != Answer.NEW, "/按人物/Amy/Old name.mp4" in files, "$answer $files")
+            assertEquals(answer == Answer.NEW, "/_待删除/导入/旧版本/Amy/Old name.mp4" in files, "$answer $files")
+        }
+    }
+
+    @Test
+    fun `one that is no longer there is not asked about`() = runBlocking {
+        val case = alike()
+        case.run(ExistingItem("/按人物/Bea", case.old.item))
+        assertTrue("/按人物/Amy/Amy summer.mp4" in case.cloud.files())
+    }
+
     @Test
     fun `another file of the same code asks`() = runBlocking {
         for (cloud in listOf(coded(), coded(size = 2_000_000_000))) {

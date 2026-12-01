@@ -76,6 +76,8 @@ internal class TaskFile(val item: CloudItem, val folders: List<String>, val fold
 class ImportOrganizer(
     private val cloud: ImportCloud,
     private val rules: ImportRules,
+    /** 换过编码、画质、名字的同一个视频，库里有哪些。 */
+    private val similar: suspend (CloudItem) -> List<ExistingItem> = { emptyList() },
     /** 记进度。每一步之前、之后都叫。 */
     private val save: suspend (ImportJob) -> Unit = {},
 ) {
@@ -267,13 +269,19 @@ class ImportOrganizer(
         }
         val existing = listOf(folders, job, dest)
         existing.firstOrNull { sameContent(video.item, it) }?.let { return skip(job, video, "$dest/${it.name}", kept = false) }
-        val names = existing.mapTo(mutableSetOf()) { it.name.lowercase() }
+        // 换过编码、画质、名字的同一个视频：先问
+        val answer = job.answers[video.item.id]
+        val rivals = if (answer == Answer.BOTH) emptyList() else similar(video.item).filter { rival -> listOf(folders, job, rival.path).any { it.id == rival.item.id } }
+        if (rivals.isNotEmpty() && answer == null) throw AskUser(Question(video.item.id, video.item, "", rivals))
+        if (rivals.isNotEmpty() && answer == Answer.OLD) return skip(job, video, "${rivals[0].path}/${rivals[0].item.name}", kept = true)
+        val outIds = rivals.mapTo(mutableSetOf()) { it.item.id }
+        val names = existing.filter { it.id !in outIds }.mapTo(mutableSetOf()) { it.name.lowercase() }
         var target = stem + video.ext
         var n = 2
         while (target.lowercase() in names) target = "$stem (${n++})${video.ext}"
         if (video.kind == VideoKind.OTHER) say(job, "$target：没认出分类，放在 $OTHER_DIR")
         val mine = ownSubs(job, video, subtitles, alone)
-        put(folders, job, video, target, dest, mine, subPlan(folders, job, emptyList(), dest, stemOf(target), mine, 0.0), emptyList())
+        put(folders, job, video, target, dest, mine, subPlan(folders, job, rivals, dest, stemOf(target), mine, if (rivals.isEmpty()) 0.0 else video.item.duration), rivals)
         return dest
     }
 

@@ -48,6 +48,9 @@ enum class EditKind(val wire: String) {
 
     /** 手机认脸认出来的：[PeopleEdit.video] 里有 [PeopleEdit.person]。电脑记下来写进索引，不进改动记录。 */
     FACE("face"),
+
+    /** 查重里说 [PeopleEdit.video] 和 [PeopleEdit.other] 不是重复。电脑记下来以后不列，不进改动记录。 */
+    APART("apart"),
     ;
 
     companion object {
@@ -72,6 +75,8 @@ data class PeopleEdit(
     /** 新名字，或归到的新人物。 */
     val name: String = "",
     val video: String = "",
+    /** 另一个视频。 */
+    val other: String = "",
     /** 撤回哪一条。 */
     val undo: String = "",
     /** 改的时候两边的名字，只给改动记录看，不发出去。 */
@@ -83,6 +88,9 @@ data class PeopleEdit(
 val Person.isDraft: Boolean get() = id.startsWith(DRAFT)
 
 private const val DRAFT = "new-"
+
+/** 不改人物怎么显示的。 */
+private val QUIET = setOf(EditKind.PICTURE, EditKind.FACE, EditKind.APART)
 
 private val UNPADDED = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
 private const val MAX_NAME = 60
@@ -105,6 +113,7 @@ internal fun editJson(edit: PeopleEdit): JsonObject = buildJsonObject {
     if (edit.into.isNotEmpty()) put("q", edit.into)
     if (edit.name.isNotEmpty()) put("n", edit.name)
     if (edit.video.isNotEmpty()) put("v", edit.video)
+    if (edit.other.isNotEmpty()) put("w", edit.other)
     if (edit.undo.isNotEmpty()) put("u", edit.undo)
 }
 
@@ -120,7 +129,7 @@ private fun editOf(item: JsonObject): PeopleEdit? {
     val kind = EditKind.of(item["o"].text()) ?: return null
     val id = item["i"].text().ifEmpty { return null }
     val at = (item["t"] as? JsonPrimitive)?.content?.toLongOrNull() ?: return null
-    return PeopleEdit(id, at, kind, item["p"].text(), item["q"].text(), item["n"].text(), item["v"].text(), item["u"].text(), item["a"].text(), item["b"].text())
+    return PeopleEdit(id, at, kind, item["p"].text(), item["q"].text(), item["n"].text(), item["v"].text(), item["w"].text(), item["u"].text(), item["a"].text(), item["b"].text())
 }
 
 /** 索引里记着的一条：电脑已经读到。[from]、[to] 是当时的名字。 */
@@ -146,7 +155,7 @@ internal fun doneEdits(element: JsonElement?): List<DoneEdit>? = (element as? Js
 /** 电脑还没读到的改动，先照着显示。撤回的要等电脑。索引里已经有的不再算。 */
 fun PeopleIndex.with(pending: List<PeopleEdit>): PeopleIndex {
     val known = edits.orEmpty().mapTo(mutableSetOf()) { it.id }
-    val fresh = pending.filter { it.id !in known && it.kind != EditKind.UNDO && it.kind != EditKind.PICTURE && it.kind != EditKind.FACE }.sortedBy { it.at }
+    val fresh = pending.filter { it.id !in known && it.kind != EditKind.UNDO && it.kind !in QUIET }.sortedBy { it.at }
     if (fresh.isEmpty() || fromFolders) return this
     val shown = fresh.fold(people) { list, edit -> list.with(edit) }
     return changed(people = shown)
@@ -179,7 +188,7 @@ private fun List<Person>.with(edit: PeopleEdit): List<Person> {
         }
         EditKind.TAKE -> without(edit.video, edit.person)
         EditKind.HIDE -> filter { it.id != edit.person }
-        EditKind.UNDO, EditKind.PICTURE, EditKind.FACE -> this
+        EditKind.UNDO, EditKind.PICTURE, EditKind.FACE, EditKind.APART -> this
     }
 }
 

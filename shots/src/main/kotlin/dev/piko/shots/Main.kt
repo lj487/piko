@@ -758,6 +758,7 @@ fun main(args: Array<String>) {
             "verify-adaptive-actions" -> { verifyAdaptiveActions(); 0 }
             "verify-tab-reorder" -> { verifyTabReorder(); 0 }
             "verify-viewer-edit" -> { verifyViewerEdit(); 0 }
+            "verify-viewer-alike" -> { verifyViewerAlike(); 0 }
             "verify-viewer-import" -> { verifyViewerImport(); 0 }
             "verify-viewer-faces" -> { verifyViewerFaces(); 0 }
             "verify-shared-details-tasks" -> { verifySharedDetailsTasks(); 0 }

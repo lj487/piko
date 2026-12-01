@@ -8,6 +8,8 @@ import dev.piko.shared.viewer.faces.FaceFiles
 import dev.piko.shared.viewer.faces.FaceKit
 import dev.piko.shared.viewer.faces.FaceReader
 import dev.piko.shared.viewer.faces.peopleIn
+import dev.piko.shared.viewer.imports.CloudItem
+import dev.piko.shared.viewer.imports.ExistingItem
 import dev.piko.shared.viewer.imports.ImportCloud
 import dev.piko.shared.viewer.imports.ImportFolders
 import dev.piko.shared.viewer.imports.ImportJobs
@@ -16,9 +18,11 @@ import dev.piko.shared.viewer.imports.ImportRules
 import dev.piko.shared.viewer.imports.PikPakImportCloud
 import dev.piko.shared.viewer.imports.RuleData
 import dev.piko.shared.viewer.imports.stemOf
+import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.getFile
 import io.github.nihildigit.pikpak.listFiles
+import io.github.nihildigit.pikpak.videoThumbnailUrlOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -53,6 +58,20 @@ data class FaceProgress(
     /** 网盘里还没有样脸和模型。 */
     val missing: Boolean = false,
 )
+
+/** 电脑比出来的重复做到哪了。 */
+data class AlikeProgress(
+    val report: AlikeReport? = null,
+    val busy: Boolean = false,
+    val moved: Int = 0,
+    val problem: String? = null,
+    /** 网盘里还没有电脑写的结果。 */
+    val missing: Boolean = false,
+    /** 处理过的组，电脑更新结果以前不再列。 */
+    val done: Set<String> = emptySet(),
+) {
+    val groups: List<AlikeGroup> get() = report?.groups.orEmpty().filter { it.key !in done }
+}
 
 /** 查重做到哪了。[moved] 是移走了几个视频。 */
 data class DuplicateProgress(val report: DuplicateReport? = null, val busy: Boolean = false, val moved: Int = 0, val problem: String? = null)
@@ -109,7 +128,7 @@ class ViewerWork(
     val catalog = DriveCatalog.of(client, cache, now)
     val avbase = Avbase(cache, web, now)
     val tpdb = Tpdb(web) { secrets?.read(TPDB_KEY) }
-    val imports = ImportJobs(kept, now, cloud = { importCloud() }, rules = { rules() }, onPlaced = { refresh(atOnce = true) })
+    val imports = ImportJobs(kept, now, cloud = { importCloud() }, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { similar(it) })
     val canMakePictures: Boolean get() = tools != null
     val canKeepKey: Boolean get() = secrets != null
     val canRecognise: Boolean get() = faceKit != null && tools != null
@@ -118,6 +137,12 @@ class ViewerWork(
     val pictures: StateFlow<PictureProgress> = pictureState.asStateFlow()
     private val duplicateState = MutableStateFlow(DuplicateProgress())
     val duplicates: StateFlow<DuplicateProgress> = duplicateState.asStateFlow()
+    private val alikeState = MutableStateFlow(AlikeProgress())
+    val alike: StateFlow<AlikeProgress> = alikeState.asStateFlow()
+    private var alikeFile = ""
+    private var printFile = ""
+    private var printTable: PrintTable? = null
+    private var printAt = 0L
 
     private val faceState = MutableStateFlow(FaceProgress())
     val faces: StateFlow<FaceProgress> = faceState.asStateFlow()
@@ -169,6 +194,11 @@ class ViewerWork(
             faceBookName = ""
             facesAt = 0
             duplicateState.value = DuplicateProgress()
+            alikeState.value = AlikeProgress(done = kept.read(alikeKey())?.let { runCatching { JSON.decodeFromString(KEYS, it) }.getOrNull() }.orEmpty().toSet())
+            alikeFile = ""
+            printFile = ""
+            printTable = null
+            printAt = 0
             pictureState.value = PictureProgress()
         }
     }
@@ -176,17 +206,21 @@ class ViewerWork(
     /** 网盘里最新的一份规则；还没有为 null。十分钟内不再去看。 */
     suspend fun rules(): RuleData? {
         ruleData?.takeIf { now() - ruleAt < RULES_FRESH }?.let { return it }
-        val drive = drive()
-        val library = drive.listFiles("").singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER } ?: return null
-        val file = drive.listFiles(library.id)
-            .filter { !it.isFolder && !it.trashed && Regex("规则-[0-9]{8}-[0-9]{6}\\.json").matches(it.name) && it.sizeBytes in 1..2_000_000 }
-            .maxByOrNull { it.name } ?: return null
+        val file = newest("规则", 2_000_000) ?: return null
         if (file.name != ruleFile || ruleData == null) {
             ruleData = RuleData.parse(repository().readBytes(file.id).getOrThrow().decodeToString())
             ruleFile = file.name
         }
         ruleAt = now()
         return ruleData
+    }
+
+    /** `/_片库` 里最新的一份 `<kind>-<时间>.json`。 */
+    private suspend fun newest(kind: String, most: Long): FileStat? {
+        val drive = drive()
+        val library = drive.listFiles("").singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER } ?: return null
+        val name = Regex("$kind-[0-9]{8}-[0-9]{6}\\.json")
+        return drive.listFiles(library.id).filter { !it.isFolder && !it.trashed && name.matches(it.name) && it.sizeBytes in 1..most }.maxByOrNull { it.name }
     }
 
     // ---- 新视频进人物 ----
@@ -287,7 +321,7 @@ class ViewerWork(
             var moved = 0
             var problem: String? = null
             try {
-                for (group in report.same) for (copy in group.extra) if (moveAway(copy, group.keep)) moved++
+                for (group in report.same) for (copy in group.extra) if (moveAway(copy, listOf(group.keep))) moved++
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -316,7 +350,8 @@ class ViewerWork(
         scope.launch {
             var moved = 0
             val problem = try {
-                gone.forEach { if (moveAway(it, null)) moved++ }
+                val stay = group.copies.filter { it !in gone }
+                gone.forEach { if (moveAway(it, stay)) moved++ }
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -327,18 +362,155 @@ class ViewerWork(
         }
     }
 
-    private suspend fun moveAway(copy: Copy, keep: Copy?): Boolean {
+    /** 移之前现看：自己没变，[stay] 里至少有一份也在、没变。 */
+    private suspend fun moveAway(copy: Copy, stay: List<Copy>): Boolean {
         val cloud = importCloud() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
-        fun same(items: List<dev.piko.shared.viewer.imports.CloudItem>, row: CatalogRow) = items.any { it.id == row.id && it.name == row.name && it.size == row.size && it.hash.uppercase() == row.hash }
+        fun same(items: List<dev.piko.shared.viewer.imports.CloudItem>, row: CatalogRow) = items.any { it.id == row.id && it.name == row.name && it.size == row.size && it.hash.uppercase() == row.hash.uppercase() }
         if (!same(cloud.list(copy.row.parent), copy.row)) return false
-        if (keep != null && !same(cloud.list(keep.row.parent), keep.row)) return false
+        if (stay.none { same(cloud.list(it.row.parent), it.row) }) return false
         val folders = ImportFolders(cloud)
-        for ((id, path) in movesOf(copy)) {
+        for ((id, path) in movesOf(copy, stay)) {
             if (!duplicateMayPutInto(path)) throw ImportProblem("不能放到 $path")
             cloud.move(listOf(id), folders.ensure(path))
         }
         return true
     }
+
+    // ---- 电脑比出来的：换过编码、画质、名字的同一个视频 ----
+
+    /** 取电脑写的结果。 */
+    fun loadAlike() {
+        if (alikeState.value.busy) return
+        alikeState.update { it.copy(busy = true, problem = null) }
+        scope.launch {
+            try {
+                val file = newest("查重", 8_000_000)
+                if (file == null) {
+                    alikeState.update { it.copy(busy = false, report = null, missing = true) }
+                    return@launch
+                }
+                val report = alikeState.value.report?.takeIf { file.name == alikeFile }
+                    ?: AlikeReport.parse(repository().readBytes(file.id).getOrThrow().decodeToString()) ?: throw ImportProblem("电脑写的查重结果读不懂，要更新手机上的版本")
+                alikeFile = file.name
+                alikeState.update { it.copy(busy = false, report = report, missing = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                alikeState.update { it.copy(busy = false, problem = reason(e)) }
+            }
+        }
+    }
+
+    /** 把 [gone] 移到 `/_待删除/重复`，别的留着。移之前逐个现看，变了的不动。 */
+    fun settle(group: AlikeGroup, gone: List<AlikeFile>) {
+        if (alikeState.value.busy) return
+        val leave = gone.filter { !it.locked && it in group.files }
+        if (leave.isEmpty() || leave.size >= group.files.size) return
+        alikeState.update { it.copy(busy = true, problem = null) }
+        scope.launch {
+            var moved = 0
+            val problem = try {
+                val owner = client()?.account ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+                val view = catalog.view(owner, fresh = 0)
+                val copies = Copies(view)
+                fun copyOf(file: AlikeFile): Copy? = view.rows[file.id]
+                    ?.takeIf { it.name == file.name && it.size == file.size && it.hash.uppercase() == file.hash && view.pathOf(it.parent) == file.folder }?.let { copies.of(it, file.folder) }
+                val stay = group.files.filter { it !in leave }.mapNotNull(::copyOf)
+                for (file in leave) if (copyOf(file)?.let { moveAway(it, stay) } == true) moved++
+                if (moved < leave.size) "有 ${leave.size - moved} 个已经变了，没有动" else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reason(e)
+            }
+            finish(group.takeIf { problem == null || moved > 0 }, moved, problem)
+            if (moved > 0) refresh(atOnce = true)
+        }
+    }
+
+    /** 这一组不是重复：告诉电脑，以后不列。电脑上的程序还不会读时只在这台手机上不列。 */
+    fun apart(group: AlikeGroup) {
+        if (alikeState.value.busy) return
+        alikeState.update { it.copy(busy = true, problem = null) }
+        scope.launch {
+            val problem = try {
+                if (people.state.value.plain?.can(EditKind.APART) == true) {
+                    val drive = drive()
+                    for ((one, two) in group.pairs()) drive.sendEdit(gate(), PeopleEdit(newEditId(now()), now() / 1000, EditKind.APART, video = one, other = two))
+                }
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reason(e)
+            }
+            finish(group.takeIf { problem == null }, 0, problem)
+        }
+    }
+
+    private suspend fun finish(group: AlikeGroup?, moved: Int, problem: String?) {
+        alikeState.update { it.copy(busy = false, moved = it.moved + moved, problem = problem, done = if (group == null) it.done else it.done + group.key) }
+        if (group != null && account.isNotEmpty()) kept.write(alikeKey(), JSON.encodeToString(KEYS, alikeState.value.done.toList().takeLast(KEPT_KEYS)))
+    }
+
+    /** 这个视频的几张画面，拿来并排看；取不到为空。 */
+    suspend fun framesOf(group: AlikeGroup, file: AlikeFile): List<ByteArray> {
+        val tools = tools ?: return emptyList()
+        val url = drive().getFile(file.id).downloadUrl ?: return emptyList()
+        return group.momentsOf(file).mapNotNull { moment ->
+            val picture = tools.frame(url, moment) ?: return@mapNotNull null
+            try {
+                picture.jpeg(PixelBox(0, 0, picture.width, picture.height), FRAME_WIDTH)
+            } finally {
+                picture.close()
+            }
+        }
+    }
+
+    /** 新下的视频和库里的哪些像。没有电脑写的指纹表、没有时长或截图、连不上都当没有：导入照常。 */
+    private suspend fun similar(item: CloudItem): List<ExistingItem> = try {
+        val owner = client()?.account
+        val mark = item.hash.uppercase()
+        val table = if (owner == null || mark.length != 40) null else prints()
+        if (owner == null || table == null) {
+            emptyList()
+        } else {
+            val view = catalog.view(owner)
+            val identical = view.videos.filter { (row, _) -> row.id != item.id && row.size == item.size && row.hash.uppercase() == mark }
+            val ids = if (item.duration > 0) table.like(item.duration, printOf(mark)).toSet() else emptySet()
+            val close = view.videos.filter { (row, _) -> row.id in ids && row.id != item.id }
+            (identical + close).distinctBy { it.first.id }.map { (row, path) ->
+                ExistingItem(path, CloudItem(row.id, row.name, isFolder = false, size = row.size, hash = row.hash, duration = row.duration, width = row.width, height = row.height))
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private suspend fun printOf(mark: String): String {
+        val picture = tools?.open(web.picture(videoThumbnailUrlOf(mark, large = true))) ?: return ""
+        try {
+            return picture.rgb()?.let { Prints.of(picture.width, picture.height, it) }.orEmpty()
+        } finally {
+            picture.close()
+        }
+    }
+
+    /** 电脑写的指纹表；十分钟内不再去看。 */
+    private suspend fun prints(): PrintTable? {
+        printTable?.takeIf { now() - printAt < RULES_FRESH }?.let { return it }
+        val file = newest("指纹", 4_000_000) ?: return null
+        if (file.name != printFile || printTable == null) {
+            printTable = PrintTable.parse(repository().readBytes(file.id).getOrThrow().decodeToString())
+            printFile = file.name
+        }
+        printAt = now()
+        return printTable
+    }
+
+    private fun alikeKey() = "alike-${accountKey(account)}.json"
 
     // ---- 认脸 ----
 
@@ -593,6 +765,9 @@ class ViewerWork(
         private val FACE_TABLE = MapSerializer(String.serializer(), SavedFace.serializer())
         private const val FACES_FRESH = 24L * 3600 * 1000
         private const val FACE_RETRY = 5L * 24 * 3600 * 1000
+        private const val FRAME_WIDTH = 480
+        private const val KEPT_KEYS = 1000
+        private val KEYS = ListSerializer(String.serializer())
     }
 }
 

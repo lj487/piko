@@ -71,6 +71,8 @@ class ImportJobs(
     private val cloud: () -> ImportCloud?,
     /** 规则；网盘里还没有为 null。 */
     private val rules: suspend () -> RuleData?,
+    /** 新下的视频和库里的哪些像是同一个。 */
+    private val similar: suspend (CloudItem) -> List<ExistingItem> = { emptyList() },
     /** 放好了东西：人物那边要重新看一遍。 */
     private val onPlaced: suspend () -> Unit = {},
 ) {
@@ -159,7 +161,7 @@ class ImportJobs(
     private suspend fun organize(drive: ImportCloud, job: ImportJob) {
         try {
             val table = rules() ?: throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
-            ImportOrganizer(drive, ImportRules(table)) { save() }.run(job)
+            ImportOrganizer(drive, ImportRules(table), similar) { save() }.run(job)
             job.state = JobState.DONE
             job.message = ""
             job.question = null

@@ -38,6 +38,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.viewer.AlikeGroup
+import dev.piko.shared.viewer.AlikeKind
 import dev.piko.shared.viewer.Copy
 import dev.piko.shared.viewer.DuplicateProgress
 import dev.piko.shared.viewer.SameCode
@@ -144,7 +146,12 @@ private fun AskDialog(job: ImportJob, onAnswer: (Answer) -> Unit) {
     if (hidden) return
     PikoDialog(
         onDismissRequest = { hidden = true },
-        title = { Text(tr("${asked.code} 已经有了，留哪个？", "${asked.code} is already there. Keep which?", "${asked.code} は既にあります。どれを残しますか？", "${asked.code}이(가) 이미 있습니다. 무엇을 남길까요?", "${asked.code} 已經有了，留哪個？")) },
+        title = {
+            Text(
+                if (asked.code.isEmpty()) tr("库里好像已经有了，留哪个？", "This may already be in the library. Keep which?", "既にあるようです。どれを残しますか？", "이미 있는 것 같습니다. 무엇을 남길까요?", "庫裡好像已經有了，留哪個？")
+                else tr("${asked.code} 已经有了，留哪个？", "${asked.code} is already there. Keep which?", "${asked.code} は既にあります。どれを残しますか？", "${asked.code}이(가) 이미 있습니다. 무엇을 남길까요?", "${asked.code} 已經有了，留哪個？"),
+            )
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Labelled(tr("新下的", "New", "新しい方", "새 파일", "新下的"), asked.video.name, details(asked.video))
@@ -301,16 +308,36 @@ private fun JobDialog(job: ImportJob, onDismiss: () -> Unit, onRetry: () -> Unit
 @Composable
 internal fun DuplicatePanel(work: ViewerWork, onDismiss: () -> Unit) {
     val state by work.duplicates.collectAsStateWithLifecycle()
+    val alike by work.alike.collectAsStateWithLifecycle()
     var asking by remember { mutableStateOf<SameCode?>(null) }
+    var kind by remember { mutableStateOf<AlikeKind?>(null) }
+    var opened by remember { mutableStateOf<AlikeGroup?>(null) }
     val title = tr("查重", "Duplicates", "重複", "중복", "查重")
-    LaunchedEffect(work) { if (work.duplicates.value.report == null) work.findDuplicates() }
+    LaunchedEffect(work) {
+        if (work.duplicates.value.report == null) work.findDuplicates()
+        work.loadAlike()
+    }
     PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
         val sheet = this
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!sheet.isSideSheet) Text(title, style = MaterialTheme.typography.titleMedium)
-            DuplicateHead(state, onAgain = { work.findDuplicates() }, onMove = { work.moveSame() })
+            ChipRow {
+                Chip(tr("完全一样、同一集", "Identical, same code", "同一・同品番", "동일, 같은 품번", "完全一樣、同一集"), kind == null) { kind = null }
+                AlikeKind.entries.forEach { each ->
+                    val count = alike.groups.count { it.kind == each }
+                    Chip(if (count > 0) "${each.label} $count" else each.label, kind == each) { kind = each }
+                }
+            }
+            kind.let { shown ->
+                if (shown == null) DuplicateHead(state, onAgain = { work.findDuplicates() }, onMove = { work.moveSame() }) else AlikeHead(alike, shown) { work.loadAlike() }
+            }
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
+            val shown = kind
+            if (shown != null) {
+                alikeRows(alike.groups.filter { it.kind == shown }) { opened = it }
+                return@LazyColumn
+            }
             val report = state.report
             items(report?.same.orEmpty(), key = { "s-${it.keep.row.id}" }) { group ->
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -327,6 +354,7 @@ internal fun DuplicatePanel(work: ViewerWork, onDismiss: () -> Unit) {
             }
         }
     }
+    opened?.let { group -> AlikeSheet(work, group) { opened = null } }
     asking?.let { group ->
         KeepDialog(group, onDismiss = { asking = null }) { gone ->
             asking = null

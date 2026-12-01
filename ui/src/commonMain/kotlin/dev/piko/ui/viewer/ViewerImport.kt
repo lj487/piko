@@ -28,7 +28,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,7 +50,6 @@ import dev.piko.ui.components.PikoDialogConfirm
 import dev.piko.ui.components.PikoSheet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private const val TICK = 30_000L
 
@@ -62,16 +60,15 @@ internal fun WorkHost(work: ViewerWork) {
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
     val incoming by ViewerInbox.waiting.collectAsStateWithLifecycle()
     val wrong by ViewerInbox.problem.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     LaunchedEffect(work) {
         while (true) {
-            if (work.imports.waiting) work.imports.tick()
+            if (work.imports.waiting) work.detached { work.imports.tick() }
             delay(TICK)
         }
     }
     jobs.firstOrNull { it.state == JobState.ASKING && it.question != null }?.let { job ->
         AskDialog(job) { answer ->
-            scope.launch {
+            work.detached {
                 work.imports.answer(job.id, answer)
                 work.imports.tick()
             }
@@ -85,7 +82,7 @@ internal fun WorkHost(work: ViewerWork) {
             confirmButton = {
                 PikoDialogConfirm(tr("导入", "Import", "取り込む", "가져오기", "匯入"), onClick = {
                     ViewerInbox.clear()
-                    scope.launch { services.postAppNotice(submit(work, incoming)) }
+                    work.detached { services.postAppNotice(submit(work, incoming).second) }
                 })
             },
             dismissButton = { TextButton(onClick = { ViewerInbox.clear() }) { Text(tr("取消", "Cancel", "キャンセル", "취소", "取消")) } },
@@ -99,9 +96,10 @@ internal fun WorkHost(work: ViewerWork) {
     }
 }
 
-private suspend fun submit(work: ViewerWork, magnets: List<String>): String = try {
+/** 交没交成，说给人听的话。 */
+private suspend fun submit(work: ViewerWork, magnets: List<String>): Pair<Boolean, String> = try {
     val done = work.imports.submit(magnets)
-    if (done.repeated == 0) {
+    true to if (done.repeated == 0) {
         tr("已提交 ${done.added} 个", "${done.added} submitted", "${done.added} 件を送信", "${done.added}개 제출", "已提交 ${done.added} 個")
     } else {
         tr("已提交 ${done.added} 个，${done.repeated} 个以前交过", "${done.added} submitted, ${done.repeated} known", "${done.added} 件を送信、${done.repeated} 件は送信済み", "${done.added}개 제출, ${done.repeated}개는 이미 제출", "已提交 ${done.added} 個，${done.repeated} 個以前交過")
@@ -109,11 +107,11 @@ private suspend fun submit(work: ViewerWork, magnets: List<String>): String = tr
 } catch (e: CancellationException) {
     throw e
 } catch (e: ImportProblem) {
-    e.message.orEmpty()
+    false to e.message.orEmpty()
 } catch (e: dev.piko.shared.viewer.ViewOnlyException) {
-    e.errorDescription ?: tr("没提交成", "Not submitted", "送信できませんでした", "제출하지 못했습니다", "沒提交成")
+    false to (e.errorDescription ?: tr("没提交成", "Not submitted", "送信できませんでした", "제출하지 못했습니다", "沒提交成"))
 } catch (_: Exception) {
-    tr("没提交成，稍后再试", "Not submitted. Try again later", "送信できませんでした", "제출하지 못했습니다", "沒提交成，稍後再試")
+    false to tr("没提交成，稍后再试", "Not submitted. Try again later", "送信できませんでした", "제출하지 못했습니다", "沒提交成，稍後再試")
 }
 
 /** 时长、分辨率、大小，不知道的不写。 */
@@ -176,13 +174,12 @@ private fun Labelled(label: String, name: String, more: String) {
 @Composable
 internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
     val services = LocalPikoServices.current
-    val scope = rememberCoroutineScope()
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
     var text by remember { mutableStateOf("") }
     var opened by remember { mutableStateOf<String?>(null) }
     val magnets = remember(text) { findMagnets(text) }
     val title = tr("导入整理", "Import", "取り込み", "가져오기", "匯入整理")
-    LaunchedEffect(work) { work.imports.tick() }
+    LaunchedEffect(work) { work.detached { work.imports.tick() } }
     PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
         val sheet = this
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -199,7 +196,12 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
                 onClick = {
                     val sending = magnets
                     text = ""
-                    scope.launch { services.postAppNotice(submit(work, sending)) }
+                    work.detached {
+                        val (ok, said) = submit(work, sending)
+                        // 没交成的放回去，不用再粘一遍
+                        if (!ok && text.isBlank()) text = sending.joinToString("\n")
+                        services.postAppNotice(said)
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (magnets.isEmpty()) tr("提交", "Submit", "送信", "제출", "提交") else tr("提交 ${magnets.size} 个", "Submit ${magnets.size}", "${magnets.size} 件を送信", "${magnets.size}개 제출", "提交 ${magnets.size} 個")) }
@@ -215,14 +217,14 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
             onDismiss = { opened = null },
             onRetry = {
                 opened = null
-                scope.launch {
+                work.detached {
                     work.imports.retry(job.id)
                     work.imports.tick()
                 }
             },
             onForget = {
                 opened = null
-                scope.launch { work.imports.forget(job.id) }
+                work.detached { work.imports.forget(job.id) }
             },
         )
     }

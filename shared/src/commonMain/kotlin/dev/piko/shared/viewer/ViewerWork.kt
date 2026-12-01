@@ -9,6 +9,8 @@ import dev.piko.shared.viewer.imports.RuleData
 import io.github.nihildigit.pikpak.PikPakClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -97,6 +99,19 @@ class ViewerWork(
 
     /** 网盘里最新的一份整理规则；还没有为 null。 */
     suspend fun rules(): RuleData? = context.rules()
+
+    /** 不随界面结束：提交到一半、整理到一半，关了面板、换了页也接着做。 */
+    fun detached(block: suspend () -> Unit) {
+        context.scope.launch(Dispatchers.Default) {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                context.note(e)
+            }
+        }
+    }
 
     // ---- 新视频进人物 ----
 

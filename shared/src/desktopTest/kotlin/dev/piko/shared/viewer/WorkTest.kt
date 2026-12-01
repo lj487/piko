@@ -10,6 +10,7 @@ import dev.piko.shared.viewer.imports.ImportProblem
 import dev.piko.shared.viewer.imports.JobState
 import dev.piko.shared.viewer.imports.RuleData
 import dev.piko.shared.viewer.imports.TaskState
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.math.abs
 import kotlin.test.Test
@@ -75,6 +76,37 @@ class WorkTest {
         assertTrue("/按人物/张三 Zhang San/Zhang San show.mp4" in w.cloud.files() && w.placed == 1)
         assertTrue(done.report.confirm.single().contains("没存成"), done.report.confirm.toString())
         assertTrue(w.memory.files.keys.none { "me" == it })
+    }
+
+    @Test
+    fun `submitting does not wait for the sorting that is going on`() = runBlocking {
+        val w = World(table)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = object : dev.piko.shared.viewer.imports.ImportCloud by w.cloud {
+            override suspend fun move(ids: List<String>, folderId: String) {
+                gate.await()
+                w.cloud.move(ids, folderId)
+            }
+        }
+        val jobs = ImportJobs(w.memory, { w.now }, { slow }, { table }) { w.placed++ }
+        jobs.open("me")
+        jobs.submit(listOf(magnet(1)))
+        w.finish("t1", "Zhang San show", "Zhang San show.mp4")
+        val sorting = launch(kotlinx.coroutines.Dispatchers.Default) { jobs.tick() }
+        while (jobs.flow.value.single().state != JobState.ORGANIZING) kotlinx.coroutines.delay(5)
+        // 还在移：照样交得上，再来一轮的不排着等
+        kotlinx.coroutines.withTimeout(3_000) {
+            assertEquals(1, jobs.submit(listOf(magnet(2))).added)
+            jobs.tick()
+        }
+        assertEquals(2, jobs.flow.value.size)
+        gate.complete(Unit)
+        sorting.join()
+        assertEquals(setOf(JobState.DONE, JobState.DOWNLOADING), jobs.flow.value.map { it.state }.toSet())
+        val again = ImportJobs(w.memory, { w.now }, { w.cloud }, { table })
+        again.open("me")
+        assertEquals(2, again.flow.value.size)
+        assertEquals(1, w.placed)
     }
 
     @Test

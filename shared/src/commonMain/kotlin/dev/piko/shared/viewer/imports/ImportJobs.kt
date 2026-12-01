@@ -83,8 +83,19 @@ class ImportJobs(
     private val onPlaced: suspend () -> Unit = {},
 ) {
     private val shown = MutableStateFlow<List<ImportJob>>(emptyList())
+
+    /** 改列表时拿着，很快放开：整理要几分钟，不挡着提交和回答。 */
     private val turn = Mutex()
+
+    /** 一次只看一遍进度、整理一轮。 */
+    private val ticking = Mutex()
+
+    /** 一次只提交一批。 */
+    private val adding = Mutex()
     private val jobs = mutableListOf<ImportJob>()
+
+    /** 每个任务上一次记下时的样子，拿去显示和存：正在整理的任务边做边变，不能直接读。 */
+    private val copies = mutableMapOf<String, ImportJob>()
     private var account = ""
 
     /** 新的在前。 */
@@ -93,19 +104,26 @@ class ImportJobs(
 
     class Submitted(val added: Int, val repeated: Int)
 
-    suspend fun open(account: String) = turn.withLock {
-        if (account == this.account) return@withLock
-        val text = store.read(key(account))
-        this.account = account
-        jobs.clear()
-        jobs += text?.let { runCatching { JSON.decodeFromString(LIST, it) }.getOrNull() }.orEmpty()
-        publish()
+    suspend fun open(account: String) {
+        if (account == this.account) return
+        ticking.withLock {
+            turn.withLock {
+                if (account == this.account) return
+                val text = store.read(key(account))
+                this.account = account
+                jobs.clear()
+                copies.clear()
+                jobs += text?.let { runCatching { JSON.decodeFromString(LIST, it) }.getOrNull() }.orEmpty()
+                jobs.forEach { copies[it.id] = copyOf(it) }
+                publish()
+            }
+        }
     }
 
     /** 提交磁力。已经提交过、没失败的不再提交。 */
-    suspend fun submit(magnets: List<String>): Submitted = turn.withLock {
+    suspend fun submit(magnets: List<String>): Submitted = adding.withLock {
         val drive = cloud() ?: throw ImportProblem("没有登录")
-        val known = jobs.filter { it.state != JobState.FAILED }.mapTo(mutableSetOf()) { magnetHash(it.magnet).ifEmpty { it.magnet } }
+        val known = turn.withLock { jobs.filter { it.state != JobState.FAILED }.mapTo(mutableSetOf()) { magnetHash(it.magnet).ifEmpty { it.magnet } } }
         val fresh = magnets.filter { known.add(magnetHash(it).ifEmpty { it }) }
         if (fresh.isNotEmpty()) {
             if (rules() == null) throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
@@ -113,19 +131,31 @@ class ImportJobs(
             for (magnet in fresh) {
                 val made = drive.add(magnet, folder)
                 val time = now()
-                val job = ImportJob(time.toString(36) + magnetHash(magnet).take(8), magnet, time / 1000, name = made.name, taskId = made.taskId, fileId = made.fileId)
+                val job = ImportJob(time.toString(36) + magnetHash(magnet).takeLast(8).ifEmpty { "-${jobs.size}" }, magnet, time / 1000, name = made.name, taskId = made.taskId, fileId = made.fileId)
                 if (made.taskId.isEmpty()) job.state = JobState.ORGANIZING
-                jobs.add(0, job)
-                save()
+                turn.withLock {
+                    jobs.add(0, job)
+                    save(job)
+                }
             }
         }
         Submitted(fresh.size, magnets.size - fresh.size)
     }
 
     /** 看一遍进度，下好的整理。出错的隔一会儿再试，不往外抛（除了取消）。 */
-    suspend fun tick() = turn.withLock {
-        val drive = cloud() ?: return@withLock
-        val loading = jobs.filter { it.state == JobState.DOWNLOADING }
+    suspend fun tick() {
+        // 正在做的那一轮会做到，不用排着再来一轮
+        if (!ticking.tryLock()) return
+        try {
+            round()
+        } finally {
+            ticking.unlock()
+        }
+    }
+
+    private suspend fun round() {
+        val drive = cloud() ?: return
+        val loading = turn.withLock { jobs.filter { it.state == JobState.DOWNLOADING } }
         if (loading.isNotEmpty()) {
             val states = try {
                 drive.tasks(loading.map { it.taskId })
@@ -134,10 +164,18 @@ class ImportJobs(
             } catch (_: Exception) {
                 emptyMap()
             }
-            loading.forEach { progress(it, states[it.taskId]) }
-            save()
+            turn.withLock {
+                loading.forEach { progress(it, states[it.taskId]) }
+                save(*loading.toTypedArray())
+            }
         }
-        for (job in jobs.filter { it.state == JobState.ORGANIZING && now() >= it.nextTry }) organize(drive, job)
+        // 整理时又有新下好的、刚回答了的，接着做
+        val done = mutableSetOf<String>()
+        while (true) {
+            val job = turn.withLock { jobs.firstOrNull { it.state == JobState.ORGANIZING && now() >= it.nextTry && it.id !in done } } ?: break
+            done += job.id
+            organize(drive, job)
+        }
     }
 
     private fun progress(job: ImportJob, task: TaskState?) {
@@ -167,24 +205,30 @@ class ImportJobs(
     private suspend fun organize(drive: ImportCloud, job: ImportJob) {
         try {
             val table = rules() ?: throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
-            ImportOrganizer(drive, ImportRules(table), similar) { save() }.run(job)
-            job.state = JobState.DONE
-            job.message = ""
-            job.question = null
-            save()
+            ImportOrganizer(drive, ImportRules(table), similar) { turn.withLock { save(it) } }.run(job)
+            turn.withLock {
+                job.state = JobState.DONE
+                job.message = ""
+                job.question = null
+                save(job)
+            }
             onPlaced()
         } catch (e: CancellationException) {
             throw e
         } catch (e: AskUser) {
-            job.state = JobState.ASKING
-            job.question = e.question
-            save()
+            turn.withLock {
+                job.state = JobState.ASKING
+                job.question = e.question
+                save(job)
+            }
         } catch (e: Exception) {
-            job.errors++
-            job.message = (e as? ImportProblem)?.message ?: (e as? ViewOnlyException)?.errorDescription ?: "整理时出错，稍后再试"
-            if (job.errors >= ERROR_LIMIT) job.state = JobState.FAILED
-            job.nextTry = now() + 60_000L * (1L shl (job.errors - 1).coerceIn(0, 4))
-            save()
+            turn.withLock {
+                job.errors++
+                job.message = (e as? ImportProblem)?.message ?: (e as? ViewOnlyException)?.errorDescription ?: "整理时出错，稍后再试"
+                if (job.errors >= ERROR_LIMIT) job.state = JobState.FAILED
+                job.nextTry = now() + 60_000L * (1L shl (job.errors - 1).coerceIn(0, 4))
+                save(job)
+            }
         }
     }
 
@@ -195,7 +239,7 @@ class ImportJobs(
         job.question = null
         job.state = JobState.ORGANIZING
         job.nextTry = 0
-        save()
+        save(job)
     }
 
     /** 失败的再来一次：下好了的从没做完的那一步接着整理，没下好的重新看进度。 */
@@ -205,24 +249,28 @@ class ImportJobs(
         job.nextTry = 0
         job.message = ""
         job.state = if (job.taskId.isEmpty() || job.progress >= 100) JobState.ORGANIZING else JobState.DOWNLOADING
-        save()
+        save(job)
     }
 
     /** 从列表里去掉。不动网盘里的东西。 */
     suspend fun forget(jobId: String) = turn.withLock {
-        jobs.removeAll { it.id == jobId && it.state != JobState.ORGANIZING }
+        if (jobs.removeAll { it.id == jobId && it.state != JobState.ORGANIZING }) copies -= jobId
         save()
     }
 
-    private suspend fun save() {
+    /** 记下这几个变了的，存起来。拿着 [turn] 时叫；正在整理的任务只由整理它的那边叫。 */
+    private suspend fun save(vararg changed: ImportJob) {
+        changed.forEach { copies[it.id] = copyOf(it) }
         publish()
         if (account.isEmpty()) return
-        store.write(key(account), JSON.encodeToString(LIST, jobs.take(KEPT)))
+        store.write(key(account), JSON.encodeToString(LIST, shown.value.take(KEPT)))
     }
 
     private fun publish() {
-        shown.value = JSON.decodeFromString(LIST, JSON.encodeToString(LIST, jobs))      // 各看各的一份，免得边改边显示
+        shown.value = jobs.mapNotNull { copies[it.id] }
     }
+
+    private fun copyOf(job: ImportJob): ImportJob = JSON.decodeFromString(ImportJob.serializer(), JSON.encodeToString(ImportJob.serializer(), job))
 
     companion object {
         private const val DOWNLOAD_DAYS = 7

@@ -42,6 +42,10 @@ data class ViewerChoices(
     val keepAlive: Boolean = false,
     /** 改网盘放开到哪一步。 */
     val writes: ViewerWrites = ViewerWrites.VIEW,
+    /** 重新获取头像：要多像本人。 */
+    val faceMatch: FaceMatch = FaceMatch.NORMAL,
+    /** 重新获取头像：要多正的脸。 */
+    val faceAngle: FaceAngle = FaceAngle.SLIGHT,
 )
 
 /** 默认清晰度可以选的。 */
@@ -102,6 +106,8 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("notify", choices.notify)
     put("keepAlive", choices.keepAlive)
     put("writes", choices.writes.name)
+    put("faceMatch", choices.faceMatch.name)
+    put("faceAngle", choices.faceAngle.name)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -127,5 +133,7 @@ internal fun parseChoices(text: String): ViewerChoices? {
         notify = word("notify").toBooleanStrictOrNull() ?: defaults.notify,
         keepAlive = word("keepAlive").toBooleanStrictOrNull() ?: defaults.keepAlive,
         writes = ViewerWrites.entries.firstOrNull { it.name == word("writes") } ?: defaults.writes,
+        faceMatch = FaceMatch.entries.firstOrNull { it.name == word("faceMatch") } ?: defaults.faceMatch,
+        faceAngle = FaceAngle.entries.firstOrNull { it.name == word("faceAngle") } ?: defaults.faceAngle,
     )
 }

@@ -67,6 +67,54 @@ class HeadShotsTest {
         assertFalse(book.belongsTo("px", vector(0)))
     }
 
+    private fun option(source: String, vararg at: Int, front: Double = 0.8, level: FaceMatch? = null, sampled: Boolean = false, model: Boolean = true) =
+        FaceOption(HeadShot(ByteArray(10), 1.0, front), source, if (model) vector(*at) else null, level, sampled)
+
+    @Test
+    fun `how alike a face must be follows the known face's own thresholds`() {
+        val book = FaceBook("2026-12-01", sure = 0.62, maybe = 0.54, gap = 0.06, people = listOf(KnownFace("pa", "A", vector(0)), KnownFace("pb", "B", vector(7))))
+        fun mixed(mine: Double, other: Double) = FloatArray(8).also { it[0] = mine.toFloat(); it[7] = other.toFloat() }
+        assertEquals(FaceMatch.STRICT, book.levelOf("pa", mixed(0.70, 0.10)))
+        // 很像，但别人也差不多像：只算适中
+        assertEquals(FaceMatch.NORMAL, book.levelOf("pa", mixed(0.70, 0.66)))
+        assertEquals(FaceMatch.NORMAL, book.levelOf("pa", mixed(0.56, 0.10)))
+        assertEquals(FaceMatch.LOOSE, book.levelOf("pa", mixed(0.48, 0.10)))
+        assertNull(book.levelOf("pa", mixed(0.40, 0.10)))
+        assertNull(book.levelOf("pa", mixed(0.60, 0.65)), "别人更像")
+        assertNull(book.levelOf("px", mixed(0.70, 0.10)))
+    }
+
+    @Test
+    fun `changing match and angle picks again from what was found`() {
+        // 有样脸：严格只要严格的，宽松三种都要；角度另外筛
+        val sampled = listOf(
+            option("v1", 0, level = FaceMatch.STRICT, sampled = true),
+            option("v1", 0, level = FaceMatch.NORMAL, sampled = true, front = 0.4),
+            option("v2", 0, level = FaceMatch.LOOSE, sampled = true),
+            option("v2", 5, level = null, sampled = true),
+        )
+        assertEquals(1, pickFaces(sampled, FaceMatch.STRICT, FaceAngle.ANY).shots.size)
+        assertEquals(2, pickFaces(sampled, FaceMatch.NORMAL, FaceAngle.ANY).shots.size)
+        assertEquals(3, pickFaces(sampled, FaceMatch.LOOSE, FaceAngle.ANY).shots.size)
+        assertEquals(2, pickFaces(sampled, FaceMatch.LOOSE, FaceAngle.FRONT).shots.size)
+        assertEquals(ShotCheck.SAMPLE, pickFaces(sampled, FaceMatch.NORMAL, FaceAngle.ANY).how)
+        // 没有样脸：本人在三部片里，合演的只在一部里；侧脸也帮着认，但按角度不列
+        val grouped = listOf(option("v1", 0), option("v2", 0, front = 0.3), option("v3", 0, 1), option("v1", 5), option("v1", 5))
+        val most = pickFaces(grouped, FaceMatch.NORMAL, FaceAngle.SLIGHT)
+        assertEquals(ShotCheck.MOST_SEEN, most.how)
+        assertEquals(listOf(grouped[0].shot, grouped[2].shot), most.shots)
+        // 两张脸相似 0.5：适中算同一个人，严格不算，那就每组只在一部片里，分不出来，都列
+        val close = listOf(option("v1", 0), option("v2", 0, 1, 2, 3), option("v3", 5))
+        assertEquals(ShotCheck.MOST_SEEN, pickFaces(close, FaceMatch.NORMAL, FaceAngle.ANY).how)
+        assertEquals(ShotCheck.UNSURE, pickFaces(close, FaceMatch.STRICT, FaceAngle.ANY).how)
+        assertEquals(3, pickFaces(close, FaceMatch.STRICT, FaceAngle.ANY).shots.size)
+        // 没有模型：只能按角度挑
+        val plain = listOf(option("v1", model = false, front = 0.9), option("v1", model = false, front = 0.3))
+        assertEquals(ShotCheck.NO_MODEL, pickFaces(plain, FaceMatch.STRICT, FaceAngle.SLIGHT).how)
+        assertEquals(1, pickFaces(plain, FaceMatch.STRICT, FaceAngle.SLIGHT).shots.size)
+        assertNull(pickFaces(emptyList(), FaceMatch.NORMAL, FaceAngle.ANY).how)
+    }
+
     @Test
     fun `a recognised face is cut from the face under it, never a neighbour`() {
         val shot = Shot(listOf(face(0.2, 200.0), face(0.7, 200.0), face(0.9, 30.0)))

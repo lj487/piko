@@ -15,9 +15,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
+import kotlin.time.TimeSource
 import kotlinx.serialization.Serializable
 
 /** 海报、大头照做到哪了。 */
@@ -201,67 +207,115 @@ class PictureWork internal constructor(
         return bestLike(seen)?.bytes
     }
 
+    /** 换头像用的认脸模型（130 MB）：页面开着时留着，几批都用这一个；关了（[doneWithFaces]）就放掉。 */
+    @Volatile
+    private var shotReader: FaceReader? = null
+    private val shotReading = Mutex()
+
+    private suspend fun shotReader(): FaceReader? = reader ?: shotReading.withLock { shotReader ?: faceReader().also { shotReader = it } }
+
+    /** 换头像的页面关了：模型放掉。 */
+    fun doneWithFaces() {
+        shotReader = null
+    }
+
     /**
-     * 挑给人看的大头照：从这个人自己的海报、截图和片子里找脸。每次 [round] 看别的片子、别的地方。
-     * 只给本人的脸：有电脑写的样脸就和它比，找到一张给一张；没有样脸就看完再挑出现在最多片子里的那张脸。
-     * 没有认脸模型、或者分不出谁是本人，才都给，返回值说是哪种。
+     * 重新获取头像的候选脸：从这个人自己的海报、截图和片子里找，每次 [round] 看别的片子、别的地方，找到一张给一张。
+     * 每张脸都认一下、和样脸比一下，留着结果，要列哪些由 [pickFaces] 按「像不像」「角度」挑。
+     * 取图和认脸同时做：下一张在网上取的时候，这一张在认。和样脸比时很像的够多了就不再往下看。[onProgress] 是看了几张、一共几张。
      */
-    suspend fun headShots(person: Person, round: Int, onFound: suspend (HeadShot) -> Unit): ShotCheck = withContext(Dispatchers.Default) {
-        val tools = context.tools ?: return@withContext ShotCheck.NO_MODEL
-        val index = context.people.state.value.index ?: return@withContext ShotCheck.NO_MODEL
+    suspend fun faceOptions(
+        person: Person,
+        round: Int,
+        onProgress: suspend (looked: Int, total: Int) -> Unit = { _, _ -> },
+        onFound: suspend (FaceOption) -> Unit,
+    ) = withContext(Dispatchers.Default) {
+        val tools = context.tools ?: return@withContext
+        val index = context.people.state.value.index ?: return@withContext
         val ids = index.ownFirst(person)
-        // 这一轮做大头照的模型已经读了就用它；没有就读一个，看完放掉
-        val read = reader ?: faceReader()
+        val clock = TimeSource.Monotonic.markNow()
+        val read = shotReader()
+        val loading = clock.elapsedNow().inWholeMilliseconds
         val book = if (read == null) null else faceBook()?.takeIf { it.knows(person.id) }
+        // 海报、截图按指纹取，不占网盘流量，先看
+        val posters = turnOf(ids, round, SHOT_POSTERS).mapNotNull { id ->
+            (index.posters[id]?.let { imageThumbnailUrlOf(it, large = true) } ?: index.files[id]?.hash?.takeIf { it.isNotBlank() }?.let { videoThumbnailUrlOf(it, large = true) })?.let { id to it }
+        }
+        val videos = turnOf(ids, round, SHOT_VIDEOS)
+        val moments = headMoments(round)
+        val total = posters.size + videos.size * moments.size
         var problem: Exception? = null
-        var found = 0
-        val pool = mutableListOf<Candidate>()
-        suspend fun look(source: String, open: suspend () -> Picture?) {
-            try {
-                open()?.using { picture ->
-                    if (read == null) {
-                        picture.headShots().forEach {
-                            found++
-                            onFound(it)
+        var looked = 0
+        var faces = 0
+        var sure = 0
+        var reading = 0L
+        val pictures = Channel<Pair<String, Picture?>>(AHEAD) { it.second?.close() }
+        try {
+            coroutineScope {
+                val fetching = launch {
+                    suspend fun fetch(id: String, open: suspend () -> Picture?) {
+                        val picture = try {
+                            open()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            problem = e
+                            null
                         }
-                    } else {
-                        for (face in picture.pixels()?.let { read.read(it) }.orEmpty()) {
-                            val shot = picture.faceShot(face.face.left, face.face.right) ?: continue
-                            found++
-                            if (book == null) pool += Candidate(source, face.vector, shot) else if (book.belongsTo(person.id, face.vector)) onFound(shot)
+                        pictures.send(id to picture)
+                    }
+                    for ((id, link) in posters) fetch(id) { tools.open(context.web.picture(link)) }
+                    for (id in videos) {
+                        var sent = 0
+                        try {
+                            tools.opened(id, { context.link(id) }) { url ->
+                                for (moment in moments) {
+                                    fetch(id) { tools.frame(url, moment) }
+                                    sent++
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            problem = e
+                        }
+                        repeat(moments.size - sent) { pictures.send(id to null) }
+                    }
+                    pictures.close()
+                }
+                for ((id, picture) in pictures) {
+                    looked++
+                    if (picture != null) {
+                        val started = clock.elapsedNow()
+                        val found = try {
+                            picture.using { it.optionsIn(id, read, book, person.id) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            problem = e
+                            emptyList()
+                        }
+                        reading += (clock.elapsedNow() - started).inWholeMilliseconds
+                        for (option in found) {
+                            faces++
+                            if (option.level == FaceMatch.STRICT) sure++
+                            onFound(option)
                         }
                     }
+                    onProgress(looked, total)
+                    if (book != null && sure >= ENOUGH_SURE) {
+                        fetching.cancel()
+                        break
+                    }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                problem = e
             }
+        } finally {
+            // 没来得及认的图关掉
+            pictures.cancel()
         }
-        // 海报、截图按指纹取，不占网盘流量，先看
-        for (id in turnOf(ids, round, SHOT_POSTERS)) {
-            val link = index.posters[id]?.let { imageThumbnailUrlOf(it, large = true) } ?: index.files[id]?.hash?.takeIf { it.isNotBlank() }?.let { videoThumbnailUrlOf(it, large = true) } ?: continue
-            look(id) { tools.open(context.web.picture(link)) }
-        }
-        for (id in turnOf(ids, round, SHOT_VIDEOS)) {
-            try {
-                tools.opened(id, { context.link(id) }) { url -> for (moment in headMoments(round)) look(id) { tools.frame(url, moment) } }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                problem = e
-            }
-        }
-        if (found == 0) problem?.let { throw it }
-        when {
-            read == null -> ShotCheck.NO_MODEL
-            book != null -> ShotCheck.SAMPLE
-            else -> {
-                val mine = mostSeen(pool)
-                (mine ?: pool.sortedByDescending { it.shot.worth }).forEach { onFound(it.shot) }
-                if (mine != null) ShotCheck.MOST_SEEN else ShotCheck.UNSURE
-            }
-        }
+        val how = if (read == null) "no model" else if (book == null) "grouped" else "sample"
+        PikoLog.i(TAG, "Head shots: $how, model ${loading}ms, pictures $looked/$total, faces $faces, sure $sure, reading ${reading}ms, all ${clock.elapsedNow().inWholeMilliseconds}ms")
+        if (faces == 0) problem?.let { throw it }
     }
 
     /** 用 [bytes] 当 [person] 的大头照：传上去、告诉电脑，手机上马上换。 */
@@ -301,6 +355,12 @@ class PictureWork internal constructor(
         const val HEAD_VIDEOS = 3
         const val SHOT_POSTERS = 8
         const val SHOT_VIDEOS = 3
+
+        /** 和样脸比时，很像的找到这么多张就不再往下看。 */
+        const val ENOUGH_SURE = 10
+
+        /** 认脸的时候先取好几张图。 */
+        const val AHEAD = 2
     }
 }
 

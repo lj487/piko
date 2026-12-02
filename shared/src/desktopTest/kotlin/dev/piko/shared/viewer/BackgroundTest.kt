@@ -48,6 +48,14 @@ class BackgroundTest {
     }
 
     @Test
+    fun `the portrait match and angle are kept`() {
+        assertEquals(FaceMatch.NORMAL to FaceAngle.SLIGHT, ViewerChoices().let { it.faceMatch to it.faceAngle })
+        val back = parseChoices(choicesText(ViewerChoices(faceMatch = FaceMatch.STRICT, faceAngle = FaceAngle.FRONT)))!!
+        assertEquals(FaceMatch.STRICT to FaceAngle.FRONT, back.faceMatch to back.faceAngle)
+        assertEquals(FaceMatch.NORMAL to FaceAngle.SLIGHT, parseChoices("""{"version":1,"faceMatch":"X"}""")!!.let { it.faceMatch to it.faceAngle })
+    }
+
+    @Test
     fun `how far the drive may be changed is kept and starts at view only`() {
         assertEquals(ViewerWrites.VIEW, ViewerChoices().writes)
         for (each in ViewerWrites.entries) assertEquals(each, parseChoices(choicesText(ViewerChoices(writes = each)))!!.writes)

@@ -41,6 +41,10 @@ internal fun verifyViewerImport() {
         importing = addFolder("_导入中")
         val library = addFolder("_片库")
         addFolder("改动", parentId = library.id)
+        // 直接在 PikPak 里离线下载的，落在 My Pack，没人整理
+        val pack = addFolder("My Pack")
+        val yesterday = java.time.OffsetDateTime.now(java.time.ZoneOffset.ofHours(8)).minusDays(1)
+        addFile("Pack clip.mp4", 500_000_000L, parentId = pack.id, modified = yesterday.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX")))
         addFolder("封面", parentId = library.id)
         val text = """{"version":1,"updated":"20261201-100000","people":[{"id":"pa","name":"Person A","avatar":"","kinds":["person"],"latest":"2026-11-01","videos":["${old.id}"]}],"posters":{},"recent":[],"subtitled":[],"edits":[]}"""
         addBlob("people-20261201-100000.json", text.encodeToByteArray(), parentId = library.id)
@@ -161,6 +165,11 @@ internal fun verifyViewerImport() {
                 app.semanticsClick("取消")
                 check(app.pumpUntil { !app.hasText("导入 1 个下载？") })
                 check(server.offline.size == 1) { "没点导入也提交了" }
+
+                // 最近添加：没通过 Piko 加的（My Pack 里的）也列，标“未整理”
+                app.click("最近")
+                check(app.pumpUntil(15_000) { app.hasText("未整理") }) { app.texts() }
+                shot("10-recent")
             }
             println("看片版导入：提交、整理、弹窗选、查重、新视频、海报、外来磁力通过，截图在 ${out.absolutePath}")
         } finally {

@@ -148,6 +148,18 @@ class ViewerData(
         }
     }
 
+    private var resumedAt = 0L
+
+    /** 回到应用：隔一分钟以上就重新对一下目录，PikPak 那边新加的马上进人物和最近添加（用户 2026-12-03）。 */
+    suspend fun resumed() {
+        val work = work ?: return
+        if (now() - resumedAt < RESUME_GAP) return
+        resumedAt = now()
+        refreshPeople()
+        // 后台那一轮会对目录的，就不再对一遍
+        if (busy?.isActive != true) withContext(Dispatchers.Default) { ViewerBusy.holding { work.refresh() } }
+    }
+
     /** 系统在后台叫醒：看导入的进度，下好的整理进库，新视频归到人物下。应用没开着也会叫。 */
     suspend fun wake() = ViewerBusy.holding {
         val account = client()?.account ?: return@holding
@@ -316,6 +328,7 @@ class ViewerData(
 
     private companion object {
         const val WORK_GAP = 10 * 60_000L
+        const val RESUME_GAP = 60_000L
         const val REMOVE_BATCH = 50
     }
 

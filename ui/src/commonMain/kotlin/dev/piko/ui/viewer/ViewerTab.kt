@@ -27,12 +27,15 @@ import androidx.compose.material.icons.outlined.SwapVerticalCircle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.viewer.FaceWork
@@ -68,6 +71,11 @@ fun ViewerTab(
 ) {
     val data = ViewerMode.data ?: return
     data.work?.let { WorkHost(it, data.settings) }
+    // 回到应用就对一下目录：在 PikPak 那边新加的、导入好的马上显示
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, data) {
+        lifecycle.currentStateFlow.collect { if (it == Lifecycle.State.RESUMED) data.resumed() }
+    }
     when (tab) {
         MainTab.PEOPLE -> PeopleTab(data, scrollToTop, onOpenPerson)
         MainTab.RECENT -> RecentTab(data, scrollToTop, onPlay)

@@ -14,6 +14,9 @@ import io.github.nihildigit.pikpak.PikPakClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -100,6 +103,7 @@ class ViewerWork(
             if (account == this.account) return@withLock
             this.account = account
             fresh = emptyList()
+            unsortedRows.value = emptyList()
             context.open()
             copies.open(account)
             val upgraded = pictures.open(account)
@@ -197,7 +201,13 @@ class ViewerWork(
         }
     }
 
+    private val unsortedRows = MutableStateFlow<List<CatalogRow>>(emptyList())
+
+    /** 最近添加里还没整理进片库的视频（见 RecentAdded.kt），每次对目录时更新。 */
+    val unsorted: StateFlow<List<CatalogRow>> = unsortedRows.asStateFlow()
+
     private suspend fun show(index: PeopleIndex, view: CatalogView, rules: ImportRules?) {
+        unsortedRows.value = view.unsorted(daysAgo(context.now(), UNSORTED_DAYS))
         val codes = mutableMapOf<String, List<String>>()
         if (rules != null) {
             for (code in context.infoIn(view, rules).values.mapNotNull { it?.code }) {

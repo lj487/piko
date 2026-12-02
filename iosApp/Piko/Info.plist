@@ -119,6 +119,13 @@
 	<array>
 		<string>audio</string>
 		<string>location</string>
+		<string>fetch</string>
+		<string>processing</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>dev.piko.viewer.refresh</string>
+		<string>dev.piko.viewer.idle</string>
 	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>

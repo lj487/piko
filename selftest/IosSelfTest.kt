@@ -90,6 +90,7 @@ internal object IosSelfTest {
             closing(video, path, "after-player-$on")
             turning("turn-$on")
         }
+        background()
         for ((name, probe, item) in probes) say("direct $name status=${item.status} why=${if (item.status == AVPlayerItemStatusFailed) item.whyFailed() else "-"} at=${CMTimeGetSeconds(probe.currentTime())}")
         screens(video, path)
     }
@@ -155,6 +156,21 @@ internal object IosSelfTest {
             view = view.superview
         }
         say("SHEET $name ${if (sheetAt.isEmpty()) "NOT SHOWN" else if (sheetOff) "WRONG" else "ok"} at=$sheetAt container=$container chain=$chain")
+    }
+
+    // ---- 后台 ----
+
+    private suspend fun background() {
+        var answer: Boolean? = null
+        IosBackgroundBridge.refresh(object : IosPlayerReply {
+            override fun done(ok: Boolean) {
+                answer = ok
+            }
+        })
+        delay(1_500)
+        IosBackgroundBridge.stop()
+        delay(200)
+        say("background refresh=$answer busy=${dev.piko.shared.viewer.ViewerBusy.working.value} playing=${IosPlaying.on}")
     }
 
     // ---- 播放界面的样子 ----

@@ -395,6 +395,7 @@ private class PlayerSession(
         qualities = null
         playAfterSeek = true
         subtitleOverlay?.dispose()
+        IosPlaying.on = false
         subtitleOverlay = null
         val center = NSNotificationCenter.defaultCenter
         activeObservers.forEach { center.removeObserver(it) }
@@ -986,6 +987,7 @@ private class PlayerSession(
         while (scope.isActive && showing === current && ticket == generation) {
             val avPlayer = current.player
             val now = started.elapsedNow().inWholeMilliseconds
+            IosPlaying.on = avPlayer.rate > 0f
             if (preferDirect && usingDirect && !externalActive) {
                 val broken = item.status == AVPlayerItemStatusFailed
                 if (broken && !brokenSaid) {

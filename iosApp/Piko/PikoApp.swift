@@ -17,6 +17,13 @@ final class PikoAppDelegate: NSObject, UIApplicationDelegate {
         PikoAppDelegate.allowed(in: window)
     }
 
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // 系统在后台叫醒要用的，启动完之前登记
+        Background.shared.registerTasks()
+        IosBackgroundBridge.shared.register(delegate: Background.shared)
+        return true
+    }
+
     /// 手机上只有盖在最上面的播放器能转，别的页面竖着；界面里明确要横屏的（原版的横屏锁）照旧。平板、车屏照旧。
     /// 用户 2026-12-02 定的：主界面跟着转，关掉横着的播放器以后会留在横屏，弹出的面板也照横屏摆。
     static func allowed(in window: UIWindow?) -> UIInterfaceOrientationMask {

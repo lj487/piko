@@ -82,7 +82,7 @@ class PictureWork internal constructor(
 
     /** 现在就做，不等充电。 */
     fun now() {
-        context.scope.launch { make(asked = true) }
+        context.scope.launch { ViewerBusy.holding { make(asked = true) } }
     }
 
     /** 连着 Wi-Fi、在充电、手机不烫时做几张。[most] 是这次最多几张；[asked] 是人点的，不等充电。 */

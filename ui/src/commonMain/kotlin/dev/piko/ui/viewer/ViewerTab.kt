@@ -3,6 +3,7 @@ package dev.piko.ui.viewer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatterySaver
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.QueuePlayNext
@@ -139,6 +141,33 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 onCheckedChange = { wanted -> data.settings.change { it.copy(directPlay = wanted) } },
             )
             QualityRow(choices.quality) { wanted -> data.settings.change { it.copy(quality = wanted) } }
+            data.notices?.let { notices ->
+                SettingsSwitchRow(
+                    icon = Icons.Outlined.Notifications,
+                    title = tr("做完时通知", "Notify when done", "完了時に通知", "완료 시 알림", "做完時通知"),
+                    supporting = tr("不在应用里时，导入整理好了、要你选、没做成、查重移好了，在通知栏说一声；不写片名", "When you are away: imports done, a choice needed, a failure, duplicates moved. No titles are shown", "アプリ外で、取り込み完了・選択が必要・失敗・重複の移動を通知（題名は出しません）", "앱 밖에 있을 때 가져오기 완료, 선택 필요, 실패, 중복 이동을 알림(제목 없음)", "不在應用裡時，匯入整理好了、要你選、沒做成、查重移好了，在通知欄說一聲；不寫片名"),
+                    checked = choices.notify,
+                    onCheckedChange = { wanted ->
+                        if (!wanted) {
+                            data.settings.change { it.copy(notify = false) }
+                        } else {
+                            notices.ask { ok ->
+                                data.settings.change { it.copy(notify = ok) }
+                                if (!ok) services.postAppNotice(tr("系统没让发通知：到“设置 → 通知”里打开", "Notifications are off for this app in Settings", "設定で通知が許可されていません", "설정에서 알림이 꺼져 있습니다", "系統沒讓發通知：到「設定 → 通知」裡打開"))
+                            }
+                        }
+                    },
+                )
+            }
+            if (data.canKeepAlive) {
+                SettingsSwitchRow(
+                    icon = Icons.Outlined.Bolt,
+                    title = tr("后台保活", "Stay awake in the background", "バックグラウンドで維持", "백그라운드 유지", "後台保活"),
+                    supporting = tr("离开应用、锁屏以后不让系统挂起，导入、查重、海报接着做：后台一直放没有声音的音频。比较耗电，系统内存紧时照样会关；正在放片子时不用开", "Keeps working after you leave or lock the phone by playing silence. Uses more battery; the system may still close it", "無音を再生して離れても動き続けます。電池を多く使います", "무음을 재생해 앱을 나가도 계속 작동합니다. 배터리를 더 씁니다", "離開應用、鎖定以後不讓系統掛起，匯入、查重、海報接著做：後台一直放沒有聲音的音訊。比較耗電，系統記憶體緊時照樣會關"),
+                    checked = choices.keepAlive,
+                    onCheckedChange = { wanted -> data.settings.change { it.copy(keepAlive = wanted) } },
+                )
+            }
             OwnPlayer.guard?.let { guard ->
                 val broken by guard.broken.collectAsStateWithLifecycle()
                 SettingsSwitchRow(

@@ -4,6 +4,7 @@ import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.viewer.faces.FaceKit
 import dev.piko.shared.viewer.imports.ImportJobs
+import dev.piko.shared.viewer.imports.JobState
 import dev.piko.shared.viewer.imports.ImportRules
 import dev.piko.shared.viewer.imports.RuleData
 import io.github.nihildigit.pikpak.PikPakClient
@@ -61,6 +62,8 @@ class ViewerWork(
     /** 查重移走了这些视频。 */
     onMoved: suspend (List<String>) -> Unit = {},
     onProblem: (LoadProblem) -> Unit,
+    /** 做完了说一声：标题、内容。开不开由设置管。 */
+    private val tell: (String, String) -> Unit = { _, _ -> },
 ) {
     private val cacheStore = cache
     private val turn = Mutex()
@@ -69,7 +72,10 @@ class ViewerWork(
     private val context = WorkContext(kept, scope, client, repository, people, now, web, tools, catalog, onProblem)
     val avbase = Avbase(cache, web, now)
     val tpdb = Tpdb(web) { secrets?.read(TPDB_KEY) }
-    val copies = DuplicateWork(context, onMoved)
+    val copies = DuplicateWork(context) { moved ->
+        onMoved(moved)
+        tell("查重移好了", "移走了 ${moved.size} 个，在 /_待删除/重复")
+    }
     val imports = ImportJobs(kept, now, cloud = { context.importCloud() }, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) })
     val faces = FaceWork(context, faceKit, files, wantsFaces, { fresh }, { refresh() })
     val pictures = PictureWork(context, avbase, { fresh }, ::photoOf, faces::reader) { refresh() }
@@ -100,11 +106,22 @@ class ViewerWork(
     /** 网盘里最新的一份整理规则；还没有为 null。 */
     suspend fun rules(): RuleData? = context.rules()
 
+    init {
+        // 导入整理好了、要人选、没做成：说一声
+        var before: Map<String, JobState>? = null
+        context.scope.launch {
+            imports.flow.collect { now ->
+                importNotices(before, now).forEach { (title, body) -> tell(title, body) }
+                before = now.associate { it.id to it.state }
+            }
+        }
+    }
+
     /** 不随界面结束：提交到一半、整理到一半，关了面板、换了页也接着做。 */
     fun detached(block: suspend () -> Unit) {
         context.scope.launch(Dispatchers.Default) {
             try {
-                block()
+                ViewerBusy.holding { block() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

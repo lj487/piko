@@ -77,7 +77,7 @@ class FaceWork internal constructor(
 
     /** 现在就做，不等充电。 */
     fun now() {
-        context.scope.launch { recognise(asked = true) }
+        context.scope.launch { ViewerBusy.holding { recognise(asked = true) } }
     }
 
     /** 电脑没认过的新视频：连 Wi-Fi、在充电、手机不烫时看几个。认出来的先在手机上显示，再告诉电脑。 */

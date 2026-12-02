@@ -63,6 +63,17 @@ fun MainViewController(): UIViewController = ComposeUIViewController {
     )
 }
 
+/** 系统在后台叫醒时，界面还没建：先把服务建起来。 */
+internal fun iosViewerData(): dev.piko.shared.viewer.ViewerData? {
+    IosProcess.services
+    return dev.piko.shared.viewer.ViewerMode.data
+}
+
+/** 等登录恢复好。 */
+internal suspend fun iosSignedIn() {
+    IosProcess.services.clientManager.currentClient.first { it != null }
+}
+
 /** UIKit entrypoints run on the main thread; service ownership outlives every controller. */
 private object IosProcess {
     init { PikoLocale.bindSystemLocale(NSLocale.currentLocale.localeIdentifier) }

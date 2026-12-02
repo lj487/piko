@@ -36,6 +36,10 @@ data class ViewerChoices(
     val scrubPreview: Boolean = true,
     /** 默认清晰度：画面高不超过多少，0 是原画。没有那么小的转码就放原画。 */
     val quality: Int = 0,
+    /** 应用不在前台时，导入整理好了、要人选、查重移好了，在通知栏说一声。 */
+    val notify: Boolean = false,
+    /** 后台保活：离开应用、锁屏以后放没有声音的音频，不让系统挂起。耗电。 */
+    val keepAlive: Boolean = false,
 )
 
 /** 默认清晰度可以选的。 */
@@ -93,6 +97,8 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("player", if (choices.ownPlayer) "own" else "system")
     put("scrubPreview", choices.scrubPreview)
     put("quality", choices.quality)
+    put("notify", choices.notify)
+    put("keepAlive", choices.keepAlive)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -115,5 +121,7 @@ internal fun parseChoices(text: String): ViewerChoices? {
         },
         scrubPreview = word("scrubPreview").toBooleanStrictOrNull() ?: defaults.scrubPreview,
         quality = word("quality").toIntOrNull()?.takeIf { it in QUALITIES } ?: defaults.quality,
+        notify = word("notify").toBooleanStrictOrNull() ?: defaults.notify,
+        keepAlive = word("keepAlive").toBooleanStrictOrNull() ?: defaults.keepAlive,
     )
 }

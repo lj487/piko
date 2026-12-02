@@ -63,6 +63,10 @@ class ViewerData(
     private val moveAway: suspend (List<String>) -> Result<Unit> = { repository().trash(it) },
     faces: FaceKit? = null,
     files: ViewerFiles? = null,
+    /** 发通知；没有就不给开关。 */
+    val notices: ViewerNotices? = null,
+    /** 入口能不能后台保活。 */
+    val canKeepAlive: Boolean = false,
 ) {
     /** 现在连着 Wi‑Fi。 */
     val onWifi: Boolean get() = tools?.onWifi == true
@@ -81,7 +85,7 @@ class ViewerData(
     )
 
     /** 电脑不在时手机自己做的事。 */
-    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, files, ::movedAway) { problem -> problems.note(problem.code) } }
+    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, files, onMoved = ::movedAway, onProblem = { problem -> problems.note(problem.code) }, tell = { title, body -> if (settings.flow.value.notify) notices?.say(title, body) }) }
 
     /** 在这台手机上移走、索引还没更新的视频。 */
     val gone = GoneVideos(kept, now)
@@ -128,13 +132,37 @@ class ViewerData(
         if (!force && now() - workedAt < WORK_GAP) return
         workedAt = now()
         busy = scope.launch(Dispatchers.Default) {
-            work.refresh()
-            people.loadCovers()
-            work.imports.tick()
-            work.pictures.make()
-            work.faces.recognise()
-            people.loadCovers()
+            ViewerBusy.holding {
+                work.refresh()
+                people.loadCovers()
+                work.imports.tick()
+                work.pictures.make()
+                work.faces.recognise()
+                people.loadCovers()
+            }
         }
+    }
+
+    /** 系统在后台叫醒：看导入的进度，下好的整理进库，新视频归到人物下。应用没开着也会叫。 */
+    suspend fun wake() = ViewerBusy.holding {
+        val account = client()?.account ?: return@holding
+        open(account)
+        people.open(account)
+        val work = work ?: return@holding
+        work.imports.tick()
+        work.refresh()
+    }
+
+    /** 充电、连着 Wi-Fi 时系统给的长一点的后台时间：海报、大头照、认脸。 */
+    suspend fun idle() = ViewerBusy.holding {
+        val account = client()?.account ?: return@holding
+        open(account)
+        people.open(account)
+        val work = work ?: return@holding
+        work.refresh()
+        work.pictures.make()
+        work.faces.recognise()
+        people.loadCovers()
     }
 
     /** 用这一张当大头照；不随界面结束。[done] 的参数是没换成的原因，换成了是 null。 */
@@ -164,7 +192,7 @@ class ViewerData(
      * 不随界面结束。
      */
     fun removeVideos(ids: List<String>, done: (Removal) -> Unit) {
-        scope.launch(Dispatchers.Default) { done(remove(ids)) }
+        scope.launch(Dispatchers.Default) { done(ViewerBusy.holding { remove(ids) }) }
     }
 
     internal suspend fun remove(ids: List<String>): Removal {

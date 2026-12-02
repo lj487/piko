@@ -50,16 +50,20 @@ internal class MoveQueue(
                 !running.also { running = true }
             }
             if (!mine) return@launch
-            while (true) {
-                val batch = lock.withLock {
-                    val taken = waiting.take(BATCH)
-                    repeat(taken.size) { waiting.removeFirst() }
-                    running = taken.isNotEmpty()
-                    taken
-                }
-                if (batch.isEmpty()) return@launch
-                run(batch)
+            ViewerBusy.holding { drain() }
+        }
+    }
+
+    private suspend fun drain() {
+        while (true) {
+            val batch = lock.withLock {
+                val taken = waiting.take(BATCH)
+                repeat(taken.size) { waiting.removeFirst() }
+                running = taken.isNotEmpty()
+                taken
             }
+            if (batch.isEmpty()) return
+            run(batch)
         }
     }
 
@@ -77,7 +81,7 @@ internal class MoveQueue(
             choose(plans, seen)
             val sent = send(drive, plans)
             lock.withLock { leaving += plans.flatMap { plan -> plan.going.map { it.row.id } } }
-            scope.launch(Dispatchers.Default) { finish(drive, plans, sent) }
+            scope.launch(Dispatchers.Default) { ViewerBusy.holding { finish(drive, plans, sent) } }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

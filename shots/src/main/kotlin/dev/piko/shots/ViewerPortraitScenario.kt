@@ -138,6 +138,9 @@ internal fun verifyViewerPortrait() {
                 val heads = env.server.children(env.server.children(covers.id).single { it.name == "头像" }.id)
                 check(heads.single().let { it.name == "$someone-${told.word("v").take(8).lowercase()}.jpg" && it.hash.equals(told.word("v"), ignoreCase = true) }) { heads.map { it.name } }
                 check(app.pumpUntil { ViewerMode.data!!.people.state.value.index?.person(someone)?.avatarHash == told.word("v") }) { "手机上没有马上换" }
+                // 网盘还没生成缩略图时，人物墙用手机上存的那份
+                val kept = ViewerMode.data!!.work!!.pictures.localHeads.value[told.word("v").uppercase()]
+                check(kept != null && java.io.File(kept).length() > 0) { "手机上没有存那张：$kept" }
                 shot("3-changed")
 
                 // 同名归一在记录里，能撤回

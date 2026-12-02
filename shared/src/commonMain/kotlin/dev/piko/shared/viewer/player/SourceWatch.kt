@@ -4,9 +4,16 @@ package dev.piko.shared.viewer.player
  * 直接放（系统自己从网盘取）顺不顺。只看时间，播放器那边每秒报一次在不在等、在不在放、坏没坏。
  * 换一次地址用一个新的。
  */
-class DirectWatch(private val worry: Long = 2_000, private val stall: Long = 8_000, private val steady: Long = 45_000) {
+class DirectWatch(
+    private val worry: Long = 2_000,
+    private val stall: Long = 8_000,
+    private val steady: Long = 45_000,
+    /** 还没放起来时等这么久就换路：起播慢比中途卡一下更让人等不住。 */
+    private val startStall: Long = 5_000,
+) {
     private var waitingSince: Long? = null
     private var steadySince: Long? = null
+    private var played = false
 
     /** [prepare]：该备着别的路了；[leave]：该换过去了；[proven]：顺顺当当放了一阵，这种网络可以直接放。 */
     data class Verdict(val prepare: Boolean, val leave: Boolean, val proven: Boolean)
@@ -14,10 +21,11 @@ class DirectWatch(private val worry: Long = 2_000, private val stall: Long = 8_0
     fun see(now: Long, waiting: Boolean, playing: Boolean, broken: Boolean): Verdict {
         waitingSince = if (waiting) waitingSince ?: now else null
         val waited = waitingSince?.let { now - it } ?: 0
+        if (playing) played = true
         if (waiting) steadySince = null else if (playing && steadySince == null) steadySince = now
         return Verdict(
             prepare = broken || waited >= worry,
-            leave = broken || waited >= stall,
+            leave = broken || waited >= if (played) stall else startStall,
             proven = !broken && playing && steadySince?.let { now - it >= steady } == true,
         )
     }

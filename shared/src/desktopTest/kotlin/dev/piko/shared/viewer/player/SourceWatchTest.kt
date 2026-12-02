@@ -12,7 +12,9 @@ class SourceWatchTest {
         assertEquals(DirectWatch.Verdict(false, false, false), watch.see(0, waiting = true, playing = false, broken = false))
         assertEquals(DirectWatch.Verdict(false, false, false), watch.see(1_999, waiting = true, playing = false, broken = false))
         assertEquals(DirectWatch.Verdict(true, false, false), watch.see(2_000, waiting = true, playing = false, broken = false))
-        assertEquals(DirectWatch.Verdict(true, true, false), watch.see(8_000, waiting = true, playing = false, broken = false))
+        // 还没放起来：五秒就换路
+        assertEquals(DirectWatch.Verdict(true, false, false), watch.see(4_999, waiting = true, playing = false, broken = false))
+        assertEquals(DirectWatch.Verdict(true, true, false), watch.see(5_000, waiting = true, playing = false, broken = false))
     }
 
     @Test

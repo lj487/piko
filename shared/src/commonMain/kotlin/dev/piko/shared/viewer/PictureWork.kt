@@ -66,6 +66,12 @@ class PictureWork internal constructor(
 
     private val saved = KeptState(context.kept, SavedPictures.serializer(), SavedPictures(version = SAVED_VERSION), "pictures") { it.copy(later = it.later.filterValues { until -> until > context.now() / 1000 }) }
 
+    /** 自己挑的大头照在手机上的那份：指纹 → 文件路径。网盘那头要过一阵才有缩略图，人物墙先用这份。 */
+    private val localState = MutableStateFlow<Map<String, String>>(emptyMap())
+    val localHeads: StateFlow<Map<String, String>> = localState.asStateFlow()
+
+    private fun headKey(hash: String) = "head-${hash.uppercase()}.jpg"
+
     /** 返回是不是从旧的一份升上来的。 */
     internal suspend fun open(account: String): Boolean {
         var old = false
@@ -74,6 +80,7 @@ class PictureWork internal constructor(
             if (old) it.copy(later = emptyMap(), version = SAVED_VERSION) else it
         }
         pictureState.value = PictureProgress()
+        localState.value = saved.value.chosen.values.mapNotNull { hash -> context.kept.pathOf(headKey(hash))?.let { hash to it } }.toMap()
         return old
     }
 
@@ -318,14 +325,35 @@ class PictureWork internal constructor(
         if (faces == 0) problem?.let { throw it }
     }
 
-    /** 用 [bytes] 当 [person] 的大头照：传上去、告诉电脑，手机上马上换。 */
+    /**
+     * 用 [bytes] 当 [person] 的大头照：手机上马上换（图先存在手机上），再传上去、告诉电脑。
+     * 没传上去、没告诉成就换回原来的，把原因抛出去。
+     */
     suspend fun useHead(person: String, bytes: ByteArray) = withContext(Dispatchers.Default) {
         require(bytes.size in HEAD_BYTES)
         val hash = gcidOf(bytes)
-        put(HEADS_FOLDER, "$person-${hash.take(8).lowercase()}.jpg", bytes, hash)
+        val before = saved.value.chosen[person]
+        try {
+            context.kept.writeStream(headKey(hash)) { it.write(bytes) }
+            context.kept.pathOf(headKey(hash))?.let { path -> localState.update { it + (hash to path) } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 存不下就等网盘的缩略图
+            PikoLog.w(TAG, "Portrait not kept on the phone: ${e::class.simpleName}")
+        }
         saved.change { it.copy(chosen = it.chosen + (person to hash)) }
-        context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.LOOK, person = person, video = hash))
-        onMade()
+        context.scope.launch { onMade() }
+        try {
+            put(HEADS_FOLDER, "$person-${hash.take(8).lowercase()}.jpg", bytes, hash)
+            context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.LOOK, person = person, video = hash))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            saved.change { if (before == null) it.copy(chosen = it.chosen - person) else it.copy(chosen = it.chosen + (person to before)) }
+            context.scope.launch { onMade() }
+            throw e
+        }
     }
 
     /** 传到 `/_片库/封面`，再告诉电脑一声。 */

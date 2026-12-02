@@ -65,6 +65,9 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     val client by LocalPikoServices.current.clientManager.currentClient.collectAsStateWithLifecycle()
     val state by data.people.state.collectAsStateWithLifecycle()
     val covers by data.people.coverLinks.collectAsStateWithLifecycle()
+    // 刚换的大头照，网盘还没生成缩略图时用手机上存的那份
+    val localHeadsFlow = remember(data) { data.work?.pictures?.localHeads ?: kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap()) }
+    val localHeads by localHeadsFlow.collectAsStateWithLifecycle()
     val choices by data.settings.flow.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf<PersonKind?>(null) }
@@ -139,7 +142,7 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                         }
                     }
                     items(shown, key = { it.id }) { person ->
-                        val card = remember(person, covers, index) { personCard(person, index, covers) }
+                        val card = remember(person, covers, index, localHeads) { personCard(person, index, covers, localHeads) }
                         Poster(
                             file = if (person.folderId != null) rememberFolderPoster(card) else card,
                             starred = person.id in choices.favourites,
@@ -156,7 +159,7 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
 }
 
 /** 头像；没有就用第一个视频的海报或画面，地址按指纹拼，不用问网盘。 */
-private fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>): FileStat {
+private fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>, localHeads: Map<String, String> = emptyMap()): FileStat {
     val latest = person.videoIds.firstOrNull()
     val picture = person.avatarHash.ifBlank { index.posters[latest].orEmpty() }
     return FileStat(
@@ -164,6 +167,7 @@ private fun personCard(person: Person, index: PeopleIndex, covers: Map<String, S
         id = person.folderId ?: person.id,
         name = if (person.videoIds.isEmpty()) person.name else "${person.name}（${person.videoIds.size}）",
         thumbnailLink = when {
+            person.avatarHash.isNotBlank() && localHeads[person.avatarHash.uppercase()] != null -> localHeads.getValue(person.avatarHash.uppercase())
             picture.isNotBlank() -> imageThumbnailUrlOf(picture, large = true)
             else -> index.files[latest]?.hash?.takeIf { it.isNotBlank() }?.let { videoThumbnailUrlOf(it, large = true) } ?: covers[latest].orEmpty()
         },

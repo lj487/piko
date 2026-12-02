@@ -166,6 +166,13 @@ private class PlayerSession(
     /** 这一次打开以后放起来过。 */
     private var everPlayed: Boolean = false
 
+    /** 这次起播各段用了多久，放起来时写进日志（只有时间，没有片名）。 */
+    private var startNote: String = ""
+    private var startMark: TimeSource.Monotonic.ValueTimeMark? = null
+
+    /** 取过的网盘下载链接：放着这一个时把下一个的先取好，十分钟内直接用。只在主线程用。 */
+    private val links = HashMap<String, Pair<NSURL, TimeSource.Monotonic.ValueTimeMark>>()
+
     /** 原画没有画面、换过转码了。 */
     private var transcodeTried: Boolean = false
 
@@ -529,10 +536,15 @@ private class PlayerSession(
                     null
                 }
 
-                val localPath = request.localPath?.takeIf { it.isNotBlank() } ?: downloaded(request)
                 // 选过默认清晰度的要先问有没有那么小的转码，不走快链接
                 val most = ViewerMode.data?.settings?.flow?.value?.quality ?: 0
-                val quick = if (localPath == null && most == 0) quickLink(sessionClient, request) else null
+                // 找手机上下好的和向网盘要链接同时做
+                val quickJob = if (request.localPath.isNullOrBlank() && most == 0) scope.async(Dispatchers.Main.immediate) { quickLink(sessionClient, request) } else null
+                val localPath = request.localPath?.takeIf { it.isNotBlank() } ?: downloaded(request)
+                val localMs = prepareStarted.elapsedNow().inWholeMilliseconds
+                val quick = if (localPath == null) quickJob?.await() else null
+                if (localPath != null) quickJob?.cancel()
+                val linkMs = prepareStarted.elapsedNow().inWholeMilliseconds
                 val url: NSURL? = if (localPath != null) {
                     bridgeHandle = IosAvPlayerMediaBridge.Shared.wrapLocalTsFile(localPath)
                     if (bridgeHandle != null) {
@@ -588,7 +600,8 @@ private class PlayerSession(
                 val resumeStartMs = if (explicitStart != null) {
                     explicitStart
                 } else {
-                    val waitBudget = if (localSaved != null) LOCAL_RESUME_WAIT_MILLIS else CLOUD_RESUME_WAIT_MILLIS
+                    // 看片版的进度记在手机上，网盘上的进度不多等
+                    val waitBudget = if (localSaved != null) LOCAL_RESUME_WAIT_MILLIS else if (ViewerMode.active) VIEWER_CLOUD_RESUME_WAIT_MILLIS else CLOUD_RESUME_WAIT_MILLIS
                     val remaining = (waitBudget - prepareStarted.elapsedNow().inWholeMilliseconds).coerceAtLeast(0L)
                     val cloud = if (cloudPosJob?.isCompleted == true) {
                         runCatching { cloudPosJob.await() }.getOrNull()
@@ -601,6 +614,8 @@ private class PlayerSession(
                     if (knownDurationMs > 0L && candidate >= knownDurationMs - NEAR_END_MILLIS) 0L else candidate
                 }
 
+                startMark = prepareStarted
+                startNote = "local ${localMs}ms, link ${linkMs}ms (${if (localPath != null) "local" else if (quick != null) "quick" else "prepared"}), resume ${prepareStarted.elapsedNow().inWholeMilliseconds}ms"
                 val fastRate = services.preferences.playerBoostSpeedFlow.first()
                 val host = awaitPresentableHost()
                 if (ticket != generation || account != services.clientManager.currentClient.value?.account) {
@@ -726,10 +741,12 @@ private class PlayerSession(
     /** 下载链接比完整的播放信息取得快，分到的节点也稳。取不到、太慢为 null，照原来的办法。 */
     private suspend fun quickLink(client: PikPakClient?, request: VideoPlayerRequest): NSURL? {
         if (client == null || request.fileId.isBlank() || !maySkipProxy(request.fileName)) return null
+        links[request.fileId]?.let { (url, at) -> if (at.elapsedNow().inWholeMilliseconds < LINK_KEEP_MS) return url }
         return try {
             withTimeoutOrNull(QUICK_LINK_MS) {
                 withApiPriority(ApiRequestPriority.INTERACTIVE) { client.getFile(request.fileId, "FETCH").downloadUrl }
             }?.takeIf { it.startsWith("https://") }?.let { NSURL.URLWithString(it) }
+                ?.also { links[request.fileId] = it to TimeSource.Monotonic.markNow() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -1069,7 +1086,14 @@ private class PlayerSession(
             if (playingNow) {
                 wasPlaying = true
                 // 还在等数据时 rate 也是 1，那不算放起来
-                if (avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying) everPlayed = true
+                if (avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying && !everPlayed) {
+                    everPlayed = true
+                    startMark?.let { mark ->
+                        PikoLog.i(TAG, "Start: $startNote, playing after ${mark.elapsedNow().inWholeMilliseconds}ms via ${if (usingDirect) "direct" else "app"}")
+                    }
+                    startMark = null
+                    prefetchNext()
+                }
                 startHintMs = 0L
                 if (lastPeriodicPersistAt.elapsedNow().inWholeMilliseconds >= PERIODIC_PERSIST_INTERVAL_MS) {
                     lastPeriodicPersistAt = TimeSource.Monotonic.markNow()
@@ -1225,6 +1249,14 @@ private class PlayerSession(
 
     private fun playAdjacent(step: Int) {
         play(adjacent(step) ?: return)
+    }
+
+    /** 放起来了：把列表里下一个的链接先取好，接着放时少等一下。选了默认清晰度的不走快链接，不取。 */
+    private fun prefetchNext() {
+        val next = adjacent(1) ?: return
+        val client = services.clientManager.currentClient.value ?: return
+        if ((ViewerMode.data?.settings?.flow?.value?.quality ?: 0) != 0) return
+        scope.launch(Dispatchers.Main.immediate) { quickLink(client, VideoPlayerRequest(next.id, next.name, localPath = null)) }
     }
 
     private fun play(target: FileStat) {
@@ -1650,6 +1682,8 @@ private class PlayerSession(
         const val NEAR_END_MILLIS = 10_000L
         const val LOCAL_RESUME_WAIT_MILLIS = 350L
         const val CLOUD_RESUME_WAIT_MILLIS = 1_500L
+        const val VIEWER_CLOUD_RESUME_WAIT_MILLIS = 500L
+        const val LINK_KEEP_MS = 10 * 60_000L
         const val PERIODIC_PERSIST_INTERVAL_MS = 10_000L
         const val SPEED_POLL_MS = 700L
 

@@ -112,16 +112,16 @@ internal object IosSelfTest {
         delay(wait)
     }
 
-    /** 横着放完退出来，界面转回竖的，再开面板。 */
+    /** 横着放完退出来：界面自己转回竖的，再开面板。 */
     private suspend fun closing(video: VideoPlayerHost.Detached, path: String, name: String) {
-        turn(2, 900)
+        turn(0, 300)
         video.open(VideoPlayerRequest("", "selftest.mp4", localPath = path))
         delay(900)
         press("转成横屏")
         delay(1_100)
         press("关闭")
-        delay(50)
-        turn(2, 1_500)
+        delay(1_600)
+        say("closed window=${UIApplication.sharedApplication.keyWindow?.bounds?.useContents { "${size.width.toInt()}x${size.height.toInt()}" }}")
         look(name)
     }
 

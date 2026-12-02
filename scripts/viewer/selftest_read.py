@@ -30,7 +30,7 @@ def main(run, out):
     log = next((t for n, t in texts.items() if n.endswith("piko-sim-stdout.log")), "")
     shots = defaultdict(dict)
     for line in log.splitlines():
-        if line.startswith("SELFTEST"):
+        if line.startswith(("SELFTEST", "Piko geometry")):
             print(line[:400])
         elif m := re.match(r"SHOT (\S+) (\d+) (\S+)", line):
             shots[m[1]][int(m[2])] = m[3]

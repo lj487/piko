@@ -42,8 +42,6 @@ def apply(work):
          ("    val videoPlayer: VideoPlayerHost = iosVideoPlayerHost(services, playerScope, platform = platform)\n",
           "    val videoPlayer: VideoPlayerHost = iosVideoPlayerHost(services, playerScope, platform = platform)\n\n    init {\n        IosSelfTest.start(videoPlayer, playerScope)\n    }\n"),
          ("    KeepLayersInPlace()\n}", "    KeepLayersInPlace()\n    SelfTestSheet()\n}"))
-    edit(work / "iosApp/Piko/PikoApp.swift",
-         ("scene.requestGeometryUpdate(preferences) { _ in }", 'scene.requestGeometryUpdate(preferences) { error in print("SELFTEST geometry \\(error.localizedDescription)") }'))
     with (work / "build.gradle.kts").open("a", encoding="utf-8", newline="\n") as out:
         out.write('\n// 自测分支不跑单元测试\nsubprojects {\n    tasks.configureEach {\n'
                   '        if (name in setOf("iosSimulatorArm64Test", "linkDebugTestIosSimulatorArm64", "compileTestKotlinIosSimulatorArm64")) enabled = false\n    }\n}\n')

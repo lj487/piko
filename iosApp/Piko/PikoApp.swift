@@ -252,18 +252,37 @@ private final class PikoContainerViewController: UIViewController {
     func setOrientationMode(mode: Int32) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            let before = self.orientationModeState
             self.orientationModeState = mode
             let mask = self.resolvedOrientationMask(for: mode)
             PikoAppDelegate.orientationMask = mask
             if #available(iOS 16.0, *) {
                 self.setNeedsUpdateOfSupportedInterfaceOrientations()
                 self.view.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                if let scene = self.view.window?.windowScene {
-                    let preferences = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
-                    scene.requestGeometryUpdate(preferences) { _ in }
-                }
+                // 从横着放的片子回来：手机上先转回竖的，以后照样跟着手机转。不转的话界面一直横着，
+                // 手机锁着竖屏时转不回来，弹出的面板也照横屏摆
+                let back = mode == 0 && before == 1 && UIDevice.current.userInterfaceIdiom == .phone
+                self.requestGeometry(back ? .portrait : mask, tries: 3)
             } else {
                 UIViewController.attemptRotationToDeviceOrientation()
+            }
+        }
+    }
+
+    /// 新的方向表要等一轮才生效，马上要会被拒（“受支持的只有横屏”）：被拒了隔一会儿再要。
+    /// 播放器盖着时这个界面不在窗口里，找正在前台的那个场景。
+    @available(iOS 16.0, *)
+    private func requestGeometry(_ wanted: UIInterfaceOrientationMask, tries: Int) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.orientationModeState == 0 || wanted == self.resolvedOrientationMask(for: self.orientationModeState) else { return }
+            let scene = self.view.window?.windowScene ?? UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+            guard let scene else { return }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { [weak self] error in
+                print("Piko geometry: \(error.localizedDescription)")
+                guard tries > 1 else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.requestGeometry(wanted, tries: tries - 1) }
             }
         }
     }

@@ -5,7 +5,9 @@
 ## 步骤
 
 1. 在 `viewer-<版本>` 上做。改动写进 [VIEWER.md](VIEWER.md)，挑了原版的提交记进 [UPSTREAM.md](UPSTREAM.md)。
-2. 电脑上：`python scripts/viewer/check.py`（桌面测试和五个界面场景）。
+   版本号（用户 2026-12-02 定的）：一两处修改、按反馈改的只升第三位（1.4.1、1.4.2）；一批新功能才升中间那位。构建号每次加一，不回头。
+2. 电脑上：`python scripts/viewer/check.py`（桌面测试和五个界面场景，约十分钟；`PATH` 里要有 Python，发布说明的测试要用）。
+   小版本可以先只跑改到的测试（`gradlew :shared:desktopTest --tests ...`），过了就推上去开始编，完整的这一遍和 GitHub 同时跑；没过就取消 GitHub 上的。
 3. 推上去之前查有没有带出私人内容：电脑端仓库的 `tools/piko_privacy.py <上一版> <这一版>`，要全空。提交用 noreply 邮箱。
 4. 推上去，同时开始：
    - 包：`gh workflow run ios-ipa.yml --ref viewer-<版本> -f version=<版本> -f version-code=<构建号> -f configuration=Release`（45 到 100 分钟）。

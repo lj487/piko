@@ -87,6 +87,19 @@ internal sealed interface Editing {
 /** 电脑上的程序会读改动才能改。 */
 internal val PeopleIndex.editable: Boolean get() = edits != null && !fromFolders
 
+/** [person] 的视频里，还归在别的人物下面的（合演的）。 */
+internal fun PeopleIndex.sharedVideos(person: Person): Set<String> {
+    val others = people.filter { it.id != person.id }.flatMapTo(HashSet()) { it.videoIds }
+    return person.videoIds.filterTo(HashSet()) { it in others }
+}
+
+/** 这些视频里有几个归在不止一个人物下面。 */
+internal fun PeopleIndex.sharedCount(ids: Collection<String>): Int {
+    val owners = HashMap<String, Int>()
+    for (each in people) for (id in each.videoIds) owners[id] = (owners[id] ?: 0) + 1
+    return ids.count { (owners[it] ?: 0) > 1 }
+}
+
 /**
  * 手动改人物的各个面板。改名、归类只改索引里显示的；“移到待删除”才动网盘里的视频。
  * [onJoined] 是这个人以后不在了（并到别人那里、去掉了）；[onRemoving] 是开始移走视频。
@@ -134,7 +147,16 @@ internal fun EditPanels(
                 if (index.can(EditKind.HIDE)) {
                     add(SheetAction(Icons.Outlined.PersonOff, tr("只从人物里去掉，视频不动", "Only remove the person; keep the videos", "人物だけ外す（動画は残す）", "인물만 제거(동영상 유지)", "只從人物裡去掉，影片不動"), { onChange(Editing.HidePerson(editing.person)) }))
                 }
-                add(SheetAction(Icons.Outlined.DeleteSweep, tr("连视频一起移到待删除", "Also move the videos to _待删除", "動画も _待删除 に移動", "동영상도 _待删除로 이동", "連影片一起移到待刪除"), { onChange(Editing.RemovePerson(editing.person)) }, destructive = true))
+                // 只移只有这个人的视频，合演的留给别人
+                val own = editing.person.videoIds.size - index.sharedVideos(editing.person).size
+                add(
+                    SheetAction(
+                        Icons.Outlined.DeleteSweep,
+                        tr("连独有的视频移到待删除（$own 个）", "Also move videos only they are in to _待删除 ($own)", "本人だけの動画も _待删除 に移動（$own 件）", "본인만 나오는 동영상도 _待删除로 이동(${own}개)", "連獨有的影片移到待刪除（$own 個）"),
+                        { onChange(Editing.RemovePerson(editing.person)) },
+                        destructive = true,
+                    ),
+                )
             },
             onDismiss = close,
         )
@@ -154,10 +176,7 @@ internal fun EditPanels(
         is Editing.RemovePerson -> {
             val person = editing.person
             // 还有别的人物的视频留着，免得从别人那里一起没了
-            val shared = remember(index, person) {
-                val others = index.people.filter { it.id != person.id }.flatMapTo(HashSet()) { it.videoIds }
-                person.videoIds.filter { it in others }.toSet()
-            }
+            val shared = remember(index, person) { index.sharedVideos(person) }
             val own = person.videoIds.filter { it !in shared }
             val bytes = own.sumOf { index.files[it]?.size ?: 0L }
             PikoDialog(
@@ -191,6 +210,8 @@ internal fun EditPanels(
         }
         is Editing.Remove -> {
             val bytes = editing.files.sumOf { it.sizeBytes.coerceAtLeast(0) }
+            // 选中的里面有合演的：移走以后别人那里也没了，说一声
+            val shared = remember(index, editing) { index.sharedCount(editing.files.map { it.id }) }
             PikoDialog(
                 onDismissRequest = close,
                 title = { Text(if (editing.files.size == 1) tr("移到待删除？", "Move to _待删除?", "_待删除 に移動しますか？", "_待删除로 옮길까요?", "移到待刪除？") else tr("移走 ${editing.files.size} 个视频？", "Move ${editing.files.size} videos?", "動画 ${editing.files.size} 件を移動しますか？", "동영상 ${editing.files.size}개를 옮길까요?", "移走 ${editing.files.size} 個影片？")) },
@@ -202,6 +223,12 @@ internal fun EditPanels(
                             "${if (editing.files.size == 1) editing.files.first().name else "動画 ${editing.files.size} 件"}（${bytes.toReadableSize()}）と字幕を _待删除 に移動します。完全には削除されません。",
                             "${if (editing.files.size == 1) editing.files.first().name else "동영상 ${editing.files.size}개"}(${bytes.toReadableSize()})와 자막을 _待删除로 옮깁니다. 영구 삭제되지 않습니다.",
                             "${if (editing.files.size == 1) editing.files.first().name else "這 ${editing.files.size} 個影片"}（${bytes.toReadableSize()}）連字幕移到網盤的「_待删除」，在所有人物裡都不再列。不會永久刪除，可以在檔案裡移回來。",
+                        ) + if (shared == 0) "" else "\n\n" + tr(
+                            "其中 $shared 个还有别的人物，移走以后在他们那里也不再列。只想删这个人独有的，在选择里点「只选独有的」。",
+                            "$shared of them also belong to someone else and will be gone from there too. To delete only theirs, use “Only theirs” when selecting.",
+                            "うち $shared 件はほかの人物にも属し、そちらからも消えます。",
+                            "그중 ${shared}개는 다른 인물에도 속해 거기서도 사라집니다.",
+                            "其中 $shared 個還有別的人物，移走以後在他們那裡也不再列。只想刪這個人獨有的，在選擇裡點「只選獨有的」。",
                         ),
                     )
                 },

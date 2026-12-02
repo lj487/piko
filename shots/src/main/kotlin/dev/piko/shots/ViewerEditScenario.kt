@@ -136,14 +136,18 @@ internal fun verifyViewerEdit() {
                 shot("13-select")
                 app.click("移到待删除")
                 check(app.pumpUntil { app.hasText("移到待删除？") }) { app.texts() }
+                check(app.texts().any { "其中 1 个还有别的人物" in it }) { "没有说选中的有合演的：${app.texts()}" }
                 app.semanticsClick("取消")
+                // 只选独有的：Clip 2、Clip 3 都还有别的人物，一个也不选
+                app.click("只选独有的")
+                check(app.pumpUntil { app.hasText("已选 0 个") }) { app.texts() }
                 app.click("返回")
-                check(app.pumpUntil { app.hasText("Person B") && !app.hasText("已选 1 个") }) { app.texts() }
+                check(app.pumpUntil { app.hasText("Person B") && !app.hasText("已选 0 个") }) { app.texts() }
 
                 app.click("改名、归类")
                 check(app.pumpUntil { app.hasText("删除人物…") }) { app.texts() }
                 app.click("删除人物…", topmost = true)
-                check(app.pumpUntil { app.hasText("只从人物里去掉，视频不动") && app.hasText("连视频一起移到待删除") }) { app.texts() }
+                check(app.pumpUntil { app.hasText("只从人物里去掉，视频不动") && app.hasText("连独有的视频移到待删除（0 个）") }) { app.texts() }
                 shot("14-drop")
                 app.click("只从人物里去掉，视频不动", topmost = true)
                 check(app.pumpUntil { app.hasText("去掉「Person B」？") }) { app.texts() }
@@ -159,15 +163,15 @@ internal fun verifyViewerEdit() {
                 app.click("改名、归类")
                 check(app.pumpUntil { app.hasText("删除人物…") }) { app.texts() }
                 app.click("删除人物…", topmost = true)
-                check(app.pumpUntil { app.hasText("连视频一起移到待删除") }) { app.texts() }
-                app.click("连视频一起移到待删除", topmost = true)
+                check(app.pumpUntil { app.hasText("连独有的视频移到待删除（1 个）") }) { app.texts() }
+                app.click("连独有的视频移到待删除（1 个）", topmost = true)
                 check(app.pumpUntil { app.hasText("移走 1 个视频？") }) { app.texts() }
                 shot("16-all")
                 app.semanticsClick("移到待删除")
                 check(app.pumpUntil { env.server.children(bin.id).size == 2 && app.hasText("找人物") && !app.hasText("Unnamed 3") }) { app.texts() }
                 shot("17-end")
             }
-            println("看片版改人物：改名、归到、也算到、新人物、合并、记录、按大小排、移到待删除、选择、去掉人物、连视频移走通过，截图在 ${out.absolutePath}")
+            println("看片版改人物：改名、归到、也算到、新人物、合并、记录、按大小排、移到待删除、选择、合演的提示、只选独有的、去掉人物、连独有的视频移走通过，截图在 ${out.absolutePath}")
         } finally {
             ViewerMode.gate = null
             ViewerMode.data = null

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.PersonPin
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.SortByAlpha
 import androidx.compose.material.icons.outlined.StarOutline
@@ -135,8 +136,10 @@ fun ViewerPersonScreen(
         key = "select",
     )
     val chosen = picked
+    // 合演的：还归在别的人物下面的视频
+    val shared = remember(index, person) { if (index != null && person != null) index.sharedVideos(person) else emptySet() }
     val bar = when {
-        chosen != null -> listOf(
+        chosen != null -> listOfNotNull(
             iconBarItem(
                 icon = Icons.Outlined.SelectAll,
                 label = tr("全选", "Select all", "すべて選択", "모두 선택", "全選"),
@@ -144,6 +147,13 @@ fun ViewerPersonScreen(
                 priority = PinnedPriority,
                 key = "all",
             ),
+            iconBarItem(
+                icon = Icons.Outlined.PersonPin,
+                label = tr("只选独有的", "Only theirs", "本人だけの動画", "본인만 나오는 것", "只選獨有的"),
+                onClick = { picked = all.orEmpty().filter { it.id !in shared }.mapTo(mutableSetOf()) { it.id } },
+                priority = PinnedPriority,
+                key = "own",
+            ).takeIf { shared.isNotEmpty() },
             iconBarItem(
                 icon = Icons.Outlined.Delete,
                 label = tr("移到待删除", "Move to _待删除", "_待删除 に移動", "_待删除로 이동", "移到待刪除"),

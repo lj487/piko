@@ -15,11 +15,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,7 +33,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
@@ -258,7 +259,7 @@ private fun JobRow(job: ImportJob, onClick: () -> Unit) {
         val icon = when (job.state) {
             JobState.DONE -> Icons.Outlined.CheckCircle
             JobState.FAILED -> Icons.Outlined.ErrorOutline
-            JobState.ASKING -> Icons.Outlined.HelpOutline
+            JobState.ASKING -> Icons.AutoMirrored.Outlined.HelpOutline
             else -> Icons.Outlined.CloudDownload
         }
         Icon(icon, contentDescription = null, tint = if (job.state == JobState.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -302,19 +303,19 @@ private fun JobDialog(job: ImportJob, onDismiss: () -> Unit, onRetry: () -> Unit
 
 @Composable
 internal fun TpdbDialog(work: ViewerWork, onDismiss: () -> Unit) {
-    var text by remember { mutableStateOf("") }
+    val key = rememberTextFieldState()
     PikoDialog(
         onDismissRequest = onDismiss,
         title = { Text(tr("TPDB 密钥", "TPDB key", "TPDB キー", "TPDB 키", "TPDB 密鑰")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Note(tr("填了才会给新的欧美片查出演者。只存在这台手机的钥匙串里；留空保存就是去掉。", "Needed to look up performers of new Western videos. Kept in this phone's keychain only. Save it empty to remove it.", "新しい欧米作品の出演者を調べるために使います。この端末のキーチェーンにのみ保存します。", "새 서양 동영상의 출연자를 찾는 데 씁니다. 이 기기의 키체인에만 저장됩니다.", "填了才會給新的歐美片查出演者。只存在這台手機的鑰匙圈裡；留空儲存就是去掉。"))
-                OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(tr("密钥", "Key", "キー", "키", "密鑰")) }, modifier = Modifier.fillMaxWidth())
+                OutlinedSecureTextField(state = key, label = { Text(tr("密钥", "Key", "キー", "키", "密鑰")) }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
             PikoDialogConfirm(tr("保存", "Save", "保存", "저장", "儲存"), onClick = {
-                work.setTpdbKey(text)
+                work.setTpdbKey(key.text.toString())
                 onDismiss()
             })
         },

@@ -13,10 +13,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBox
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.MergeType
+import androidx.compose.material.icons.automirrored.outlined.MergeType
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PersonOff
@@ -117,7 +117,7 @@ internal fun EditPanels(
             metaParts = listOf(tr("${editing.person.videoIds.size} 个视频", "${editing.person.videoIds.size} videos", "動画 ${editing.person.videoIds.size} 件", "동영상 ${editing.person.videoIds.size}개", "${editing.person.videoIds.size} 個影片")),
             actions = listOf(
                 SheetAction(Icons.Outlined.Edit, tr("改名", "Rename", "名前を変更", "이름 변경", "改名"), { onChange(Editing.Rename(editing.person)) }),
-                SheetAction(Icons.Outlined.MergeType, tr("并到另一个人", "Merge into someone else", "別の人物に統合", "다른 인물에 합치기", "併到另一個人"), { onChange(Editing.Join(editing.person)) }),
+                SheetAction(Icons.AutoMirrored.Outlined.MergeType, tr("并到另一个人", "Merge into someone else", "別の人物に統合", "다른 인물에 합치기", "併到另一個人"), { onChange(Editing.Join(editing.person)) }),
             ) + listOfNotNull(
                 portraitAction { onChange(Editing.Portrait(editing.person)) }.takeIf { data.canChangePortrait(index) },
             ) + listOf(
@@ -254,7 +254,7 @@ internal fun EditPanels(
             headerIcon = { Icon(Icons.Outlined.Videocam, contentDescription = null, modifier = Modifier.padding(8.dp)) },
             actions = buildList {
                 val from = editing.from
-                if (index.editable) add(SheetAction(Icons.Outlined.DriveFileMove, tr("归到另一个人", "Move to another person", "別の人物に移す", "다른 인물로 옮기기", "歸到另一個人"), { onChange(Editing.Put(editing.file, from, move = true)) }))
+                if (index.editable) add(SheetAction(Icons.AutoMirrored.Outlined.DriveFileMove, tr("归到另一个人", "Move to another person", "別の人物に移す", "다른 인물로 옮기기", "歸到另一個人"), { onChange(Editing.Put(editing.file, from, move = true)) }))
                 if (from != null) {
                     add(SheetAction(Icons.Outlined.PersonAdd, tr("也算到另一个人", "Also list under another person", "別の人物にも追加", "다른 인물에도 추가", "也算到另一個人"), { onChange(Editing.Put(editing.file, from, move = false)) }))
                     add(SheetAction(Icons.Outlined.PersonRemove, tr("从「${from.name}」拿掉", "Remove from “${from.name}”", "「${from.name}」から外す", "'${from.name}'에서 빼기", "從「${from.name}」拿掉"), {

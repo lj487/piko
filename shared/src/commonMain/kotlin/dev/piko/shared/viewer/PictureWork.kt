@@ -51,6 +51,10 @@ class PictureWork internal constructor(
     private val pictureState = MutableStateFlow(PictureProgress())
     val state: StateFlow<PictureProgress> = pictureState.asStateFlow()
     val canMake: Boolean get() = context.tools != null
+    /** 这一轮做大头照用的认脸模型（130 MB）：要用时读一次，这一轮做完放掉。 */
+    private var reader: FaceReader? = null
+    private var readerAsked = false
+
     private val saved = KeptState(context.kept, SavedPictures.serializer(), SavedPictures(version = SAVED_VERSION), "pictures") { it.copy(later = it.later.filterValues { until -> until > context.now() / 1000 }) }
 
     /** 返回是不是从旧的一份升上来的。 */
@@ -120,6 +124,8 @@ class PictureWork internal constructor(
         } catch (e: Exception) {
             context.note(e)
         } finally {
+            reader = null
+            readerAsked = false
             pictureState.update { it.copy(running = false) }
         }
         if (pictureState.value.made > 0) onMade()
@@ -173,7 +179,11 @@ class PictureWork internal constructor(
 
     /** 片子里和 [photo] 最像的一张脸。没有模型、不够像、分不出是谁都为 null。 */
     private suspend fun headLike(tools: PictureTools, photo: Picture, videos: List<FreshVideo>): ByteArray? {
-        val reader = faceReader() ?: return null
+        if (!readerAsked) {
+            readerAsked = true
+            reader = faceReader()
+        }
+        val reader = reader ?: return null
         val wanted = photo.pixels()?.let { reader.read(it) }?.firstOrNull()?.vector ?: return null
         val seen = mutableListOf<LikeFace>()
         for (video in videos.take(HEAD_VIDEOS)) {

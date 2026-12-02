@@ -129,7 +129,7 @@ suspend fun PictureTools.posterOf(url: String): ByteArray? {
             } else {
                 picture.close()
             }
-            if (best?.goodEnough() == true) break
+            if (best.goodEnough()) break
         }
         return best?.poster()
     } finally {

@@ -46,6 +46,8 @@ data class ViewerChoices(
     val faceMatch: FaceMatch = FaceMatch.NORMAL,
     /** 重新获取头像：要多正的脸。 */
     val faceAngle: FaceAngle = FaceAngle.SLIGHT,
+    /** 回到应用时看剪贴板里有没有新复制的磁力链接，有就问要不要下载。 */
+    val clipboard: Boolean = true,
 )
 
 /** 默认清晰度可以选的。 */
@@ -108,6 +110,7 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("writes", choices.writes.name)
     put("faceMatch", choices.faceMatch.name)
     put("faceAngle", choices.faceAngle.name)
+    put("clipboard", choices.clipboard)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -135,5 +138,6 @@ internal fun parseChoices(text: String): ViewerChoices? {
         writes = ViewerWrites.entries.firstOrNull { it.name == word("writes") } ?: defaults.writes,
         faceMatch = FaceMatch.entries.firstOrNull { it.name == word("faceMatch") } ?: defaults.faceMatch,
         faceAngle = FaceAngle.entries.firstOrNull { it.name == word("faceAngle") } ?: defaults.faceAngle,
+        clipboard = word("clipboard").toBooleanStrictOrNull() ?: defaults.clipboard,
     )
 }

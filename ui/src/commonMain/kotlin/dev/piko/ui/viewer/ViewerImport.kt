@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -22,6 +23,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,13 +32,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.viewer.ViewerInbox
+import dev.piko.shared.viewer.ViewerSettings
 import dev.piko.shared.viewer.ViewerWork
 import dev.piko.shared.viewer.imports.Answer
 import dev.piko.shared.viewer.imports.CloudItem
@@ -44,23 +50,42 @@ import dev.piko.shared.viewer.imports.ImportJob
 import dev.piko.shared.viewer.imports.ImportOrganizer
 import dev.piko.shared.viewer.imports.ImportProblem
 import dev.piko.shared.viewer.imports.JobState
+import dev.piko.shared.viewer.imports.PickedLinks
 import dev.piko.shared.viewer.imports.findMagnets
+import dev.piko.shared.viewer.imports.magnetHash
+import dev.piko.shared.viewer.imports.magnetName
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.PikoDialog
 import dev.piko.ui.components.PikoDialogConfirm
 import dev.piko.ui.components.PikoSheet
+import dev.piko.ui.platform.LocalPikoPlatform
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val TICK = 30_000L
+private const val SHOWN = 6
 
-/** 应用开着时，下载的进度和整理隔一会儿看一次；要问的弹出来；别处送来的磁力问一句再提交。 */
+/** 应用开着时，下载的进度和整理隔一会儿看一次；要问的弹出来；别处送来的、复制了的磁力问一句再提交。 */
 @Composable
-internal fun WorkHost(work: ViewerWork) {
+internal fun WorkHost(work: ViewerWork, settings: ViewerSettings) {
     val services = LocalPikoServices.current
+    val platform = LocalPikoPlatform.current
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
     val incoming by ViewerInbox.waiting.collectAsStateWithLifecycle()
     val wrong by ViewerInbox.problem.collectAsStateWithLifecycle()
+    val choices by settings.flow.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // 回到应用时看剪贴板：换过内容、里面有没问过也没交过的磁力，就问要不要下载
+    LaunchedEffect(lifecycle, platform, choices.clipboard) {
+        if (!choices.clipboard) return@LaunchedEffect
+        lifecycle.currentStateFlow.collect { state ->
+            if (state != Lifecycle.State.RESUMED) return@collect
+            val text = platform.changedClipboardText() ?: return@collect
+            val known = work.imports.flow.value.mapTo(HashSet()) { magnetHash(it.magnet).ifEmpty { it.magnet } }
+            ViewerInbox.offerCopied(text, known)
+        }
+    }
     LaunchedEffect(work) {
         while (true) {
             if (work.imports.waiting) work.detached { work.imports.tick() }
@@ -79,7 +104,13 @@ internal fun WorkHost(work: ViewerWork) {
         PikoDialog(
             onDismissRequest = { ViewerInbox.clear() },
             title = { Text(tr("导入 ${incoming.size} 个下载？", "Import ${incoming.size} downloads?", "${incoming.size} 件を取り込みますか？", "${incoming.size}개를 가져올까요?", "匯入 ${incoming.size} 個下載？")) },
-            text = { Text(tr("交给 PikPak 下载，手机关了也继续；下好以后打开应用会自动整理。", "PikPak downloads them, also when the phone is off. They are sorted when the app is opened.", "PikPak がダウンロードし、アプリを開くと整理します。", "PikPak이 내려받고 앱을 열면 정리합니다.", "交給 PikPak 下載，手機關了也繼續；下好以後打開應用會自動整理。")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val names = incoming.map { link -> magnetName(link).ifEmpty { magnetHash(link).take(16) } }
+                    Text(names.take(SHOWN).joinToString("\n") + if (names.size > SHOWN) "\n…" else "", style = MaterialTheme.typography.bodySmall)
+                    Text(tr("交给 PikPak 下载，手机关了也继续；下好以后打开应用会自动整理。", "PikPak downloads them, also when the phone is off. They are sorted when the app is opened.", "PikPak がダウンロードし、アプリを開くと整理します。", "PikPak이 내려받고 앱을 열면 정리합니다.", "交給 PikPak 下載，手機關了也繼續；下好以後打開應用會自動整理。"))
+                }
+            },
             confirmButton = {
                 PikoDialogConfirm(tr("导入", "Import", "取り込む", "가져오기", "匯入"), onClick = {
                     ViewerInbox.clear()
@@ -113,6 +144,16 @@ private suspend fun submit(work: ViewerWork, magnets: List<String>): Pair<Boolea
     false to (e.errorDescription ?: tr("没提交成", "Not submitted", "送信できませんでした", "제출하지 못했습니다", "沒提交成"))
 } catch (_: Exception) {
     false to tr("没提交成，稍后再试", "Not submitted. Try again later", "送信できませんでした", "제출하지 못했습니다", "沒提交成，稍後再試")
+}
+
+/** 挑完文件说给人听的话。 */
+private fun pickedText(got: PickedLinks): String {
+    val bad = got.bad.take(3).joinToString("、") + if (got.bad.size > 3) "…" else ""
+    return when {
+        got.magnets.isEmpty() -> tr("选的文件里没有种子或磁力链接：$bad", "No torrents or magnet links found: $bad", "トレントやマグネットがありません：$bad", "토렌트나 마그넷이 없습니다: $bad", "選的檔案裡沒有種子或磁力連結：$bad")
+        got.bad.isEmpty() -> tr("读出 ${got.magnets.size} 个，点提交", "${got.magnets.size} found, tap Submit", "${got.magnets.size} 件、送信をタップ", "${got.magnets.size}개, 제출을 누르세요", "讀出 ${got.magnets.size} 個，點提交")
+        else -> tr("读出 ${got.magnets.size} 个，点提交；${got.bad.size} 个读不出：$bad", "${got.magnets.size} found; ${got.bad.size} unreadable: $bad", "${got.magnets.size} 件、読めない ${got.bad.size} 件：$bad", "${got.magnets.size}개, 읽지 못함 ${got.bad.size}개: $bad", "讀出 ${got.magnets.size} 個，點提交；${got.bad.size} 個讀不出：$bad")
+    }
 }
 
 /** 时长、分辨率、大小，不知道的不写。 */
@@ -178,6 +219,8 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
     var text by remember { mutableStateOf("") }
     var opened by remember { mutableStateOf<String?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val magnets = remember(text) { findMagnets(text) }
     val title = tr("导入整理", "Import", "取り込み", "가져오기", "匯入整理")
     LaunchedEffect(work) { work.detached { work.imports.tick() } }
@@ -206,7 +249,28 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (magnets.isEmpty()) tr("提交", "Submit", "送信", "제출", "提交") else tr("提交 ${magnets.size} 个", "Submit ${magnets.size}", "${magnets.size} 件を送信", "${magnets.size}개 제출", "提交 ${magnets.size} 個")) }
-            Note(tr("浏览器里点磁力、在“文件”里用 Piko 打开 .torrent 也可以。", "You can also tap a magnet link in the browser, or open a .torrent with Piko.", "ブラウザーのマグネットや .torrent も開けます。", "브라우저의 마그넷이나 .torrent도 열 수 있습니다.", "瀏覽器裡點磁力、在「檔案」裡用 Piko 打開 .torrent 也可以。"))
+            if (work.canPickFiles) {
+                OutlinedButton(
+                    enabled = !picking,
+                    onClick = {
+                        picking = true
+                        scope.launch {
+                            try {
+                                val got = work.pickLinks() ?: return@launch
+                                if (got.magnets.isNotEmpty()) text = listOf(text.trim(), got.magnets.joinToString("\n")).filter { it.isNotEmpty() }.joinToString("\n")
+                                services.postAppNotice(pickedText(got))
+                            } finally {
+                                picking = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Outlined.FileOpen, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                    Text(tr("选种子文件（可以多选）", "Choose torrent files", "トレントファイルを選ぶ", "토렌트 파일 선택", "選種子檔案（可以多選）"))
+                }
+            }
+            Note(tr("复制了磁力链接，回到应用会问要不要下载；浏览器里点磁力、在“文件”里用 Piko 打开 .torrent 也可以。选文件时放着磁力链接的 txt 也认。", "Copied magnet links are offered when you come back. Tapping a magnet in the browser or opening a .torrent with Piko also works; a .txt with magnet links can be chosen too.", "コピーしたマグネットは戻ったときに確認します。.torrent やマグネット入りの .txt も選べます。", "복사한 마그넷은 앱으로 돌아오면 묻습니다. .torrent나 마그넷이 든 .txt도 고를 수 있습니다.", "複製了磁力連結，回到應用會問要不要下載；瀏覽器裡點磁力、在「檔案」裡用 Piko 打開 .torrent 也可以。選檔案時放著磁力連結的 txt 也認。"))
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
             items(jobs, key = { it.id }) { job -> JobRow(job) { opened = job.id } }

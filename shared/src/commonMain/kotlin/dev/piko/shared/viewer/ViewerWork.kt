@@ -3,7 +3,10 @@ package dev.piko.shared.viewer
 import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.viewer.faces.FaceKit
+import dev.piko.shared.log.PikoLog
 import dev.piko.shared.viewer.imports.ImportJobs
+import dev.piko.shared.viewer.imports.PickedLinks
+import dev.piko.shared.viewer.imports.readPickedLinks
 import dev.piko.shared.viewer.imports.JobState
 import dev.piko.shared.viewer.imports.ImportRules
 import dev.piko.shared.viewer.imports.RuleData
@@ -12,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -115,6 +119,25 @@ class ViewerWork(
                 importNotices(before, now).forEach { (title, body) -> tell(title, body) }
                 before = now.associate { it.id to it.state }
             }
+        }
+    }
+
+    private val picker = files
+
+    /** 有没有手机的“文件”选择器。 */
+    val canPickFiles: Boolean get() = picker != null
+
+    /** 从手机的“文件”里挑种子，或者放着磁力链接的文字文件，可以多选，读成磁力链接。没挑为 null。 */
+    suspend fun pickLinks(): PickedLinks? {
+        val picker = picker ?: return null
+        val picked = picker.pick()
+        if (picked.isEmpty()) return null
+        return try {
+            withContext(Dispatchers.Default) { readPickedLinks(picked) }.also {
+                PikoLog.i("ViewerWork", "Picked ${picked.size} files: ${it.magnets.size} magnets, ${it.bad.size} unreadable")
+            }
+        } finally {
+            picker.drop(picked)
         }
     }
 

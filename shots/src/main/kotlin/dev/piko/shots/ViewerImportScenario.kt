@@ -7,6 +7,7 @@ import dev.piko.shared.viewer.Picture
 import dev.piko.shared.viewer.PictureTools
 import dev.piko.shared.viewer.ViewOnlyGate
 import dev.piko.shared.viewer.ViewerData
+import dev.piko.shared.viewer.ViewerFiles
 import dev.piko.shared.viewer.ViewerInbox
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.ViewerWeb
@@ -65,6 +66,15 @@ internal fun verifyViewerImport() {
                 override suspend fun frame(url: String, fraction: Double): Picture = FakePicture
                 override fun open(bytes: ByteArray): Picture? = null
             },
+            // 手机“文件”里挑了一个种子、一个放着磁力的 txt
+            files = object : ViewerFiles {
+                override suspend fun pick(): List<String> = listOf(
+                    File(env.dir, "picked.torrent").apply { writeBytes("d4:infod6:lengthi1e4:name5:a.mp412:piece lengthi16384e6:pieces20:${"a".repeat(20)}ee".encodeToByteArray()) }.path,
+                    File(env.dir, "links.txt").apply { writeText("magnet:?xt=urn:btih:00000000000000000000000000000000000000cc&dn=picked") }.path,
+                )
+
+                override fun drop(paths: List<String>) = Unit
+            },
         )
         ViewerMode.data = data
         try {
@@ -89,6 +99,12 @@ internal fun verifyViewerImport() {
                 check(server.offline.single().let { it.first == MAGNET && it.second == importing.id }) { server.offline }
                 check(app.pumpUntil { app.hasText("下载中 0%") }) { app.texts() }
                 shot("3-downloading")
+
+                // 选种子文件：可以多选，读出来放进框里，点了提交才交
+                app.semanticsClick("选种子文件（可以多选）")
+                check(app.pumpUntil { app.hasText("提交 2 个") }) { app.texts() }
+                shot("3b-picked")
+                check(server.offline.size == 1) { "选了文件就提交了" }
 
                 // PikPak 下好了
                 val task = server.addFolder("task", parentId = importing.id)

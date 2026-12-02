@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -66,7 +67,7 @@ fun ViewerTab(
     onOpenPane: (Screen) -> Unit,
 ) {
     val data = ViewerMode.data ?: return
-    data.work?.let { WorkHost(it) }
+    data.work?.let { WorkHost(it, data.settings) }
     when (tab) {
         MainTab.PEOPLE -> PeopleTab(data, scrollToTop, onOpenPerson)
         MainTab.RECENT -> RecentTab(data, scrollToTop, onPlay)
@@ -431,6 +432,19 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             },
             onClick = { importing = true },
             trailingIcon = null,
+        )
+        SettingsSwitchRow(
+            icon = Icons.Outlined.ContentPaste,
+            title = tr("识别复制的磁力", "Detect copied magnet links", "コピーしたマグネットを検出", "복사한 마그넷 감지", "識別複製的磁力"),
+            supporting = tr(
+                "复制磁力后回到应用会问要不要下载；不想每次点“允许粘贴”：设置 → Piko → 从其他 App 粘贴 → 允许",
+                "Asks to download copied magnet links when you come back. To stop iPhone asking to paste, allow pasting for Piko in Settings",
+                "コピーしたマグネットを戻ったときに確認します。設定で Piko のペーストを許可すると毎回の確認がなくなります",
+                "복사한 마그넷을 앱으로 돌아오면 묻습니다. 설정에서 Piko 붙여넣기를 허용하면 매번 묻지 않습니다",
+                "複製磁力後回到應用會問要不要下載；不想每次點「允許貼上」：設定 → Piko → 從其他 App 貼上 → 允許",
+            ),
+            checked = choices.clipboard,
+            onCheckedChange = { wanted -> data.settings.change { it.copy(clipboard = wanted) } },
         )
         SettingsNavigationRow(
             icon = Icons.Outlined.ContentCopy,

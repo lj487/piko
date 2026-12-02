@@ -109,6 +109,12 @@ interface PikoPlatform {
 
     fun readClipboardText(): String?
 
+    /**
+     * 剪贴板换过内容以后的文字，同一份只给一次；没换过、没有文字为 null。
+     * iPhone 读剪贴板会问用户让不让粘贴，所以先看换没换、有没有文字再读。
+     */
+    fun changedClipboardText(): String? = null
+
     fun copyToClipboard(label: String, text: String)
 
     val localFiles: LocalFileActions

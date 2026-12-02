@@ -106,6 +106,8 @@ extension PikoApp {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         if let data = try? Data(contentsOf: url) {
             IosOpenBridge.shared.openTorrent(data: data)
+        } else {
+            IosOpenBridge.shared.openFailed()
         }
     }
 }

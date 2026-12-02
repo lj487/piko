@@ -193,6 +193,13 @@ internal fun EditPanels(
                                 "「${person.name}」的 ${own.size} 個影片${if (bytes > 0) "（${bytes.toReadableSize()}）" else ""}連字幕移到網盤的「_待删除」。不會永久刪除，可以在檔案裡移回來。",
                             ),
                             if (shared.isEmpty()) null else tr("另外 ${shared.size} 个还有别的人物，视频留着。", "${shared.size} more also belong to someone else and stay.", "ほかの人物の ${shared.size} 件は残します。", "다른 인물에도 속한 ${shared.size}개는 남습니다.", "另外 ${shared.size} 個還有別的人物，影片留著。"),
+                            if (!index.can(EditKind.HIDE)) null else tr(
+                                "以后也不再列这个人：电脑从别的视频（番号、认脸）认出来也不列。可以在改动记录里撤回。",
+                                "They will not be listed again, even if the computer finds them in other videos. You can undo this in the change log.",
+                                "今後この人物は表示されません。変更履歴から元に戻せます。",
+                                "앞으로 이 인물은 표시되지 않습니다. 변경 기록에서 되돌릴 수 있습니다.",
+                                "以後也不再列這個人：電腦從別的影片（番號、認臉）認出來也不列。可以在改動記錄裡撤回。",
+                            ),
                         ).joinToString("\n\n"),
                     )
                 },
@@ -201,7 +208,8 @@ internal fun EditPanels(
                         close()
                         onJoined()
                         onRemoving()
-                        if (shared.isNotEmpty() && index.can(EditKind.HIDE)) send(EditKind.HIDE, person = person.id)
+                        // 一律告诉电脑以后不列：不然电脑从番号、认脸又把这个人认回来（用户 2026-12-03 说删掉的人又出现了）
+                        if (index.can(EditKind.HIDE)) send(EditKind.HIDE, person = person.id)
                         remove(own)
                     }, destructive = true, enabled = own.isNotEmpty())
                 },

@@ -169,9 +169,12 @@ internal fun verifyViewerEdit() {
                 shot("16-all")
                 app.semanticsClick("移到待删除")
                 check(app.pumpUntil { env.server.children(bin.id).size == 2 && app.hasText("找人物") && !app.hasText("Unnamed 3") }) { app.texts() }
+                // 删除人物一律告诉电脑以后不列，免得电脑从番号、认脸又认回来
+                check(app.pumpUntil(15_000) { sent().size == 6 }) { "删除人物没有告诉电脑：${sent()}" }
+                check(sent()[5].says("o" to "hide", "p" to "pu")) { sent() }
                 shot("17-end")
             }
-            println("看片版改人物：改名、归到、也算到、新人物、合并、记录、按大小排、移到待删除、选择、合演的提示、只选独有的、去掉人物、连独有的视频移走通过，截图在 ${out.absolutePath}")
+            println("看片版改人物：改名、归到、也算到、新人物、合并、记录、按大小排、移到待删除、选择、合演的提示、只选独有的、去掉人物、连独有的视频移走并告诉电脑不列通过，截图在 ${out.absolutePath}")
         } finally {
             ViewerMode.gate = null
             ViewerMode.data = null

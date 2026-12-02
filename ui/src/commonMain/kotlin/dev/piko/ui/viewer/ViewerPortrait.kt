@@ -15,8 +15,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -88,7 +92,15 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
     PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
         val sheet = this
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!sheet.isSideSheet) Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+            if (!sheet.isSideSheet) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, modifier = Modifier.weight(1f))
+                    // 下拉要拉一段才关，给个按钮一点就关
+                    IconButton(onClick = { sheet.hideThen {} }) {
+                        Icon(Icons.Outlined.Close, contentDescription = tr("关闭", "Close", "閉じる", "닫기", "關閉"))
+                    }
+                }
+            }
             val progress = if (busy && looked.second > 0) tr("（看了 ${looked.first}/${looked.second}）", " (${looked.first}/${looked.second} looked at)", "（${looked.first}/${looked.second}）", "(${looked.first}/${looked.second})", "（看了 ${looked.first}/${looked.second}）") else ""
             Note(
                 when {

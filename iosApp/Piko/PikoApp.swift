@@ -1,10 +1,12 @@
 import AVFoundation
+import AVKit
 import SwiftUI
 import UIKit
 import PikoKit
 
 /// 供 SwiftUI 根窗口统一裁决屏幕方向，避免子 VC 的 `supportedInterfaceOrientations` 被系统忽略。
 final class PikoAppDelegate: NSObject, UIApplicationDelegate {
+    /// 播放器和界面里要的方向（横、竖、跟着手机转）。
     static var orientationMask: UIInterfaceOrientationMask =
         UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
 
@@ -12,7 +14,22 @@ final class PikoAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
-        PikoAppDelegate.orientationMask
+        PikoAppDelegate.allowed(in: window)
+    }
+
+    /// 手机上只有盖在最上面的播放器能转，别的页面竖着；界面里明确要横屏的（原版的横屏锁）照旧。平板、车屏照旧。
+    /// 用户 2026-12-02 定的：主界面跟着转，关掉横着的播放器以后会留在横屏，弹出的面板也照横屏摆。
+    static func allowed(in window: UIWindow?) -> UIInterfaceOrientationMask {
+        guard UIDevice.current.userInterfaceIdiom == .phone, window?.windowScene?.session.role == .windowApplication else { return orientationMask }
+        if playerOnTop(in: window) { return orientationMask }
+        return orientationMask == .landscape ? .landscape : .portrait
+    }
+
+    /// 最上面（不算正在收起的）是不是播放器。
+    static func playerOnTop(in window: UIWindow?) -> Bool {
+        var top = window?.rootViewController
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        return top is PlayerScreen || top is AVPlayerViewController
     }
 }
 
@@ -171,6 +188,8 @@ private final class PikoContainerViewController: UIViewController {
         super.viewDidAppear(animated)
         view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
         IosHostBridge.shared.turned()
+        // 播放器收起来了：手机上主界面竖着（已经是该有的方向就不动）
+        if #available(iOS 16.0, *) { requestGeometry(tries: 3) }
     }
 
     /// 转完屏，弹出面板那一层要重新排一次。
@@ -208,7 +227,7 @@ private final class PikoContainerViewController: UIViewController {
     override var prefersHomeIndicatorAutoHidden: Bool { statusBarHiddenState }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        resolvedOrientationMask(for: orientationModeState)
+        PikoAppDelegate.allowed(in: view.window)
     }
 
     private func resolvedOrientationMask(for mode: Int32) -> UIInterfaceOrientationMask {
@@ -252,37 +271,36 @@ private final class PikoContainerViewController: UIViewController {
     func setOrientationMode(mode: Int32) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let before = self.orientationModeState
             self.orientationModeState = mode
             let mask = self.resolvedOrientationMask(for: mode)
             PikoAppDelegate.orientationMask = mask
             if #available(iOS 16.0, *) {
                 self.setNeedsUpdateOfSupportedInterfaceOrientations()
                 self.view.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                // 从横着放的片子回来：手机上先转回竖的，以后照样跟着手机转。不转的话界面一直横着，
-                // 手机锁着竖屏时转不回来，弹出的面板也照横屏摆
-                let back = mode == 0 && before == 1 && UIDevice.current.userInterfaceIdiom == .phone
-                self.requestGeometry(back ? .portrait : mask, tries: 3)
+                self.view.window?.rootViewController?.presentedViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                self.requestGeometry(tries: 3)
             } else {
                 UIViewController.attemptRotationToDeviceOrientation()
             }
         }
     }
 
-    /// 新的方向表要等一轮才生效，马上要会被拒（“受支持的只有横屏”）：被拒了隔一会儿再要。
+    /// 照现在该有的方向转过去：关掉播放器、放开横屏锁以后，手机上转回竖的。
+    /// 新的方向表要等一轮才生效，马上要会被拒：被拒了隔一会儿再要，每次照当时该有的重新算。
     /// 播放器盖着时这个界面不在窗口里，找正在前台的那个场景。
     @available(iOS 16.0, *)
-    private func requestGeometry(_ wanted: UIInterfaceOrientationMask, tries: Int) {
+    private func requestGeometry(tries: Int) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.orientationModeState == 0 || wanted == self.resolvedOrientationMask(for: self.orientationModeState) else { return }
+            guard let self else { return }
             let scene = self.view.window?.windowScene ?? UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
                 .first { $0.activationState == .foregroundActive }
             guard let scene else { return }
+            let wanted = PikoAppDelegate.allowed(in: scene.keyWindow ?? self.view.window)
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { [weak self] error in
                 print("Piko geometry: \(error.localizedDescription)")
                 guard tries > 1 else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.requestGeometry(wanted, tries: tries - 1) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.requestGeometry(tries: tries - 1) }
             }
         }
     }

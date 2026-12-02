@@ -131,7 +131,8 @@ internal object IosSelfTest {
         delay(800)
         turn(1, 1_100)
         report("$name-landscape")
-        turn(2, 1_100)
+        turn(0, 1_400)
+        say("unlocked window=${UIApplication.sharedApplication.keyWindow?.bounds?.useContents { "${size.width.toInt()}x${size.height.toInt()}" }}")
         report("$name-back")
         sheet = false
         delay(400)

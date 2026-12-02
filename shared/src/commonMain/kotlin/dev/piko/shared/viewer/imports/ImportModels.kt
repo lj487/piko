@@ -27,6 +27,9 @@ data class CloudItem(
 
 class AddedTask(val taskId: String, val fileId: String, val name: String)
 
+/** 一个文件现在在哪个文件夹。 */
+class Located(val parent: String, val item: CloudItem)
+
 class TaskState(val phase: String, val progress: Int, val message: String, val fileId: String, val name: String)
 
 /** 整理要用到的网盘操作。[move]、[rename]、[mkdir]、[add] 各自只放行那一个请求，见 ViewOnlyGate。 */
@@ -40,6 +43,9 @@ interface ImportCloud {
         move(ids, folderId)
         return null
     }
+
+    /** 这些文件现在各在哪；找不到、在回收站的不在里面。不会按编号查的为 null，用的地方改成列文件夹。 */
+    suspend fun locate(ids: Collection<String>): Map<String, Located>? = null
 
     /** 等这些文件到各自的文件夹，返回到了的；[doubtful] 是没发成的。 */
     suspend fun arrived(where: Map<String, String>, doubtful: Set<String>): Set<String> = where.keys

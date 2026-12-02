@@ -14,6 +14,9 @@ import kotlinx.coroutines.delay
 /** 网盘根目录里收“删除”的文件夹。看片版不建它，没有就拒绝。 */
 const val PENDING_DELETE_FOLDER = "_待删除"
 
+/** 这个路径在 `/_待删除` 里面。 */
+internal fun isPendingPath(path: String): Boolean = path == "/$PENDING_DELETE_FOLDER" || path.startsWith("/$PENDING_DELETE_FOLDER/")
+
 private val SUBTITLE_FOLDERS = setOf("字幕", "subs", "subtitles")
 
 /** 视频文件夹里放字幕的子文件夹。 */

@@ -46,4 +46,11 @@ class BackgroundTest {
         assertEquals(true to true, back.notify to back.keepAlive)
         assertEquals(false to false, parseChoices("""{"version":1}""")!!.let { it.notify to it.keepAlive })
     }
+
+    @Test
+    fun `how far the drive may be changed is kept and starts at view only`() {
+        assertEquals(ViewerWrites.VIEW, ViewerChoices().writes)
+        for (each in ViewerWrites.entries) assertEquals(each, parseChoices(choicesText(ViewerChoices(writes = each)))!!.writes)
+        assertEquals(ViewerWrites.VIEW, parseChoices("""{"version":1,"writes":"WHATEVER"}""")!!.writes)
+    }
 }

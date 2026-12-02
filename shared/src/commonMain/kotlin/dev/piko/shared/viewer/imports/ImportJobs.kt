@@ -43,6 +43,9 @@ class PikPakImportCloud(private val client: PikPakClient, private val gate: View
 
     override suspend fun arrived(where: Map<String, String>, doubtful: Set<String>): Set<String> = client.awaitMoved(where, doubtful)
 
+    override suspend fun locate(ids: Collection<String>): Map<String, Located> =
+        ids.distinct().chunked(LOCATE_BATCH).flatMap { client.batchGetFiles(it) }.filter { !it.trashed }.associate { it.id to Located(it.parentId, cloudItem(it)) }
+
     override suspend fun rename(id: String, name: String) {
         try {
             gate.permittingRename(id, name) { client.rename(id, name) }
@@ -64,6 +67,8 @@ class PikPakImportCloud(private val client: PikPakClient, private val gate: View
         task.id to TaskState(task.phase, task.progress, task.message, task.fileId, task.fileName.ifEmpty { task.name })
     }
 }
+
+private const val LOCATE_BATCH = 100
 
 internal fun cloudItem(file: FileStat): CloudItem {
     fun number(key: String) = file.params[key]?.toDoubleOrNull() ?: 0.0

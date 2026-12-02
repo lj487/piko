@@ -13,6 +13,7 @@ import io.github.nihildigit.pikpak.createFolder
 import io.github.nihildigit.pikpak.listFiles
 import io.github.nihildigit.pikpak.rename
 import io.github.nihildigit.pikpak.starFiles
+import io.github.nihildigit.pikpak.startUpload
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -395,6 +396,63 @@ class ViewOnlyGateTest {
         for (bad in listOf("a.jpg", "A".repeat(40) + ".mp4", "../" + name, "P" + "a".repeat(16) + ".jpg")) assertFailsWith<IllegalArgumentException>(bad) { gate.permittingUpload("p", bad, 1, "H") {} }
         assertFailsWith<IllegalArgumentException> { gate.permittingUpload("p", name, 3_000_000, "H") {} }
         Unit
+    }
+
+    @Test
+    fun `the SDK's own upload request passes the picture permit`() = runBlocking {
+        val cloud = Cloud(library)
+        val bytes = ByteArray(5_357) { (it * 31).toByte() }
+        val hash = gcidOf(bytes)
+        val name = "p0123456789abcdef-${hash.take(8).lowercase()}.jpg"
+        cloud.gate.permittingUpload("heads", name, bytes.size.toLong(), hash) {
+            // 回的内容是假的，读不懂也行；只要不是被闸门拦下
+            val error = runCatching { cloud.client.startUpload("heads", name, bytes.size.toLong(), hash) }.exceptionOrNull()
+            assertFalse(error is ViewOnlyException, error.toString())
+        }
+        assertTrue(cloud.writes.any { it.startsWith("POST /drive/v1/files ") && name in it }, cloud.writes.toString())
+    }
+
+    @Test
+    fun `opening the viewer's features lets them through but never what cannot be undone`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val files = "/drive/v1/files"
+        val odd = """{"kind":"drive#file","name":"x.jpg","size":"5","hash":"Z","upload_type":"UPLOAD_TYPE_RESUMABLE","parent_id":"elsewhere"}"""
+        gate.writes = ViewerWrites.LIBRARY
+        // 没在做看片版的事：照样拦
+        assertFalse(gate.ask("POST", drive, files, odd))
+        assertFalse(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"b"}}"""))
+        gate.permittingUpload("p", "A".repeat(40) + ".jpg", 5, "H") {
+            assertTrue(gate.ask("POST", drive, files, odd))
+            assertTrue(gate.ask("POST", "api-drive.example.test", files, odd))
+            assertTrue(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"b"}}"""))
+            for (path in listOf("/drive/v1/files:batchDelete", "/drive/v1/files:batchTrash", "/drive/v1/files/trash:empty", "/drive/v1/share", "/drive/v1/share/restore")) {
+                assertFalse(gate.ask("POST", drive, path, "{}"), path)
+            }
+        }
+        gate.writes = ViewerWrites.VIEW
+        gate.permittingUpload("p", "A".repeat(40) + ".jpg", 5, "H") { assertFalse(gate.ask("POST", drive, files, odd)) }
+        gate.writes = ViewerWrites.ALL
+        assertTrue(gate.ask("POST", drive, "/drive/v1/files:batchDelete", "{}"))
+        assertTrue(gate.ask("DELETE", "anything.test", "/x", null))
+        Unit
+    }
+
+    @Test
+    fun `the files page is locked unless everything is open`() {
+        val before = ViewerMode.gate
+        try {
+            ViewerMode.gate = null
+            assertFalse(ViewerMode.locked)
+            val gate = ViewOnlyGate()
+            ViewerMode.gate = gate
+            assertTrue(ViewerMode.locked)
+            gate.writes = ViewerWrites.LIBRARY
+            assertTrue(ViewerMode.locked)
+            gate.writes = ViewerWrites.ALL
+            assertFalse(ViewerMode.locked)
+        } finally {
+            ViewerMode.gate = before
+        }
     }
 
     private val edit = PeopleEdit("edit0001", 1_800_000_000, EditKind.NAME, person = "p1", name = "新名字")

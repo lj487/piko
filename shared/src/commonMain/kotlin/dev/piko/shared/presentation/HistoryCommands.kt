@@ -14,7 +14,7 @@ class HistoryCommands(private val repository: PikoDriveRepository, val session: 
         if (command is HistoryEditCommand.Remove && (command.eventIds.isEmpty() || command.eventIds.any { it.isBlank() })) return ActionAvailability.Blocked(tr("没有可移除的记录", "No records to remove", "削除できる記録がありません", "삭제할 기록이 없습니다", "沒有可移除的記錄"))
         return ActionAvailability.Available
     }
-    fun submit(command: HistoryEditCommand): HistoryCommandResult = when (val state = if (dev.piko.shared.viewer.ViewerMode.active) ActionAvailability.Blocked(dev.piko.shared.viewer.ViewerMode.REFUSED) else availability(command)) {
+    fun submit(command: HistoryEditCommand): HistoryCommandResult = when (val state = if (dev.piko.shared.viewer.ViewerMode.locked) ActionAvailability.Blocked(dev.piko.shared.viewer.ViewerMode.REFUSED) else availability(command)) {
         is ActionAvailability.Blocked -> HistoryCommandResult.Rejected(state.reason)
         ActionAvailability.Available -> session.submit(command)?.let(HistoryCommandResult::Accepted) ?: HistoryCommandResult.Rejected(tr("账号已切换，未提交操作", "Account changed; operation not submitted", "アカウントが切り替わったため、操作は送信されませんでした", "계정이 전환되어 작업을 제출하지 않았습니다", "帳號已切換，未提交操作"))
     }

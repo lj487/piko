@@ -43,6 +43,20 @@ class AlikeGroup(val kind: AlikeKind, val note: String, val at: Double, val file
     val extra: Long get() = if (kind == AlikeKind.LIVE) 0 else files.drop(1).filter { !it.locked }.sumOf { it.size }
 }
 
+/** 照现在的目录：已经不在原处（移走、删掉、改过）的文件不列，剩不到两个的组不列。 */
+internal fun AlikeReport.present(view: CatalogView): AlikeReport {
+    fun here(file: AlikeFile) = view.rows[file.id]?.let { it.name == file.name && it.size == file.size && it.hash.uppercase() == file.hash && view.pathOf(it.parent) == file.folder } == true
+    val shown = groups.mapNotNull { group ->
+        val files = group.files.filter(::here)
+        when {
+            files.size == group.files.size -> group
+            files.size >= 2 -> AlikeGroup(group.kind, group.note, group.at, files)
+            else -> null
+        }
+    }
+    return AlikeReport(updated, waiting, shown)
+}
+
 /** `/_片库/查重-<时间>.json`。[waiting] 是电脑还没比完的对数。 */
 class AlikeReport(val updated: String, val waiting: Int, val groups: List<AlikeGroup>) {
     companion object {

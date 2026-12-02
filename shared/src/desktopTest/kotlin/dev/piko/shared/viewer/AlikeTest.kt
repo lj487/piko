@@ -29,6 +29,20 @@ class AlikeTest {
     }
 
     @Test
+    fun `files moved away already are not listed, nor groups left with one`() {
+        val found = assertNotNull(report(group("same", file("a", 1), file("b", 2)), group("same", file("c", 3), file("d", 4), file("e", 5)), group("same", file("f", 6), file("g", 7))))
+        fun row(id: String, k: Int, parent: String = "amy", name: String = "$id.mp4") = CatalogRow(id, parent, name, isFolder = false, size = 1_000, hash = h(k))
+        val folders = listOf(CatalogRow("people", "", "按人物", isFolder = true), CatalogRow("amy", "people", "Amy", isFolder = true), CatalogRow("pending", "", "_待删除", isFolder = true))
+        val rows = folders + row("a", 1) + row("b", 2, parent = "pending") + row("c", 3) + row("d", 4) + row("e", 5, parent = "pending") + row("f", 6) + row("g", 7, name = "renamed.mp4")
+        val shown = found.present(CatalogView(rows.associateBy { it.id }))
+        assertEquals(listOf(listOf("c", "d")), shown.groups.map { group -> group.files.map { it.id } })
+        assertEquals(7, shown.waiting)
+        // 都还在的组原样
+        val whole = assertNotNull(report(group("same", file("c", 3), file("d", 4))))
+        assertTrue(whole.present(CatalogView(rows.associateBy { it.id })).groups.single() === whole.groups.single())
+    }
+
+    @Test
     fun `what cannot be understood is left out`() {
         assertNull(AlikeReport.parse("x"))
         assertNull(AlikeReport.parse("""{"version":2,"groups":[]}"""))

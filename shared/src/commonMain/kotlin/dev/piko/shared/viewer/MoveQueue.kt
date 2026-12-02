@@ -16,10 +16,13 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
+/** 准备好的一组：移走哪几份、留下哪几份；[handled] 是照目录已经在 `/_待删除` 里或已经没了的，不用再移。 */
+internal class Prepared(val gone: List<Copy>, val stay: List<Copy>, val handled: Int = 0)
+
 /** 查重的一组要移的：[asked] 是要移几份，[prepare] 说移走哪几份、留下哪几份；[done] 说真移走了哪些（视频的 id），没全移是为什么。 */
 internal class MoveJob(
     val asked: Int,
-    val prepare: suspend () -> Pair<List<Copy>, List<Copy>>,
+    val prepare: suspend () -> Prepared,
     val done: suspend (moved: List<String>, problem: String?) -> Unit,
 )
 
@@ -33,6 +36,8 @@ internal class MoveQueue(
     private val scope: CoroutineScope,
     private val cloud: () -> ImportCloud?,
     private val reason: (Exception) -> String,
+    /** 文件夹的路径，认不得为 null：用来看不在原处的是不是已经在 `/_待删除` 里。 */
+    private val pathOf: suspend (String) -> String? = { null },
     private val onMoved: suspend (List<String>) -> Unit = {},
 ) {
     private val lock = Mutex()
@@ -67,16 +72,19 @@ internal class MoveQueue(
         }
     }
 
-    private class Plan(val job: MoveJob, val gone: List<Copy>, val stay: List<Copy>) {
+    private class Plan(val job: MoveJob, val gone: List<Copy>, val stay: List<Copy>, val handled: Int) {
         val going = mutableListOf<Copy>()
         var problem: String? = null
+
+        /** 要移的现在已经在 `/_待删除` 里，或者已经没了：之前处理过，不用再移，也不算出错。 */
+        var absent = 0
     }
 
     private suspend fun run(batch: List<MoveJob>) {
         val plans = mutableListOf<Plan>()
         try {
             val drive = cloud() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
-            for (job in batch) plans += guarded({ Plan(job, emptyList(), emptyList()).apply { problem = it } }) { job.prepare().let { (gone, stay) -> Plan(job, gone, stay) } }
+            for (job in batch) plans += guarded({ Plan(job, emptyList(), emptyList(), 0).apply { problem = it } }) { job.prepare().let { Plan(job, it.gone, it.stay, it.handled) } }
             val seen = look(drive, plans)
             choose(plans, seen)
             val sent = send(drive, plans)
@@ -98,21 +106,44 @@ internal class MoveQueue(
         failed(reason(e))
     }
 
-    /** 要移的、要留的现在都在不在：它们的文件夹各列一次。 */
-    private suspend fun look(drive: ImportCloud, plans: List<Plan>): Map<String, Map<String, CloudItem>> = coroutineScope {
+    /** 现在看到的：[at] 是每个文件夹里有哪些；[now] 是按编号查到的每个文件现在在哪个文件夹，列文件夹时为 null。 */
+    private class Seen(val at: Map<String, Map<String, CloudItem>>, val now: Map<String, String>?)
+
+    /** 要移的、要留的现在都在不在：按编号一次查一批；网盘不会按编号查时，它们的文件夹各列一次。 */
+    private suspend fun look(drive: ImportCloud, plans: List<Plan>): Seen = coroutineScope {
+        val rows = plans.flatMap { plan -> (plan.gone + plan.stay).map { it.row } }
+        val located = drive.locate(rows.mapTo(LinkedHashSet()) { it.id })
+        // 查回来的没有指纹，比不了，还是列文件夹
+        if (located != null && rows.none { row -> located[row.id]?.let { it.item.hash.isBlank() && row.hash.isNotBlank() } == true }) {
+            val at = located.entries.groupBy({ it.value.parent }, { it.key to it.value.item }).mapValues { (_, items) -> items.toMap() }
+            return@coroutineScope Seen(at, located.mapValues { it.value.parent })
+        }
         val turn = Semaphore(LISTS)
-        plans.flatMap { plan -> (plan.gone + plan.stay).map { it.row.parent } }.distinct()
+        val at = rows.map { it.parent }.distinct()
             .map { id -> async { turn.withPermit { id to drive.list(id).associateBy { it.id } } } }.awaitAll().toMap()
+        Seen(at, null)
     }
 
-    private suspend fun choose(plans: List<Plan>, seen: Map<String, Map<String, CloudItem>>) {
+    private suspend fun choose(plans: List<Plan>, seen: Seen) {
         val away = lock.withLock { leaving.toHashSet() }
         fun here(row: CatalogRow): Boolean {
-            val item = seen[row.parent]?.get(row.id) ?: return false
+            val item = seen.at[row.parent]?.get(row.id) ?: return false
             return row.id !in away && item.name == row.name && item.size == row.size && item.hash.uppercase() == row.hash.uppercase()
+        }
+
+        /** 不在原处的：没了（删了、进了回收站），或者已经在 `/_待删除` 里。挪到别处的不算，那是变了。 */
+        suspend fun handled(row: CatalogRow): Boolean {
+            if (seen.at[row.parent]?.get(row.id) != null || row.id in away) return false
+            val now = seen.now ?: return false
+            val parent = now[row.id] ?: return true
+            return pathOf(parent)?.let(::isPendingPath) == true
         }
         for (plan in plans) {
             for (copy in plan.gone) {
+                if (handled(copy.row)) {
+                    plan.absent++
+                    continue
+                }
                 if (!here(copy.row) || plan.stay.none { here(it.row) }) continue
                 plan.going += copy
                 away += copy.row.id
@@ -172,7 +203,8 @@ internal class MoveQueue(
         for (plan in plans) {
             val moved = plan.going.map { it.row.id }.filter { it in there }
             val late = plan.going.size - moved.size
-            val changed = plan.job.asked - plan.going.size
+            // 之前已经移到 `/_待删除` 或已经没了的不算变了
+            val changed = plan.job.asked - plan.handled - plan.absent - plan.going.size
             val problem = when {
                 late > 0 -> plan.problem ?: trouble ?: "有 $late 个还没移到，过一会儿再看"
                 plan.problem != null -> plan.problem

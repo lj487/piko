@@ -40,6 +40,8 @@ data class ViewerChoices(
     val notify: Boolean = false,
     /** 后台保活：离开应用、锁屏以后放没有声音的音频，不让系统挂起。耗电。 */
     val keepAlive: Boolean = false,
+    /** 改网盘放开到哪一步。 */
+    val writes: ViewerWrites = ViewerWrites.VIEW,
 )
 
 /** 默认清晰度可以选的。 */
@@ -99,6 +101,7 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("quality", choices.quality)
     put("notify", choices.notify)
     put("keepAlive", choices.keepAlive)
+    put("writes", choices.writes.name)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -123,5 +126,6 @@ internal fun parseChoices(text: String): ViewerChoices? {
         quality = word("quality").toIntOrNull()?.takeIf { it in QUALITIES } ?: defaults.quality,
         notify = word("notify").toBooleanStrictOrNull() ?: defaults.notify,
         keepAlive = word("keepAlive").toBooleanStrictOrNull() ?: defaults.keepAlive,
+        writes = ViewerWrites.entries.firstOrNull { it.name == word("writes") } ?: defaults.writes,
     )
 }

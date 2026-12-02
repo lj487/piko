@@ -15,6 +15,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PieChart
@@ -39,6 +40,7 @@ import dev.piko.shared.viewer.QUALITIES
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.ViewerWork
+import dev.piko.shared.viewer.ViewerWrites
 import dev.piko.shared.viewer.imports.JobState
 import dev.piko.shared.viewer.player.OwnPlayer
 import dev.piko.ui.LocalPikoServices
@@ -110,6 +112,7 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
         }
         data.work?.let { WorkRows(data, it, onOpenPane) }
         SettingsGroup(tr("看片版", "Viewer", "ビューアー", "뷰어", "看片版")) {
+            WritesRow(choices.writes) { wanted -> data.settings.change { it.copy(writes = wanted) } }
             if (lock != null) {
                 SettingsSwitchRow(
                     icon = Icons.Outlined.Lock,
@@ -295,6 +298,85 @@ private fun QualityRow(quality: Int, onChange: (Int) -> Unit) {
                 }
             },
             confirmButton = { TextButton(onClick = { choosing = false }) { Text(tr("关闭", "Close", "閉じる", "닫기", "關閉")) } },
+        )
+    }
+}
+
+internal fun writesLabel(writes: ViewerWrites): String = when (writes) {
+    ViewerWrites.VIEW -> tr("看片模式", "View only", "閲覧モード", "보기 모드", "看片模式")
+    ViewerWrites.LIBRARY -> tr("放开看片版功能", "Viewer features open", "ビューアー機能を許可", "뷰어 기능 허용", "放開看片版功能")
+    ViewerWrites.ALL -> tr("完全放开", "Everything open", "すべて許可", "모두 허용", "完全放開")
+}
+
+private fun writesNote(writes: ViewerWrites): String = when (writes) {
+    ViewerWrites.VIEW -> tr(
+        "查重、导入、海报头像、删除（移到 _待删除）照常做，每个改动都逐字核对；文件页不能改网盘",
+        "Duplicates, imports, pictures and delete (to _待删除) work, each change checked exactly; the Files page cannot change the drive",
+        "重複・取り込み・画像・削除（_待删除 へ移動）は動き、変更はすべて厳密に確認。ファイル画面では変更不可",
+        "중복·가져오기·이미지·삭제(_待删除 로 이동)는 동작하며 모든 변경을 정확히 확인. 파일 화면에서는 변경 불가",
+        "查重、匯入、海報頭像、刪除（移到 _待删除）照常做，每個改動都逐字核對；檔案頁不能改網盤",
+    )
+    ViewerWrites.LIBRARY -> tr(
+        "看片版自己的功能做的时候不再逐字核对；文件页照样不能改，永久删除、清空回收站、分享照样拦",
+        "The viewer’s own features are no longer checked word by word; the Files page still cannot change the drive, and permanent delete, emptying the trash and sharing stay blocked",
+        "ビューアー自身の機能は厳密確認しません。ファイル画面は変更不可、完全削除・ごみ箱を空にする・共有は引き続きブロック",
+        "뷰어 자체 기능은 엄격히 확인하지 않습니다. 파일 화면은 변경 불가, 영구 삭제·휴지통 비우기·공유는 계속 차단",
+        "看片版自己的功能做的時候不再逐字核對；檔案頁照樣不能改，永久刪除、清空回收站、分享照樣攔",
+    )
+    ViewerWrites.ALL -> tr(
+        "和原版一样：文件页也能改名、移动、上传、分享，什么都不拦。看片版里删除仍是移到 _待删除",
+        "Like the original app: the Files page can rename, move, upload and share, nothing is blocked. Deleting in the viewer still moves to _待删除",
+        "元のアプリと同じ：ファイル画面で名前変更・移動・アップロード・共有が可能。ビューアーの削除は _待删除 へ移動",
+        "원래 앱과 같음: 파일 화면에서 이름 변경·이동·업로드·공유 가능. 뷰어의 삭제는 _待删除 로 이동",
+        "和原版一樣：檔案頁也能改名、移動、上傳、分享，什麼都不攔。看片版裡刪除仍是移到 _待删除",
+    )
+}
+
+/** 改网盘放开到哪一步：看片模式、放开看片版功能、完全放开。放开的两种要再点一次确定。 */
+@Composable
+private fun WritesRow(writes: ViewerWrites, onChange: (ViewerWrites) -> Unit) {
+    var choosing by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf<ViewerWrites?>(null) }
+    SettingsNavigationRow(
+        icon = if (writes == ViewerWrites.VIEW) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+        title = tr("改网盘", "Changing the drive", "ドライブの変更", "드라이브 변경", "改網盤") + "：" + writesLabel(writes),
+        supporting = writesNote(writes),
+        onClick = { choosing = true },
+        trailingIcon = null,
+    )
+    if (choosing) {
+        PikoDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text(tr("改网盘", "Changing the drive", "ドライブの変更", "드라이브 변경", "改網盤")) },
+            text = {
+                Column {
+                    ViewerWrites.entries.forEach { each ->
+                        TextButton(
+                            onClick = {
+                                choosing = false
+                                if (each == writes) return@TextButton
+                                if (each == ViewerWrites.VIEW) onChange(each) else asking = each
+                            },
+                        ) { Text(writesLabel(each) + if (each == writes) " ✓" else "") }
+                    }
+                    Text(tr("选了一直保持，直到再改", "Stays until you change it", "変更するまで維持されます", "다시 바꿀 때까지 유지됩니다", "選了一直保持，直到再改"))
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosing = false }) { Text(tr("关闭", "Close", "閉じる", "닫기", "關閉")) } },
+        )
+    }
+    asking?.let { wanted ->
+        PikoDialog(
+            onDismissRequest = { asking = null },
+            title = { Text(writesLabel(wanted) + "？") },
+            text = { Text(writesNote(wanted)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = null
+                    onChange(wanted)
+                }) { Text(tr("确定", "OK", "OK", "확인", "確定")) }
+            },
+            dismissButton = { TextButton(onClick = { asking = null }) { Text(tr("取消", "Cancel", "キャンセル", "취소", "取消")) } },
         )
     }
 }

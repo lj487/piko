@@ -88,7 +88,16 @@ class DuplicateWork internal constructor(
     }
 
     /** 移动攒成一批一起做，界面不等。 */
-    private val moves = MoveQueue(scope, { context.importCloud() }, context::reason, onMoved)
+    private val moves = MoveQueue(scope, { context.importCloud() }, context::reason, pathOf = ::folderPath, onMoved = onMoved)
+
+    /** 文件夹现在的路径；目录拿不到为 null。 */
+    private suspend fun folderPath(id: String): String? = try {
+        catalog.view(signedIn()).pathOf(id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 
     /** 告诉电脑的，一条一条来。 */
     private val telling = Mutex()
@@ -117,7 +126,7 @@ class DuplicateWork internal constructor(
     }
 
     /** 移走 [gone]；没移成用 [back] 列回来。 */
-    private fun jobOf(gone: List<Copy>, stay: List<Copy>, back: (DuplicateReport) -> DuplicateReport) = MoveJob(gone.size, { gone to stay }) { moved, problem ->
+    private fun jobOf(gone: List<Copy>, stay: List<Copy>, back: (DuplicateReport) -> DuplicateReport) = MoveJob(gone.size, { Prepared(gone, stay) }) { moved, problem ->
         duplicateState.update {
             it.copy(
                 report = it.report?.let { left -> if (problem != null && moved.isEmpty()) back(left) else left },
@@ -138,6 +147,18 @@ class DuplicateWork internal constructor(
             try {
                 val report = alikeFile.get(anyway = true) { throw ImportProblem("电脑写的查重结果读不懂，要更新手机上的版本") }
                 alikeState.update { it.copy(busy = false, report = report, missing = report == null) }
+                // 之前已经移走的先列着，目录拿到了再去掉；拿不到就照电脑写的列
+                val owner = context.owner
+                if (report != null && owner != null) {
+                    val present = try {
+                        report.present(catalog.view(owner))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (present != null) alikeState.update { if (it.report === report) it.copy(report = present) else it }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -161,13 +182,15 @@ class DuplicateWork internal constructor(
         moves.add(jobs)
     }
 
-    /** 这一组要移的、要留的，照现在的目录。对不上的不算。 */
-    private suspend fun copiesOf(group: AlikeGroup, leave: List<AlikeFile>): Pair<List<Copy>, List<Copy>> {
+    /** 这一组要移的、要留的，照现在的目录。对不上的不算；要移的已经在 `/_待删除` 里或已经没了，是之前处理过的。 */
+    private suspend fun copiesOf(group: AlikeGroup, leave: List<AlikeFile>): Prepared {
         val view = catalog.view(signedIn())
         val copies = copiesIn(view)
         fun copyOf(file: AlikeFile): Copy? = view.rows[file.id]
             ?.takeIf { it.name == file.name && it.size == file.size && it.hash.uppercase() == file.hash && view.pathOf(it.parent) == file.folder }?.let { copies.of(it, file.folder) }
-        return leave.mapNotNull(::copyOf) to group.files.filter { it !in leave }.mapNotNull(::copyOf)
+        fun handled(file: AlikeFile): Boolean = view.rows[file.id]?.let { row -> view.pathOf(row.parent)?.let(::isPendingPath) ?: true } ?: true
+        val gone = leave.associateWith(::copyOf)
+        return Prepared(gone.values.filterNotNull(), group.files.filter { it !in leave }.mapNotNull(::copyOf), handled = gone.count { (file, copy) -> copy == null && handled(file) })
     }
 
     private var copiesKept: Pair<CatalogView, Copies>? = null

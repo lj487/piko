@@ -3,6 +3,7 @@ package dev.piko.shared.viewer
 import dev.piko.shared.viewer.imports.CloudItem
 import dev.piko.shared.viewer.imports.FakeCloud
 import dev.piko.shared.viewer.imports.ImportCloud
+import dev.piko.shared.viewer.imports.Located
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +28,8 @@ class MoveQueueTest {
         var hold: CompletableDeferred<Unit>? = null
         var refuse: (List<String>) -> Exception? = { null }
         var missing = emptySet<String>()
-        override suspend fun list(folderId: String): List<CloudItem> = fake.list(folderId).also { listed++ }
+        val listedIds = mutableListOf<String>()
+        override suspend fun list(folderId: String): List<CloudItem> = fake.list(folderId).also { listed++; listedIds += folderId }
         override suspend fun send(ids: List<String>, folderId: String): Exception? {
             sent += ids
             refuse(ids)?.let { return it }
@@ -57,7 +59,7 @@ class MoveQueueTest {
 
     private suspend fun move(vararg jobs: Pair<List<Copy>, List<Copy>>): List<Outcome> {
         val results = jobs.map { CompletableDeferred<Outcome>() }
-        queue.add(jobs.mapIndexed { i, (leave, stay) -> MoveJob(leave.size, { leave to stay }) { moved, problem -> results[i].complete(Outcome(moved, problem)) } })
+        queue.add(jobs.mapIndexed { i, (leave, stay) -> MoveJob(leave.size, { Prepared(leave, stay) }) { moved, problem -> results[i].complete(Outcome(moved, problem)) } })
         return withTimeout(10_000) { results.map { it.await() } }
     }
 
@@ -73,6 +75,75 @@ class MoveQueueTest {
         assertEquals(40, fake.files().count { it.startsWith("/_待删除/重复/其他/Extra ") })
         assertEquals(40, fake.files().count { it.startsWith("/其他/Keep ") })
         assertEquals(40, gone.size)
+    }
+
+    /** 能按编号查的网盘。 */
+    private val byId = object : ImportCloud by cloud {
+        val asked = mutableListOf<Int>()
+        override suspend fun locate(ids: Collection<String>): Map<String, Located> {
+            asked += ids.size
+            return ids.mapNotNull { id -> fake.nodes[id]?.let { node -> id to Located(node.parent, node.item.copy(name = node.name)) } }.toMap()
+        }
+    }
+
+    private suspend fun moveById(vararg jobs: Pair<List<Copy>, List<Copy>>): List<Outcome> {
+        val mine = MoveQueue(scope, { byId }, { it.message.orEmpty() }, pathOf = { id -> fake.nodes[id]?.let { fake.pathOf(id) } })
+        val results = jobs.map { CompletableDeferred<Outcome>() }
+        mine.add(jobs.mapIndexed { i, (leave, stay) -> MoveJob(leave.size, { Prepared(leave, stay) }) { moved, problem -> results[i].complete(Outcome(moved, problem)) } })
+        return withTimeout(10_000) { results.map { it.await() } }
+    }
+
+    @Test
+    fun `a copy already in the pending folder or gone is not an error, one moved elsewhere is`() = runBlocking {
+        val keep = copy("/其他/Keep.mp4")
+        val before = copy("/其他/Before.mp4")
+        fake.move(listOf(before.row.id), fake.folder("/_待删除/重复/其他"))
+        val result = moveById(listOf(before) to listOf(keep)).single()
+        assertNull(result.problem)
+        assertEquals(emptyList(), result.moved)
+        assertTrue(cloud.sent.none { before.row.id in it })
+        // 一组里有的移过了、有的已经没了、有的没有：没移过的照样移
+        val once = copy("/其他/Once.mp4")
+        val deleted = copy("/其他/Deleted.mp4")
+        val twice = copy("/其他/Twice.mp4")
+        fake.move(listOf(once.row.id), fake.folder("/_待删除/重复/其他"))
+        fake.nodes.remove(deleted.row.id)
+        val mixed = moveById(listOf(once, deleted, twice) to listOf(keep)).single()
+        assertNull(mixed.problem)
+        assertEquals(listOf(twice.row.id), mixed.moved)
+        // 挪到库里别处的是变了：不动，说一声
+        val elsewhere = copy("/其他/Elsewhere.mp4")
+        fake.move(listOf(elsewhere.row.id), fake.folder("/按人物/Someone"))
+        assertEquals("有 1 个已经变了，没有动", moveById(listOf(elsewhere) to listOf(keep)).single().problem)
+        assertTrue("/按人物/Someone/Elsewhere.mp4" in fake.files())
+        // 列文件夹看不出去哪了：照样算变了
+        val unknown = copy("/其他/Unknown.mp4")
+        fake.move(listOf(unknown.row.id), fake.folder("/_待删除/重复/其他"))
+        assertEquals("有 1 个已经变了，没有动", move(listOf(unknown) to listOf(keep)).single().problem)
+    }
+
+    @Test
+    fun `a job prepared with copies already handled does not count them as changed`() = runBlocking {
+        val keep = copy("/其他/Keep.mp4")
+        val left = copy("/其他/Left.mp4")
+        val result = CompletableDeferred<Outcome>()
+        queue.add(listOf(MoveJob(3, { Prepared(listOf(left), listOf(keep), handled = 2) }) { moved, problem -> result.complete(Outcome(moved, problem)) }))
+        val outcome = withTimeout(10_000) { result.await() }
+        assertNull(outcome.problem)
+        assertEquals(listOf(left.row.id), outcome.moved)
+        val short = CompletableDeferred<Outcome>()
+        queue.add(listOf(MoveJob(3, { Prepared(emptyList(), listOf(keep), handled = 2) }) { moved, problem -> short.complete(Outcome(moved, problem)) }))
+        assertEquals("有 1 个已经变了，没有动", withTimeout(10_000) { short.await() }.problem)
+    }
+
+    @Test
+    fun `files are looked up by id instead of listing their folders`() = runBlocking {
+        val groups = (1..30).map { listOf(copy("/按人物/P$it/Extra.mp4")) to listOf(copy("/按人物/P$it/Keep.mp4")) }
+        val outcomes = moveById(*groups.toTypedArray())
+        assertTrue(outcomes.all { it.problem == null && it.moved.size == 1 }, outcomes.map { it.problem }.toString())
+        val sources = groups.map { it.first.single().row.parent }.toSet()
+        assertTrue(cloud.listedIds.none { it in sources }, "source folders were listed")
+        assertEquals(listOf(60), byId.asked)
     }
 
     @Test
@@ -100,10 +171,10 @@ class MoveQueueTest {
         val mine = MoveQueue(scope, { slow }, { it.message.orEmpty() })
         val first = CompletableDeferred<Outcome>()
         val second = CompletableDeferred<Outcome>()
-        mine.add(listOf(MoveJob(1, { listOf(one) to listOf(two) }) { moved, problem -> first.complete(Outcome(moved, problem)) }))
+        mine.add(listOf(MoveJob(1, { Prepared(listOf(one), listOf(two)) }) { moved, problem -> first.complete(Outcome(moved, problem)) }))
         withTimeout(10_000) { while (cloud.sent.isEmpty()) kotlinx.coroutines.delay(5) }
         kotlinx.coroutines.delay(100)
-        mine.add(listOf(MoveJob(1, { listOf(two) to listOf(one) }) { moved, problem -> second.complete(Outcome(moved, problem)) }))
+        mine.add(listOf(MoveJob(1, { Prepared(listOf(two), listOf(one)) }) { moved, problem -> second.complete(Outcome(moved, problem)) }))
         assertEquals(emptyList(), withTimeout(10_000) { second.await() }.moved)
         assertEquals(1, cloud.sent.size)
         cloud.hold?.complete(Unit)

@@ -95,6 +95,11 @@ class ViewerData(
         signedIn().sendEdit(ViewerMode.gate ?: throw ViewOnlyException(), edit)
     }
 
+    init {
+        // 改网盘放开到哪一步，跟着这个账号的设置走
+        scope.launch { settings.flow.collect { ViewerMode.gate?.writes = it.writes } }
+    }
+
     private fun signedIn(): PikPakClient = client() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
 
     /** 换了账号，或应用刚打开。 */
@@ -300,7 +305,7 @@ class ViewerData(
             appendLine("认脸 ${w.faces.state.value}")
         }
         appendLine("收藏 ${settings.flow.value.favourites.size}；观看记录 ${history.flow.value.size}；接着看 ${history.flow.value.count { it.resumable }}")
-        appendLine("开屏锁 ${if (lock == null) "没有" else if (lock.enabled) "开" else "关"}；连续播放 ${if (settings.flow.value.playNext) "开" else "关"}")
+        appendLine("开屏锁 ${if (lock == null) "没有" else if (lock.enabled) "开" else "关"}；连续播放 ${if (settings.flow.value.playNext) "开" else "关"}；改网盘 ${settings.flow.value.writes.name}")
         appendLine()
         val seen = problems.flow.value
         appendLine("这次打开以后出过的问题 ${seen.size} 个（新的在前）")

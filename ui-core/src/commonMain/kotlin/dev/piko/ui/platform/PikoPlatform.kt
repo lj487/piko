@@ -54,6 +54,9 @@ interface PikoPlatform {
     /** 仅在系统托盘可用时提供。 */
     val closeToTray: PlatformToggle? get() = null
 
+    /** 放视频用共用的播放器（PlayerScreenState）。iPhone 用自己的，设置页的播放画质、续播上次进度、硬件解码对它没用，不显示。 */
+    val usesSharedPlayer: Boolean get() = true
+
     /** 打开新视频时复用并覆盖已有独立播放窗口（桌面端）。不支持独立多播放窗口的平台为 null，设置页隐藏该项。 */
     val replacePlayerWindow: PlatformToggle? get() = null
 

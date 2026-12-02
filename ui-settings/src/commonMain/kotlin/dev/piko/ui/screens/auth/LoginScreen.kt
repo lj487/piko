@@ -997,7 +997,7 @@ private fun LoginForm(
 
             Spacer(Modifier.height(20.dp))
             Surface(
-                onClick = { platform.openUrl(PIKO_GITHUB_URL) },
+                onClick = { platform.openUrl(if (dev.piko.shared.viewer.ViewerMode.active) dev.piko.ui.screens.settings.VIEWER_REPOSITORY_URL else PIKO_GITHUB_URL) },
                 enabled = !isBusy,
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,

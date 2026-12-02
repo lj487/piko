@@ -113,7 +113,6 @@ private val ENGLISH = Regex("[A-Za-z0-9][A-Za-z0-9 _.\\-]*[A-Za-z0-9]|[A-Za-z0-9
 private val LABEL = Regex("[A-Z0-9]+")
 private const val ENDS = " -_.,;:·|~、，。"
 
-private fun String.isBlankChar(c: Char) = c.isWhitespace()
 
 /** 照电脑上 `pikpak_hub/cloudimport.py` 的函数逐个搬的，用电脑生成的答案对照过（ImportRulesTest）。改一边要改另一边。 */
 class ImportRules(val data: RuleData) {

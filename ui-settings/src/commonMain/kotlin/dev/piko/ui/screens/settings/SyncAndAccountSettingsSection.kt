@@ -57,7 +57,7 @@ internal fun hasDataSectionMatches(searchQuery: String): Boolean {
     val matchArchivePw = match("解压密码", "Archive password", "zip", "rar", "解凍パスワード", "압축 해제 비밀번호", "解壓縮密碼")
     val matchEncSync = !ViewerMode.active && services.supportsEncryptedSync &&
         match("加密同步口令", "Encrypted sync passphrase", "passphrase", "encrypt", "暗号化同期", "암호화 동기화")
-    val matchWebDav = !ViewerMode.active && isFreeAccount == false && match("WebDAV", "dav", "挂载", "播放器")
+    val matchWebDav = !ViewerMode.locked && isFreeAccount == false && match("WebDAV", "dav", "挂载", "播放器")
     val matchPrivacy = platform.appSecurity != null && match(
         "应用锁", "App lock", "锁屏", "screen off", "隐藏", "最近任务", "隐私", "安全",
         "privacy", "security", "biometric", "アプリロック", "画面オフ", "앱 잠금", "應用程式鎖",
@@ -268,7 +268,7 @@ internal fun SyncAndDataSettingsSection(
     val matchArchivePw = match("解压密码", "Archive password", "zip", "rar", "解凍パスワード", "압축 해제 비밀번호", "解壓縮密碼")
     val matchEncSync = !ViewerMode.active && services.supportsEncryptedSync &&
         match("加密同步口令", "Encrypted sync passphrase", "passphrase", "encrypt", "暗号化同期", "암호화 동기화")
-    val matchWebDav = !ViewerMode.active && isFreeAccount == false && match("WebDAV", "dav", "挂载", "播放器")
+    val matchWebDav = !ViewerMode.locked && isFreeAccount == false && match("WebDAV", "dav", "挂载", "播放器")
     val matchCredGroup = matchArchivePw || matchEncSync || matchWebDav
 
     val matchAppLock = appSecurity != null && match(

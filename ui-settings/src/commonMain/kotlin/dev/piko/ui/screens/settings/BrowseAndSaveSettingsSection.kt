@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.platform.LinkAssociation
 import dev.piko.ui.platform.LinkAssociationState
@@ -84,10 +85,10 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     val matchBlur = match("缩略图防窥", "Blur thumbnails", "spoiler", "サムネイルをぼかす", "미리 보기 흐리게", "縮圖防窺")
     val matchFoldersFirst = match("文件夹置顶", "Folders on top", "sort", "フォルダーを上部に固定", "폴더 상단 고정", "資料夾置頂")
     val matchPerFolderSort = match("各文件夹独立排序", "Sort each folder separately", "フォルダーごとに並べ替え", "폴더별 정렬", "各資料夾獨立排序")
-    val matchPlayQuality = match("播放画质", "Playback quality", "resolution", "再生画質", "재생 화질", "播放畫質")
-    val matchResumePlayback = match("续播上次进度", "从头播放", "Resume playback", "start from beginning", "前回の続きから再生", "이어서 재생", "續播上次進度")
+    val matchPlayQuality = platform.usesSharedPlayer && match("播放画质", "Playback quality", "resolution", "再生画質", "재생 화질", "播放畫質")
+    val matchResumePlayback = platform.usesSharedPlayer && match("续播上次进度", "从头播放", "Resume playback", "start from beginning", "前回の続きから再生", "이어서 재생", "續播上次進度")
     val matchReplacePlayerWindow = platform.replacePlayerWindow != null && matchesReplacePlayerWindowQuery(searchQuery)
-    val matchHwDec = match("硬件解码", "Hardware decoding", "mpv", "hwdec", "ハードウェアデコード", "하드웨어 디코딩", "硬體解碼")
+    val matchHwDec = platform.usesSharedPlayer && match("硬件解码", "Hardware decoding", "mpv", "hwdec", "ハードウェアデコード", "하드웨어 디코딩", "硬體解碼")
     val matchClipAuto = match("信息流自动续播", "Auto-extend feed clips", "clips", "feed", "フィード", "피드 클립", "資訊流自動續播")
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
     return matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort ||
@@ -101,14 +102,14 @@ internal fun hasSavingSectionMatches(searchQuery: String): Boolean {
     val platform = LocalPikoPlatform.current
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
-    val matchClipboard = match("自动检测剪贴板链接", "Detect clipboard links", "magnet", "clipboard", "クリップボード", "클립보드", "剪貼簿")
+    val matchClipboard = !ViewerMode.locked && match("自动检测剪贴板链接", "Detect clipboard links", "magnet", "clipboard", "クリップボード", "클립보드", "剪貼簿")
     val matchLinkAssoc = platform.linkAssociation != null &&
         match("磁力链接与种子文件", "Magnet links and torrent files", "torrent", "magnet", "マグネットリンク", "마그넷 링크", "磁力連結")
     val matchAppLinks = platform.openAppLinkSettings != null &&
         match("默认打开分享与深链", "Open shares and deep links by default", "deep link", "ディープリンク", "딥 링크", "深層連結")
-    val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
-    val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
-    val matchMetaTube = services.metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")
+    val matchSubtitles = !ViewerMode.locked && match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
+    val matchCleanNames = !ViewerMode.locked && match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
+    val matchMetaTube = !ViewerMode.locked && services.metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")
     return matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchMetaTube
 }
 
@@ -160,10 +161,10 @@ internal fun BrowseSettingsSection(
     val matchPerFolderSort = match("各文件夹独立排序", "Sort each folder separately", "フォルダーごとに並べ替え", "폴더별 정렬", "各資料夾獨立排序")
     val matchFilesGroup = matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort
 
-    val matchPlayQuality = match("播放画质", "Playback quality", "resolution", "再生画質", "재생 화질", "播放畫質")
-    val matchResumePlayback = match("续播上次进度", "从头播放", "Resume playback", "start from beginning", "前回の続きから再生", "이어서 재생", "續播上次進度")
+    val matchPlayQuality = platform.usesSharedPlayer && match("播放画质", "Playback quality", "resolution", "再生画質", "재생 화질", "播放畫質")
+    val matchResumePlayback = platform.usesSharedPlayer && match("续播上次进度", "从头播放", "Resume playback", "start from beginning", "前回の続きから再生", "이어서 재생", "續播上次進度")
     val matchReplacePlayerWindow = platform.replacePlayerWindow != null && matchesReplacePlayerWindowQuery(searchQuery)
-    val matchHwDec = match("硬件解码", "Hardware decoding", "mpv", "hwdec", "ハードウェアデコード", "하드웨어 디코딩", "硬體解碼")
+    val matchHwDec = platform.usesSharedPlayer && match("硬件解码", "Hardware decoding", "mpv", "hwdec", "ハードウェアデコード", "하드웨어 디코딩", "硬體解碼")
     val matchClipAuto = match("信息流自动续播", "Auto-extend feed clips", "clips", "feed", "フィード", "피드 클립", "資訊流自動續播")
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
     val matchPlayGroup = matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchClipAuto || matchExitConfirm
@@ -401,14 +402,14 @@ internal fun SavingSettingsSection(
 
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
-    val matchClipboard = match("自动检测剪贴板链接", "Detect clipboard links", "magnet", "clipboard", "クリップボード", "클립보드", "剪貼簿")
+    val matchClipboard = !ViewerMode.locked && match("自动检测剪贴板链接", "Detect clipboard links", "magnet", "clipboard", "クリップボード", "클립보드", "剪貼簿")
     val matchLinkAssoc = linkAssociation != null &&
         match("磁力链接与种子文件", "Magnet links and torrent files", "torrent", "magnet", "マグネットリンク", "마그넷 링크", "磁力連結")
     val matchAppLinks = platform.openAppLinkSettings != null &&
         match("默认打开分享与深链", "Open shares and deep links by default", "deep link", "ディープリンク", "딥 링크", "深層連結")
-    val matchSubtitles = match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
-    val matchCleanNames = match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
-    val matchMetaTube = metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")
+    val matchSubtitles = !ViewerMode.locked && match("保存配套字幕", "Save matching subtitles", "subtitle", "字幕", "자막")
+    val matchCleanNames = !ViewerMode.locked && match("自动修正名称", "Clean names automatically", "rename", "名前を自動修正", "이름 자동 수정", "自動修正名稱")
+    val matchMetaTube = !ViewerMode.locked && metaTube != null && match("MetaTube", "番号", "catalog", "刮削", "作品番号", "품번")
 
     if (matchClipboard || matchLinkAssoc || matchAppLinks || matchSubtitles || matchCleanNames || matchMetaTube) {
         SettingsSectionBlock(

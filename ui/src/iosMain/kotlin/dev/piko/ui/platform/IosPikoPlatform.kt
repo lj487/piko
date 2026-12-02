@@ -158,6 +158,9 @@ class IosPikoPlatform(
     // App Store / 侧载管更新，应用自己既不下载也不替换包
     override val updater: AppUpdateService? = null
 
+    // 放视频用系统播放器或看片版自己的，不用共用的那套
+    override val usesSharedPlayer: Boolean = false
+
     // iOS 没有 Monet 那样的整套取色，外观走内置主题
     override val supportsDynamicColor: Boolean = false
 

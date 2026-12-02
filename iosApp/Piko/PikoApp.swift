@@ -75,7 +75,6 @@ struct PikoApp: App {
     @StateObject private var hostState = PikoHostUiState()
 
     init() {
-        IosAiSubtitleBridge.shared.registerDecoder(decoder: IosNativeAiSubtitleDecoder())
         IosCarPlaybackBridge.shared.register(delegate: CarPlayback())
         IosPlayerBridge.shared.register(maker: PlayerMaker())
         if #available(iOS 17.0, *) { IosAssetBridge.shared.mimeKey = AVURLAssetOverrideMIMETypeKey }

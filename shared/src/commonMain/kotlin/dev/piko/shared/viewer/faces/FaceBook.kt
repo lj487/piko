@@ -34,6 +34,13 @@ class FaceBook(val since: String, val sure: Double, val maybe: Double, val gap: 
         return who?.takeIf { best >= maybe && best - second >= gap }?.let { it to best }
     }
 
+    /** 加上手机上自己选的样脸（[extra]：人物 id → 名字、向量）；电脑已经有这个人的用电脑的。 */
+    fun withSamples(extra: Map<String, Pair<String, FloatArray>>): FaceBook {
+        val known = people.mapTo(HashSet()) { it.id }
+        val more = extra.filterKeys { it !in known }.map { (id, sample) -> KnownFace(id, sample.first, sample.second) }
+        return if (more.isEmpty()) this else FaceBook(since, sure, maybe, gap, people + more)
+    }
+
     /** 有没有这个人的样脸。 */
     fun knows(id: String): Boolean = people.any { it.id == id }
 

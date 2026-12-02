@@ -40,12 +40,22 @@ fun freshVideos(
 ): List<FreshVideo> {
     val known = index.people.flatMapTo(HashSet()) { it.videoIds }.also { it += index.recent }
     val from = dayBefore(index.updated) ?: return emptyList()
+    val ids = index.people.mapTo(HashSet()) { it.id }
+    val names = index.people.mapTo(HashSet()) { it.name }
+    // 电脑去掉了的人：新视频也不再把他认回来
+    val hidden = index.edits.orEmpty().filter { it.kind == EditKind.HIDE && it.state == DoneEdit.State.OK }.mapTo(HashSet()) { it.from }
     val subs by lazy { catalog.subtitles.groupBy({ it.second }, { it.first.name.lowercase() }) }
-    return catalog.videos.filter { (row, _) -> row.id !in known && row.created.take(10) >= from }.map { (row, path) ->
+    return catalog.videos.filter { (row, _) -> row.id !in known }.mapNotNull { (row, path) ->
+        val recent = row.created.take(10) >= from
         val owner = personOfFolder(path)
         val root = "/" + path.split('/')[1]
+        // 旧的只要归不到已有的人就不用算番号：大多是没有人物、本来就不在索引里的
+        if (!recent && owner == null && root != JAV_ROOT && root != STUDIO_ROOT) return@mapNotNull null
         val code = if (root == JAV_ROOT) rules?.javName(stemOf(row.name))?.code else null
-        val people = listOfNotNull(owner) + code?.let(actorsOf).orEmpty() + (if (root == STUDIO_ROOT) performersOf(row).orEmpty() else emptyList())
+        val found = (listOfNotNull(owner) + code?.let(actorsOf).orEmpty() + (if (root == STUDIO_ROOT) performersOf(row).orEmpty() else emptyList())).distinct().filter { it !in hidden }
+        // 电脑不开时挪进来的旧视频也算：只归到已有的人，去掉了、并走了的人不会被它认回来，没人物的旧视频照旧不算
+        val people = if (recent) found else found.filter { personIdOf(it) in ids || it in names }
+        if (!recent && people.isEmpty()) return@mapNotNull null
         val kind = when (root) {
             JAV_ROOT -> PersonKind.CODE
             STUDIO_ROOT -> PersonKind.WESTERN
@@ -53,8 +63,23 @@ fun freshVideos(
         }
         val prefix = stemOf(row.name).lowercase() + "."
         val subtitled = listOf(path, "$path/字幕").any { subs[it].orEmpty().any { name -> name.startsWith(prefix) } }
-        FreshVideo(row, path, people.distinct(), kind, subtitled)
+        FreshVideo(row, path, people, kind, subtitled)
     }
+}
+
+/**
+ * 照网盘现在的目录：索引里已经不在片库里的视频（删了、移到 _待删除、移出片库）不列，没剩视频的人不列。
+ * 电脑多久没重新整理都对，不靠手机记的那几天。目录还是空的（没列出来）就不动。
+ */
+fun PeopleIndex.present(catalog: CatalogView): PeopleIndex {
+    if (fromFolders) return this
+    val here = catalog.videos.mapTo(HashSet()) { it.first.id }
+    if (here.isEmpty()) return this
+    val gone = HashSet<String>()
+    for (person in people) person.videoIds.filterTo(gone) { it !in here }
+    recent.filterTo(gone) { it !in here }
+    if (gone.isEmpty()) return this
+    return without(gone).changed(files = files - gone, subtitled = subtitled?.minus(gone))
 }
 
 /** 还要去查出演者的番号。 */

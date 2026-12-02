@@ -100,6 +100,7 @@ class ViewerWork(
             copies.open(account)
             val upgraded = pictures.open(account)
             faces.open(account, again = upgraded)
+            phoneIndex.open(account)
         }
     }
 
@@ -149,10 +150,27 @@ class ViewerWork(
             }
             learned = askTpdb() || learned
             if (learned) show(index, view, rules)
+            publish(index)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             context.note(e)
+        }
+    }
+
+    /** 电脑长期不开时把手机整理好的写回网盘（见 PhoneIndex.kt）；不挡着别的，出错只记一笔。 */
+    private val phoneIndex = PhoneIndexWriter(context)
+
+    private fun publish(plain: PeopleIndex) {
+        context.scope.launch(Dispatchers.Default) {
+            try {
+                val grown = context.people.grown() ?: return@launch
+                ViewerBusy.holding { phoneIndex.maybe(plain, grown, context.people.baseText()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                context.note(e)
+            }
         }
     }
 
@@ -168,7 +186,7 @@ class ViewerWork(
         val dress = pictures.dressing(index, view)
         val found = fresh
         val recognised = view.videos.mapNotNull { (row, _) -> faces.recognised(row.hash).takeIf { it.isNotEmpty() }?.let { row to it } }
-        context.people.grow { plain -> dress(plain.growing(found).recognised(recognised)) }
+        context.people.grow { plain -> dress(plain.present(view).growing(found).recognised(recognised)) }
     }
 
     private suspend fun loadCasts(): Map<String, SavedCast> = castLock.withLock {

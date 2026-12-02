@@ -32,6 +32,10 @@ data class FaceProgress(
     val missing: Boolean = false,
 )
 
+/** 手机上选定的样脸。 */
+@Serializable
+internal data class SavedSample(val name: String, val vector: List<Float>)
+
 @Serializable
 internal data class SavedFace(
     val at: Long,
@@ -66,7 +70,18 @@ class FaceWork internal constructor(
     private var lookedAt = 0L
 
     /** [again] 时以前没看成的都再看。 */
+    /** 在换头像里选定的那张脸：人物 id → 名字和向量。电脑的样脸里没有这个人时用它认，只在这台手机上。 */
+    private val samples = KeptState(context.kept, MapSerializer(String.serializer(), SavedSample.serializer()), emptyMap(), "samples")
+
+    private fun extraSamples(): Map<String, Pair<String, FloatArray>> = samples.value.mapValues { (_, sample) -> sample.name to sample.vector.toFloatArray() }
+
+    /** 记下选定的头像当这个人的样脸。 */
+    fun remember(person: String, name: String, vector: FloatArray) {
+        context.scope.launch { samples.change { it + (person to SavedSample(name, vector.toList())) } }
+    }
+
     internal suspend fun open(account: String, again: Boolean) {
+        samples.open(account)
         seen.open(account) { known -> if (again) known.filterValues { !it.failed } else known }
         faceState.value = FaceProgress()
         there = null
@@ -90,7 +105,7 @@ class FaceWork internal constructor(
         try {
             val owner = context.owner ?: return
             val files = files(asked) ?: return
-            val book = book ?: return
+            val book = (book ?: return).withSamples(extraSamples())
             val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
             val todo = strangers(index, context.catalog.view(owner), book)
             faceState.update { it.copy(known = book.people.size, waiting = todo.size, checked = seen.value.size, found = seen.value.count { s -> s.value.people.isNotEmpty() }, missing = false) }
@@ -188,7 +203,7 @@ class FaceWork internal constructor(
     }
 
     /** 电脑写的样脸；网盘里还没有为 null。 */
-    internal suspend fun book(): FaceBook? = files(asked = false)?.let { book }
+    internal suspend fun book(): FaceBook? = files(asked = false)?.let { book }?.withSamples(extraSamples())
 
     /** 认出来的：视频指纹 → 人物 id。 */
     internal fun recognised(hash: String): List<String> = seen.value[hash]?.people.orEmpty()

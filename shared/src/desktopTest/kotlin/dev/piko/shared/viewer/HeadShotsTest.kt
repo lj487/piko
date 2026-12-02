@@ -116,6 +116,17 @@ class HeadShotsTest {
     }
 
     @Test
+    fun `a chosen portrait stands in for people the computer has no sample of`() {
+        val book = FaceBook("2026-12-01", sure = 0.62, maybe = 0.54, gap = 0.06, people = listOf(KnownFace("pa", "A", vector(0))))
+        val more = book.withSamples(mapOf("pb" to ("B" to vector(5)), "pa" to ("A" to vector(7))))
+        assertEquals(listOf("pa", "pb"), more.people.map { it.id })
+        // 电脑有的用电脑的
+        assertTrue(more.people.first().vector.contentEquals(vector(0)))
+        assertEquals(FaceMatch.STRICT, more.levelOf("pb", vector(5)))
+        assertTrue(book.withSamples(emptyMap()) === book)
+    }
+
+    @Test
     fun `a recognised face is cut from the face under it, never a neighbour`() {
         val shot = Shot(listOf(face(0.2, 200.0), face(0.7, 200.0), face(0.9, 30.0)))
         assertNotEquals(null, shot.faceShot(1_300.0, 1_400.0))

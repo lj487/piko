@@ -201,13 +201,46 @@ class CatalogTest {
     }
 
     @Test
-    fun `what the index has, and what is older, is not new`() {
+    fun `what the index has is not new, and old videos only join people who are there`() {
         val old = base.map { if (it.id == "a1") it.copy(createdTime = "2026-11-20T00:00:00") else it }
-        assertEquals(setOf("d1", "k1"), fresh(old).map { it.row.id }.toSet())
+        // 电脑不开时把旧视频挪进 Amy 的文件夹：Amy 在索引里，照样算进去
+        assertEquals(setOf("a1", "d1", "k1"), fresh(old).map { it.row.id }.toSet())
+        assertEquals(listOf("Amy"), fresh(old).single { it.row.id == "a1" }.people)
+        // 旧的放在索引里没有的人的文件夹：不凭它变出一个人来（去掉了、并走了的人也就不会回来）
+        val stranger = old + listOf(folder("zed", "Zed", "people"), file("z1", "z1.mp4", "zed", created = "2026-11-01T00:00:00"))
+        assertTrue(fresh(stranger).none { it.row.id == "z1" })
+        // 新的在新人的文件夹：照旧是个新人物
+        val newcomer = old + listOf(folder("zed", "Zed", "people"), file("z2", "z2.mp4", "zed", created = "2026-12-01T09:00:00"))
+        assertEquals(listOf("Zed"), fresh(newcomer).single { it.row.id == "z2" }.people)
         val listed = PeopleIndex(index.people, updated = index.updated, recent = listOf("a1", "d1"))
         assertEquals(setOf("k1"), freshVideos(listed, view(), rules, { null }, { null }).map { it.row.id }.toSet())
         assertEquals(emptyList(), freshVideos(PeopleIndex(emptyList(), updated = "odd"), view(), rules, { null }, { null }))
         assertEquals("2026-11-28", dayBefore("20261201-102155"))
+    }
+
+    @Test
+    fun `someone the computer took out is not brought back by a new video`() {
+        val took = PeopleIndex(index.people, updated = index.updated, edits = listOf(DoneEdit("e1", 0, EditKind.HIDE, "Zed", "", "", DoneEdit.State.OK)))
+        val files = base + listOf(folder("zed", "Zed", "people"), file("z2", "z2.mp4", "zed", created = "2026-12-01T09:00:00"))
+        assertEquals(emptyList(), freshVideos(took, view(files), rules, { null }, { null }).single { it.row.id == "z2" }.people)
+    }
+
+    @Test
+    fun `videos no longer in the library are not listed, nor people left without any`() {
+        val stale = PeopleIndex(
+            listOf(Person("p1", "Amy", "", listOf("a1", "t1"), kinds = setOf(PersonKind.PERSON)), Person("p2", "Gone", "", listOf("t1", "lost"), kinds = setOf(PersonKind.PERSON))),
+            updated = "20261201-000000", recent = listOf("a1", "t1"), subtitled = setOf("t1", "a1"),
+            files = mapOf("a1" to IndexedVideo("a1.mp4", 1, "", ""), "t1" to IndexedVideo("t.mp4", 1, "", "")),
+        )
+        // t1 已经在 _待删除 里，lost 不在片库里
+        val shown = stale.present(view())
+        assertEquals(listOf("a1"), shown.person("p1")?.videoIds)
+        assertNull(shown.person("p2"))
+        assertEquals(listOf("a1"), shown.recent)
+        assertEquals(setOf("a1"), shown.files.keys)
+        assertEquals(setOf("a1"), shown.subtitled)
+        // 目录还没列出来：不动
+        assertTrue(stale.present(CatalogView(emptyMap())) === stale)
     }
 
     @Test

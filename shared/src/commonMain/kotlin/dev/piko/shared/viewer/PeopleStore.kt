@@ -80,6 +80,12 @@ class PeopleStore(
 
     val state: StateFlow<PeopleState> = states.asStateFlow()
 
+    /** 读到的那份加上手机补的（新视频、移走的、头像海报），不算还没交给电脑的改动：手机写回网盘用。 */
+    suspend fun grown(): PeopleIndex? = turn.withLock { states.value.plain?.takeIf { !it.fromFolders }?.let(grow) }
+
+    /** 读到的那份索引的原文；按文件夹列的、还没有的为 null。 */
+    suspend fun baseText(): String? = account?.let { cache.read(indexKey(it)) }?.substringAfter('\n', "")?.ifEmpty { null }
+
     /** 没有头像的人物先用最新一个视频的画面：视频文件 ID → 缩略图地址。 */
     val coverLinks: StateFlow<Map<String, String>> = covers.asStateFlow()
 

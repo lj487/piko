@@ -438,6 +438,24 @@ class ViewOnlyGateTest {
     }
 
     @Test
+    fun `the phone's own people index can be uploaded and nothing else`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val name = "people-20261203-120000-phone.json"
+        fun body(file: String = name, size: String = "5000") =
+            """{"kind":"drive#file","name":"$file","size":"$size","hash":"H","upload_type":"UPLOAD_TYPE_RESUMABLE","parent_id":"lib","body":{"duration":""},"objProvider":{"provider":"UPLOAD_TYPE_UNKNOWN"}}"""
+        gate.permittingIndex("lib", name, 5_000, "H") {
+            assertTrue(gate.ask("POST", drive, "/drive/v1/files", body()))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(file = "people-20261203-120000.json")))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(size = "5001")))
+        }
+        for (bad in listOf("people-20261203-120000.json", "rules-20261203-120000-phone.json", "../people-20261203-120000-phone.json")) {
+            assertFailsWith<IllegalArgumentException>(bad) { gate.permittingIndex("lib", bad, 1, "H") {} }
+        }
+        assertFailsWith<IllegalArgumentException> { gate.permittingIndex("lib", name, 9_000_000, "H") {} }
+        Unit
+    }
+
+    @Test
     fun `the files page is locked unless everything is open`() {
         val before = ViewerMode.gate
         try {

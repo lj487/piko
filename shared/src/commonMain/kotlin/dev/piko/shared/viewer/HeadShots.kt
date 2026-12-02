@@ -7,8 +7,8 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.min
 
-/** 给人挑的一张大头照，裁好的 JPEG。[worth] 越大越清楚、越正；[front] 是正脸程度，0 到 1。 */
-class HeadShot(val bytes: ByteArray, val worth: Double, val front: Double = 1.0)
+/** 给人挑的一张大头照，裁好的 JPEG。[worth] 越大越清楚、越正；[front] 是正脸程度，0 到 1；[vector] 是认脸的向量，没有模型为 null。 */
+class HeadShot(val bytes: ByteArray, val worth: Double, val front: Double = 1.0, val vector: FloatArray? = null)
 
 private const val SMALLEST = 56.0
 private const val LEAST_FRONT = 0.2
@@ -85,7 +85,7 @@ internal fun Picture.optionsIn(source: String, read: FaceReader?, book: FaceBook
     if (read == null) return headShots().map { FaceOption(it, source, null, null, sampled = false) }
     return pixels()?.let { read.read(it, smallest = SMALLEST, front = LEAST_FRONT, most = MOST_READ) }.orEmpty().mapNotNull { face ->
         val shot = faceShot(face.face.left, face.face.right) ?: return@mapNotNull null
-        FaceOption(shot, source, face.vector, book?.levelOf(person, face.vector), sampled = book != null)
+        FaceOption(HeadShot(shot.bytes, shot.worth, shot.front, face.vector), source, face.vector, book?.levelOf(person, face.vector), sampled = book != null)
     }
 }
 

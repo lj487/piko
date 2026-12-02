@@ -155,8 +155,18 @@ class ViewOnlyGate {
     /** [block] 里只许往 [parentId] 传一个叫 [name]、这么大、指纹是 [hash] 的小图，和把它的内容送上去。 */
     suspend fun <T> permittingUpload(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
         require(parentId.isNotBlank() && PICTURE_NAME.matches(name) && size in 1..MAX_PICTURE)
+        return uploadPermit("upload", parentId, name, size, hash, block)
+    }
+
+    /** [block] 里只许往 [parentId] 传一份手机写的人物索引（`people-<时间>-phone.json`，名字、大小、指纹都对得上），和把它的内容送上去。 */
+    suspend fun <T> permittingIndex(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && PHONE_INDEX_NAME.matches(name) && size in 1..PHONE_INDEX_MAX)
+        return uploadPermit("index", parentId, name, size, hash, block)
+    }
+
+    private suspend fun <T> uploadPermit(what: String, parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
         val wanted = mapOf("kind" to "drive#file", "upload_type" to "UPLOAD_TYPE_RESUMABLE", "parent_id" to parentId, "name" to name, "size" to size.toString(), "hash" to hash)
-        return permitting("upload", { request ->
+        return permitting(what, { request ->
             val json = request.json
             (request.drive(POST, FILES_PATH) && json != null && json["kind"].text() == "drive#file" && json["upload_type"].text() == "UPLOAD_TYPE_RESUMABLE" &&
                 json["parent_id"].text() == parentId && json["name"].text() == name && json["size"].text() == size.toString() && json["hash"].text() == hash) ||

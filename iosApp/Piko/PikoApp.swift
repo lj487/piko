@@ -31,6 +31,32 @@ final class PikoAppDelegate: NSObject, UIApplicationDelegate {
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
         return top is PlayerScreen || top is AVPlayerViewController
     }
+
+    /// 方向变了：场景里每个窗口从最底下的控制器到最上面的都说一声，系统才会重新问 [allowed]。
+    /// 只说最上面的不够：播放器盖着时，系统还拿最底下那个的旧答案。然后照现在该有的方向要一次，被拒了隔一会儿再要。
+    @available(iOS 16.0, *)
+    static func turn(in scene: UIWindowScene?, tries: Int = 3) {
+        DispatchQueue.main.async {
+            let found = scene ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
+            guard let target = found else { return }
+            for window in target.windows {
+                var controller = window.rootViewController
+                while let each = controller {
+                    each.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    controller = each.presentedViewController
+                }
+            }
+            let window = target.keyWindow ?? target.windows.first
+            let wanted = PikoAppDelegate.allowed(in: window)
+            let onTop = PikoAppDelegate.playerOnTop(in: window)
+            print("Piko geometry: ask \(wanted.rawValue) player=\(onTop) bounds=\(Int(window?.bounds.width ?? 0))x\(Int(window?.bounds.height ?? 0))")
+            target.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { error in
+                print("Piko geometry: \(error.localizedDescription)")
+                guard tries > 1 else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { PikoAppDelegate.turn(in: target, tries: tries - 1) }
+            }
+        }
+    }
 }
 
 /// SwiftUI 只当壳：界面全在 Kotlin 的 Compose 里，这里把 `MainViewController()` 包进
@@ -189,7 +215,7 @@ private final class PikoContainerViewController: UIViewController {
         view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
         IosHostBridge.shared.turned()
         // 播放器收起来了：手机上主界面竖着（已经是该有的方向就不动）
-        if #available(iOS 16.0, *) { requestGeometry(tries: 3) }
+        if #available(iOS 16.0, *) { PikoAppDelegate.turn(in: view.window?.windowScene) }
     }
 
     /// 转完屏，弹出面板那一层要重新排一次。
@@ -275,32 +301,9 @@ private final class PikoContainerViewController: UIViewController {
             let mask = self.resolvedOrientationMask(for: mode)
             PikoAppDelegate.orientationMask = mask
             if #available(iOS 16.0, *) {
-                self.setNeedsUpdateOfSupportedInterfaceOrientations()
-                self.view.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                self.view.window?.rootViewController?.presentedViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                self.requestGeometry(tries: 3)
+                PikoAppDelegate.turn(in: self.view.window?.windowScene)
             } else {
                 UIViewController.attemptRotationToDeviceOrientation()
-            }
-        }
-    }
-
-    /// 照现在该有的方向转过去：关掉播放器、放开横屏锁以后，手机上转回竖的。
-    /// 新的方向表要等一轮才生效，马上要会被拒：被拒了隔一会儿再要，每次照当时该有的重新算。
-    /// 播放器盖着时这个界面不在窗口里，找正在前台的那个场景。
-    @available(iOS 16.0, *)
-    private func requestGeometry(tries: Int) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            let scene = self.view.window?.windowScene ?? UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .first { $0.activationState == .foregroundActive }
-            guard let scene else { return }
-            let wanted = PikoAppDelegate.allowed(in: scene.keyWindow ?? self.view.window)
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { [weak self] error in
-                print("Piko geometry: \(error.localizedDescription)")
-                guard tries > 1 else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.requestGeometry(tries: tries - 1) }
             }
         }
     }

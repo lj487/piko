@@ -22,6 +22,34 @@ private fun FaceBox.worthShowing() = min(pixels, 260.0) * (0.3 + min(front, 0.6)
 
 internal val HEAD_BYTES = 2_000..2_000_000
 
+/** 一张候选脸：[source] 是从哪部片来的（海报、截图、画面都算那部片），[vector] 是认脸用的。 */
+internal class Candidate(val source: String, val vector: FloatArray, val shot: HeadShot)
+
+/** 认脸找到的脸（横坐标 [left] 到 [right] 像素）裁成大头照。对不上图里的哪张脸、太小、太偏、裁不出来为 null。 */
+internal fun Picture.faceShot(left: Double, right: Double): HeadShot? {
+    val center = (left + right) / 2
+    val face = faces.minByOrNull { abs(it.x * width - center) }?.takeIf { abs(it.x * width - center) <= (right - left) / 2 } ?: return null
+    if (face.pixels < SMALLEST || face.front < LEAST_FRONT) return null
+    val bytes = jpeg(headBox(width, height, face), POSTER_WIDTH)?.takeIf { it.size in HEAD_BYTES } ?: return null
+    return HeadShot(bytes, face.worthShowing())
+}
+
+/**
+ * 不知道本人长什么样时：同一张脸分成一组，出现在最多不同片子里的那一组是本人（别人只在合演的那几部里）。
+ * 最多的那组只在一部片里、或者和第二组一样多，分不出来，为 null。
+ */
+internal fun mostSeen(found: List<Candidate>): List<Candidate>? {
+    val groups = mutableListOf<MutableList<Candidate>>()
+    for (each in found.sortedByDescending { it.shot.worth }) {
+        val group = groups.maxByOrNull { dot(it.first().vector, each.vector) }?.takeIf { dot(it.first().vector, each.vector) >= SAME_FACE }
+        if (group != null) group += each else groups += mutableListOf(each)
+    }
+    val ranked = groups.map { it to it.mapTo(HashSet()) { candidate -> candidate.source }.size }.sortedByDescending { it.second }
+    val (top, films) = ranked.firstOrNull() ?: return null
+    val next = ranked.getOrNull(1)?.second ?: 0
+    return top.takeIf { films >= 2 && films > next }
+}
+
 /** 和照片比过的一张脸。 */
 internal class LikeFace(val like: Double, val vector: FloatArray, val shot: HeadShot)
 

@@ -34,6 +34,22 @@ class FaceBook(val since: String, val sure: Double, val maybe: Double, val gap: 
         return who?.takeIf { best >= maybe && best - second >= gap }?.let { it to best }
     }
 
+    /** 有没有这个人的样脸。 */
+    fun knows(id: String): Boolean = people.any { it.id == id }
+
+    /** 这张脸是不是 [id] 这个人：和他的样脸够像（[maybe]），又没有别人比他更像。 */
+    fun belongsTo(id: String, vector: FloatArray): Boolean {
+        val mine = people.firstOrNull { it.id == id } ?: return false
+        val like = dotOf(mine.vector, vector)
+        return like >= maybe && people.none { it.id != id && dotOf(it.vector, vector) > like }
+    }
+
+    private fun dotOf(a: FloatArray, b: FloatArray): Double {
+        var sum = 0.0
+        for (i in a.indices) sum += a[i] * b[i].toDouble()
+        return sum
+    }
+
     /** 一部片里认出的脸合起来是哪些人：有一张很像的，或者有两张都像的。 */
     fun decide(hits: List<Pair<KnownFace, Double>>): List<KnownFace> = hits.groupBy { it.first.id }.values
         .filter { mine -> mine.any { it.second >= sure } || mine.size >= 2 }.map { it.first().first }

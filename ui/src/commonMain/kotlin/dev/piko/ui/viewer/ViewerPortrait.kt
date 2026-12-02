@@ -36,6 +36,7 @@ import dev.piko.shared.i18n.tr
 import dev.piko.shared.viewer.HeadShot
 import dev.piko.shared.viewer.Person
 import dev.piko.shared.viewer.ViewerData
+import dev.piko.shared.viewer.ShotCheck
 import dev.piko.shared.viewer.ViewOnlyException
 import dev.piko.ui.components.PikoSheet
 import kotlinx.coroutines.CancellationException
@@ -51,11 +52,12 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
     val shots = remember(person.id) { mutableStateListOf<HeadShot>() }
     var busy by remember(person.id) { mutableStateOf(true) }
     var problem by remember(person.id) { mutableStateOf<String?>(null) }
+    var check by remember(person.id) { mutableStateOf<ShotCheck?>(null) }
     LaunchedEffect(person.id, round) {
         busy = true
         problem = null
         try {
-            work.headShots(person, round) { shot -> withContext(Dispatchers.Main) { shots += shot } }
+            check = work.headShots(person, round) { shot -> withContext(Dispatchers.Main) { shots += shot } }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ViewOnlyException) {
@@ -73,8 +75,12 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
             Note(
                 when {
                     problem != null -> problem.orEmpty()
-                    !busy && shots.isEmpty() -> tr("没找到够清楚的脸，再找一批看别的地方", "No clear face found. Try another batch", "はっきりした顔が見つかりません。もう一度お試しください", "또렷한 얼굴을 찾지 못했습니다. 다시 찾아보세요", "沒找到夠清楚的臉，再找一批看別的地方")
-                    else -> tr("从自己的海报、截图和视频里找的，点一张就换", "Found in this person's own posters and videos. Tap one to use it", "本人のポスターと動画から。タップで変更", "본인의 포스터와 동영상에서 찾았습니다. 눌러서 바꾸기", "從自己的海報、截圖和影片裡找的，點一張就換")
+                    !busy && shots.isEmpty() -> tr("没找到够清楚的本人的脸，再找一批看别的地方", "No clear face of this person found. Try another batch", "本人のはっきりした顔が見つかりません。もう一度お試しください", "본인의 또렷한 얼굴을 찾지 못했습니다. 다시 찾아보세요", "沒找到夠清楚的本人的臉，再找一批看別的地方")
+                    check == ShotCheck.SAMPLE -> tr("和电脑认过的本人的脸比过，只列本人的，点一张就换", "Compared with this person's known face; only theirs are shown. Tap one to use it", "既知の顔と照合済み。本人のみ表示。タップで変更", "알려진 얼굴과 비교해 본인만 표시합니다. 눌러서 바꾸기", "和電腦認過的本人的臉比過，只列本人的，點一張就換")
+                    check == ShotCheck.MOST_SEEN -> tr("列的是在这个人最多片子里都出现的那张脸，点一张就换", "Showing the face seen in most of this person's videos. Tap one to use it", "最も多くの動画に出てくる顔を表示。タップで変更", "가장 많은 동영상에 나오는 얼굴입니다. 눌러서 바꾸기", "列的是在這個人最多片子裡都出現的那張臉，點一張就換")
+                    check == ShotCheck.UNSURE -> tr("这一批分不出哪张是本人，可能有别人的脸；再找一批会看更多片子", "Could not tell who is who in this batch; other people may be shown. Find more to look at other videos", "このバッチでは本人を判別できず、他の人が含まれる可能性があります", "이번에는 본인을 구별하지 못해 다른 사람이 섞일 수 있습니다", "這一批分不出哪張是本人，可能有別人的臉；再找一批會看更多片子")
+                    check == ShotCheck.NO_MODEL -> tr("手机上没有认脸模型，可能有别人的脸；在「我的」里装上模型就只列本人的", "No face model on this phone, so other people may be shown. Install it in Me to show only this person", "顔モデルがないため他の人が含まれる可能性があります", "얼굴 모델이 없어 다른 사람이 섞일 수 있습니다", "手機上沒有認臉模型，可能有別人的臉；在「我的」裡裝上模型就只列本人的")
+                    else -> tr("从自己的海报、截图和视频里找本人的脸…", "Looking for this person's face in their own posters and videos…", "本人のポスターと動画から探しています…", "본인의 포스터와 동영상에서 찾는 중…", "從自己的海報、截圖和影片裡找本人的臉…")
                 },
             )
         }

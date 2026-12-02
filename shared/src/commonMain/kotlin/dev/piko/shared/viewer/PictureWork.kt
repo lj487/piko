@@ -1,6 +1,7 @@
 package dev.piko.shared.viewer
 
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.viewer.faces.FaceBook
 import dev.piko.shared.viewer.faces.FaceReader
 import dev.piko.shared.viewer.faces.pixels
 import dev.piko.shared.viewer.imports.ImportRules
@@ -45,6 +46,8 @@ class PictureWork internal constructor(
     /** TPDB 上这个人的照片地址。 */
     private val photoOf: suspend (name: String) -> String?,
     private val faceReader: suspend () -> FaceReader?,
+    /** 电脑写的样脸。 */
+    private val faceBook: suspend () -> FaceBook? = { null },
     /** 做好了新的。 */
     private val onMade: suspend () -> Unit,
 ) {
@@ -198,18 +201,37 @@ class PictureWork internal constructor(
         return bestLike(seen)?.bytes
     }
 
-    /** 挑给人看的大头照：从这个人自己的海报、截图和片子里找脸，找到一张给一张。每次 [round] 看别的片子、别的地方。 */
-    suspend fun headShots(person: Person, round: Int, onFound: suspend (HeadShot) -> Unit) = withContext(Dispatchers.Default) {
-        val tools = context.tools ?: return@withContext
-        val index = context.people.state.value.index ?: return@withContext
+    /**
+     * 挑给人看的大头照：从这个人自己的海报、截图和片子里找脸。每次 [round] 看别的片子、别的地方。
+     * 只给本人的脸：有电脑写的样脸就和它比，找到一张给一张；没有样脸就看完再挑出现在最多片子里的那张脸。
+     * 没有认脸模型、或者分不出谁是本人，才都给，返回值说是哪种。
+     */
+    suspend fun headShots(person: Person, round: Int, onFound: suspend (HeadShot) -> Unit): ShotCheck = withContext(Dispatchers.Default) {
+        val tools = context.tools ?: return@withContext ShotCheck.NO_MODEL
+        val index = context.people.state.value.index ?: return@withContext ShotCheck.NO_MODEL
         val ids = index.ownFirst(person)
+        // 这一轮做大头照的模型已经读了就用它；没有就读一个，看完放掉
+        val read = reader ?: faceReader()
+        val book = if (read == null) null else faceBook()?.takeIf { it.knows(person.id) }
         var problem: Exception? = null
         var found = 0
-        suspend fun look(open: suspend () -> Picture?) {
+        val pool = mutableListOf<Candidate>()
+        suspend fun look(source: String, open: suspend () -> Picture?) {
             try {
-                val shots = open()?.using { it.headShots() }.orEmpty()
-                found += shots.size
-                shots.forEach { onFound(it) }
+                open()?.using { picture ->
+                    if (read == null) {
+                        picture.headShots().forEach {
+                            found++
+                            onFound(it)
+                        }
+                    } else {
+                        for (face in picture.pixels()?.let { read.read(it) }.orEmpty()) {
+                            val shot = picture.faceShot(face.face.left, face.face.right) ?: continue
+                            found++
+                            if (book == null) pool += Candidate(source, face.vector, shot) else if (book.belongsTo(person.id, face.vector)) onFound(shot)
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -219,11 +241,11 @@ class PictureWork internal constructor(
         // 海报、截图按指纹取，不占网盘流量，先看
         for (id in turnOf(ids, round, SHOT_POSTERS)) {
             val link = index.posters[id]?.let { imageThumbnailUrlOf(it, large = true) } ?: index.files[id]?.hash?.takeIf { it.isNotBlank() }?.let { videoThumbnailUrlOf(it, large = true) } ?: continue
-            look { tools.open(context.web.picture(link)) }
+            look(id) { tools.open(context.web.picture(link)) }
         }
         for (id in turnOf(ids, round, SHOT_VIDEOS)) {
             try {
-                tools.opened(id, { context.link(id) }) { url -> for (moment in headMoments(round)) look { tools.frame(url, moment) } }
+                tools.opened(id, { context.link(id) }) { url -> for (moment in headMoments(round)) look(id) { tools.frame(url, moment) } }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -231,6 +253,15 @@ class PictureWork internal constructor(
             }
         }
         if (found == 0) problem?.let { throw it }
+        when {
+            read == null -> ShotCheck.NO_MODEL
+            book != null -> ShotCheck.SAMPLE
+            else -> {
+                val mine = mostSeen(pool)
+                (mine ?: pool.sortedByDescending { it.shot.worth }).forEach { onFound(it.shot) }
+                if (mine != null) ShotCheck.MOST_SEEN else ShotCheck.UNSURE
+            }
+        }
     }
 
     /** 用 [bytes] 当 [person] 的大头照：传上去、告诉电脑，手机上马上换。 */
@@ -279,6 +310,21 @@ const val HEADS_FOLDER = "头像"
 /** PikPak 的文件指纹，大写。 */
 internal suspend fun gcidOf(bytes: ByteArray): String =
     io.github.nihildigit.pikpak.PikPakHash.fromSource(kotlinx.io.Buffer().apply { write(bytes) }, bytes.size.toLong()).uppercase()
+
+/** 重新获取头像时脸是怎么挑的。 */
+enum class ShotCheck {
+    /** 和电脑写的样脸比过，只给本人的。 */
+    SAMPLE,
+
+    /** 没有样脸，给的是出现在最多片子里的那张脸。 */
+    MOST_SEEN,
+
+    /** 分不出谁是本人，都给了，可能有别人。 */
+    UNSURE,
+
+    /** 手机上没有认脸模型，都给了，可能有别人。 */
+    NO_MODEL,
+}
 
 /** 换上手机刚做好、电脑还没写进索引的海报和大头照。索引里已经有的不换；自己挑的（[chosen]）总是换。 */
 internal fun PeopleIndex.decorated(made: Map<String, String>, heads: Map<String, String>, chosen: Map<String, String> = emptyMap()): PeopleIndex {

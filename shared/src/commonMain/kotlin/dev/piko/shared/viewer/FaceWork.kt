@@ -187,6 +187,9 @@ class FaceWork internal constructor(
         return files(asked = false)?.takeIf { kit.has(it) }?.let { kit.open(it) }
     }
 
+    /** 电脑写的样脸；网盘里还没有为 null。 */
+    internal suspend fun book(): FaceBook? = files(asked = false)?.let { book }
+
     /** 认出来的：视频指纹 → 人物 id。 */
     internal fun recognised(hash: String): List<String> = seen.value[hash]?.people.orEmpty()
 

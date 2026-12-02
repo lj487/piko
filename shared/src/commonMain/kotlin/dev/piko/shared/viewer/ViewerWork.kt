@@ -78,7 +78,7 @@ class ViewerWork(
     }
     val imports = ImportJobs(kept, now, cloud = { context.importCloud() }, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) })
     val faces = FaceWork(context, faceKit, files, wantsFaces, { fresh }, { refresh() })
-    val pictures = PictureWork(context, avbase, { fresh }, ::photoOf, faces::reader) { refresh() }
+    val pictures = PictureWork(context, avbase, { fresh }, ::photoOf, faces::reader, faces::book) { refresh() }
     val canKeepKey: Boolean get() = secrets != null
 
     @Volatile

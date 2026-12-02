@@ -106,7 +106,7 @@ private object IosProcess {
         val appVersion = (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String)
             ?.takeIf { it.isNotBlank() } ?: "dev"
         val device = UIDevice.currentDevice
-        PikoLog.i("App", "App started: Piko $appVersion on ${device.systemName} ${device.systemVersion} (${device.model})")
+        PikoLog.i("App", "App begun: Piko $appVersion on ${device.systemName} ${device.systemVersion} (${device.model})")
     }
 
     val services = createIosServices(directories, appScope, keychainService)
@@ -119,6 +119,10 @@ private object IosProcess {
     }
 
     val videoPlayer: VideoPlayerHost = iosVideoPlayerHost(services, playerScope, platform = platform)
+
+    init {
+        IosSelfTest.start(videoPlayer, playerScope)
+    }
 }
 
 @Composable
@@ -181,6 +185,7 @@ private fun IosRoot(
         videoPlayer = videoPlayer,
     )
     KeepLayersInPlace()
+    SelfTestSheet()
 }
 
 private const val DEFAULT_KEYCHAIN_SERVICE = "dev.piko.pikpak.ios"

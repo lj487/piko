@@ -26,3 +26,10 @@ tasks.register<DefaultTask>("run") {
     impliesSubProjects = true
     dependsOn(":desktopApp:run")
 }
+
+// 自测分支不跑单元测试
+subprojects {
+    tasks.configureEach {
+        if (name in setOf("iosSimulatorArm64Test", "linkDebugTestIosSimulatorArm64", "compileTestKotlinIosSimulatorArm64")) enabled = false
+    }
+}

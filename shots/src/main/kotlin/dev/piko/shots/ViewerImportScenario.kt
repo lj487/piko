@@ -17,6 +17,7 @@ internal const val VIEWER_RULES = """{"version":1,"watermarks":["ad-site.com@"],
 "ad_video_words":["现场直播"],"junk_names":["thumbs.db"],"junk_ext":[".nfo",".txt",".torrent"],"junk_folders":["screens"],"person_aliases":[],"studio_aliases":{},"not_studios":[],
 "uncensored":{"carib":"Carib"},"code_stop":["vol","part"],"trad":{"區":"区"},"names":{}}"""
 
+private val PHONE_INDEX = Regex("/_片库/people-[0-9]{8}-[0-9]{6}-phone\\.json")
 private const val MAGNET = "magnet:?xt=urn:btih:00000000000000000000000000000000000000aa&dn=task"
 
 /** 看片版的导入整理、弹窗选、查重、新视频：真的点一遍，看假网盘最后成了什么样。截图在 build/viewer-import。 */
@@ -121,10 +122,12 @@ internal fun verifyViewerImport() {
                 shot("7-moved")
                 app.click("返回")
 
-                // 新视频进了人物
+                // 新视频进了人物；索引外的旧视频（Same.mp4，电脑不开时挪进来的）也归到已有的人（1.5.2）
                 app.settle(1_000)
                 app.click("人物")
-                check(app.pumpUntil(15_000) { app.hasText("Person A（3）") }) { app.texts() }
+                check(app.pumpUntil(15_000) { app.hasText("Person A（4）") }) { app.texts() }
+                // 电脑的索引一天多没更新、手机又有变化：手机写回一份
+                check(app.pumpUntil(15_000) { server.paths().any { PHONE_INDEX.matches(it) } }) { server.paths() }
                 shot("8-people")
 
                 // 平时充电时才做；点一下现在做

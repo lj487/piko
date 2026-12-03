@@ -1,5 +1,7 @@
 # 看片版插件
 
+写插件的规则、交付流程和排错见 [HANDOFF.md](HANDOFF.md)。
+
 1.6.0 起，小调整不用编译、不用装新版：把设置文件或脚本放进网盘 `/_片库/插件`（或者在「我的 → 插件」里「从文件导入」），下次打开就生效。
 界面布局、播放器、新的系统功能插件改不了，仍要编译新版。代码在 `shared/src/commonMain/kotlin/dev/piko/shared/viewer/plugins/`。
 

@@ -180,6 +180,28 @@ class PluginsTest {
     }
 
     @Test
+    fun `the examples in the handoff document work`() = runBlocking {
+        val doc = java.io.File("../docs/plugins/HANDOFF.md").readText()
+        val blocks = Regex("```js\n(.*?)```", RegexOption.DOT_MATCHES_ALL).findAll(doc).map { it.groupValues[1] }.toList()
+        assertEquals(3, blocks.size)
+        blocks.forEachIndexed { i, code -> folder.put("ex$i.js", code) }
+        val json = Regex("```json\n(.*?)```", RegexOption.DOT_MATCHES_ALL).find(doc)!!.groupValues[1]
+        assertEquals(60 to emptyList<String>(), readConfig(json).let { (config, wrong) -> config.unsortedDays to wrong })
+        val plugins = plugins().apply { open("me"); refresh(force = true) }
+        blocks.indices.forEach { plugins.enable("ex$it.js", true) }
+        val items = listOf(RecentItem("a", "a.mp4", "/My Telegram/x", "", 1, true), RecentItem("b", "b.mp4", "", "", 1, false))
+        assertEquals(listOf("b"), plugins.recentAdded(items)?.map { it.id })
+        assertEquals(mapOf("v1" to listOf("某人")), plugins.classify(listOf(ClassifyItem("v1", "有某词的.mp4", "/其他", "", 1, ""), ClassifyItem("v2", "别的.mp4", "/其他", "", 1, ""))))
+        val action = plugins.state.value.actions.single()
+        val input = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"videos":[{"id":"v1","name":"abc.com@ABC-123.mp4"},{"id":"v2","name":"plain.mp4"}]}""",
+        ).jsonObject
+        val ops = assertNotNull(plugins.run(action, input)).jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertEquals(listOf("ABC-123.mp4"), ops)
+        assertTrue(plugins.state.value.plugins.all { it.problem == null }, plugins.state.value.plugins.toString())
+    }
+
+    @Test
     fun `without an engine only settings are used`() = runBlocking {
         folder.put("a.json", """{"recentItems": 30}""")
         folder.put("b.js", "function sortPeople(p) { return []; }")

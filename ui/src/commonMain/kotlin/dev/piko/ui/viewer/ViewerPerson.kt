@@ -81,6 +81,11 @@ fun ViewerPersonScreen(
     val person = state.index?.person(personId)
     // 并到别人那里以后，这一页就没有了
     LaunchedEffect(joined, person == null) { if (joined && person == null) onBack() }
+    // 这个人的视频先唤醒：长期没看的放的时候不用等云端恢复
+    LaunchedEffect(personId) {
+        val ids = data.people.state.value.index?.person(personId)?.videoIds.orEmpty()
+        data.work?.let { work -> if (ids.isNotEmpty()) work.detached { work.warm.soon(ids) } }
+    }
     LaunchedEffect(personId, attempt, person?.videoIds) {
         if (joined) return@LaunchedEffect
         try {

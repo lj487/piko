@@ -180,6 +180,8 @@ class ViewerData(
         work.pictures.make()
         work.faces.recognise()
         people.loadCovers()
+        // 一周查一遍整个片库，冷的提前唤醒；没查完的下次接着
+        work.warm.periodic { onWifi }
     }
 
     /** 用这一张当大头照；不随界面结束。[done] 的参数是没换成的原因，换成了是 null。 */

@@ -1119,6 +1119,10 @@ private class PlayerSession(
         val own = current.own ?: return
         val waiting = current.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate || item.status == AVPlayerItemStatusUnknown
         if (!waiting) return speed.reset()
+        // 长期没看的在云端恢复：可能要几分钟，说清楚，不只是转圈
+        if (!usingDirect && playback?.isReactivating?.value == true) {
+            return own.loading(tr("文件长期没打开，云端正在唤醒，可能要几分钟…", "Waking a file not opened for long, this can take minutes…", "長く開いていないファイルを復元中です…", "오래 안 연 파일을 복원하는 중…", "檔案長期沒打開，雲端正在喚醒，可能要幾分鐘…"))
+        }
         val total = if (usingDirect) {
             item.accessLog()?.events.orEmpty().filterIsInstance<AVPlayerItemAccessLogEvent>().sumOf { it.numberOfBytesTransferred.coerceAtLeast(0L) }
         } else {

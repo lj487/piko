@@ -1,11 +1,13 @@
 package dev.piko.ui.viewer
 
+import kotlinx.datetime.toLocalDateTime
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -454,6 +456,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             checked = choices.clipboard,
             onCheckedChange = { wanted -> data.settings.change { it.copy(clipboard = wanted) } },
         )
+        WarmRow(work)
         SettingsNavigationRow(
             icon = Icons.Outlined.ContentCopy,
             title = tr("查重", "Duplicates", "重複", "중복", "查重"),
@@ -513,3 +516,45 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
     if (keying) TpdbDialog(work) { keying = false }
 }
 
+
+/** 唤醒长期没看的视频：一键把整个片库查一遍，显示进度和上一轮的结果。 */
+@Composable
+private fun WarmRow(work: ViewerWork) {
+    val warm by work.warm.state.collectAsStateWithLifecycle()
+    val record = warm.record
+    SettingsNavigationRow(
+        icon = Icons.Outlined.AcUnit,
+        title = tr("唤醒长期没看的视频", "Wake videos not watched for long", "長く見ていない動画を起こす", "오래 안 본 동영상 깨우기", "喚醒長期沒看的影片"),
+        supporting = when {
+            warm.running || record.started > 0 -> tr(
+                "查了 ${record.checked}/${record.total}，冷的 ${record.cold} 个已唤醒${if (warm.running) "；可以离开这一页" else "；没查完，点一下接着查"}",
+                "${record.checked}/${record.total} checked, ${record.cold} cold ones woken",
+                "${record.checked}/${record.total} 件確認、${record.cold} 件を起こしました",
+                "${record.checked}/${record.total}개 확인, ${record.cold}개 깨움",
+                "查了 ${record.checked}/${record.total}，冷的 ${record.cold} 個已喚醒",
+            )
+            record.finished > 0 -> tr(
+                "上次 ${dayOf(record.finished)} 查了 ${record.lastChecked} 个，冷的 ${record.lastCold} 个已唤醒${if (record.lastFailed > 0) "，${record.lastFailed} 个没查成" else ""}；每周充电连 Wi-Fi 时自动查",
+                "Last on ${dayOf(record.finished)}: ${record.lastChecked} checked, ${record.lastCold} woken. Checked weekly while charging on Wi-Fi; tap to check now",
+                "前回 ${dayOf(record.finished)}：${record.lastChecked} 件、${record.lastCold} 件を起こしました",
+                "지난번 ${dayOf(record.finished)}: ${record.lastChecked}개, ${record.lastCold}개 깨움",
+                "上次 ${dayOf(record.finished)} 查了 ${record.lastChecked} 個，冷的 ${record.lastCold} 個已喚醒；每週充電連 Wi-Fi 時自動查",
+            )
+            else -> tr(
+                "长期没看的会被转成冷存储，第一次放要等几分钟。点一下查整个片库，冷的提前唤醒",
+                "PikPak archives videos not watched for long, so the first play waits minutes. Tap to check the library and wake cold ones; 1 byte each",
+                "長く見ていない動画は保管庫に移され、初回再生に数分かかります。タップで確認して起こします",
+                "오래 안 본 동영상은 보관 저장소로 옮겨져 첫 재생이 몇 분 걸립니다. 눌러서 확인하고 깨웁니다",
+                "長期沒看的會被轉成冷儲存，第一次放要等幾分鐘。點一下查整個片庫，冷的提前喚醒",
+            )
+        },
+        onClick = { if (!warm.running) work.detached { work.warm.all() } },
+        trailingIcon = null,
+    )
+}
+
+/** 毫秒 → `12-03`。 */
+private fun dayOf(millis: Long): String {
+    val date = kotlin.time.Instant.fromEpochMilliseconds(millis).toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault()).date
+    return "${(date.month.ordinal + 1).toString().padStart(2, '0')}-${date.day.toString().padStart(2, '0')}"
+}

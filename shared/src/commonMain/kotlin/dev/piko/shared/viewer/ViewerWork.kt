@@ -85,6 +85,9 @@ class ViewerWork(
     }
     val imports = ImportJobs(kept, now, cloud = { context.importCloud() }, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) })
     val faces = FaceWork(context, faceKit, files, wantsFaces, { fresh }, { refresh() })
+
+    /** 唤醒长期没看的视频（见 WarmWork.kt）。 */
+    val warm = WarmWork(kept, now, { context.owner?.let { catalog.view(it).videos.map { row -> row.first.id } } }, PikPakWarmProbe(context::drive))
     val pictures = PictureWork(context, avbase, { fresh }, ::photoOf, faces::reader, faces::book) { refresh() }
     val canKeepKey: Boolean get() = secrets != null
 
@@ -108,6 +111,7 @@ class ViewerWork(
             copies.open(account)
             val upgraded = pictures.open(account)
             faces.open(account, again = upgraded)
+            warm.open(account)
             phoneIndex.open(account)
         }
     }

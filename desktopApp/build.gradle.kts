@@ -360,8 +360,8 @@ compose.desktop {
             // 并自带 JDK 25 运行时（FFM 原生调用与 AOT 缓存都要求）。
             // packageVersion 与 release tag（vMAJOR.MINOR.PATCH）对齐，CI 打包时可覆写：
             //   ./gradlew :desktopApp:packageReleaseMsi -PpikoDesktopVersion=1.2.3
-            // 插件只为宿主系统能打的格式注册任务：Windows 上是 MSI，macOS 上是 DMG
-            targetFormats(TargetFormat.Msi, TargetFormat.Dmg)
+            // 插件只为宿主系统能打的格式注册任务：Windows 上是 MSI 和 EXE 安装程序（看片版两个都发，EXE 里包的是同一份 MSI），macOS 上是 DMG
+            targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Dmg)
             packageName = desktopPackageName
             packageVersion = desktopPackageVersion
             vendor = "Piko Viewer (modified from NihilDigit/piko)"

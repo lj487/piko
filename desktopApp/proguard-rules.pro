@@ -159,3 +159,7 @@
     long getPtr*(...);
     org.openani.mediamp.mpv.EventListener eventListener;
 }
+
+# 看片版插件的脚本引擎 Rhino：按名字反射加载自己的类（正则、内置对象），整包保留
+-keep class org.mozilla.javascript.** { *; }
+-dontwarn org.mozilla.javascript.**

@@ -1,5 +1,7 @@
 package dev.piko.ui.viewer
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +52,7 @@ import dev.piko.ui.components.ActionGroup
 import dev.piko.ui.components.OverflowMenu
 import dev.piko.ui.components.PikoEmptyState
 import dev.piko.ui.components.SheetAction
+import dev.piko.ui.components.ToTopOnTap
 import dev.piko.ui.screens.drive.PosterCard
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.imageThumbnailUrlOf
@@ -73,6 +76,7 @@ internal fun PosterGrid(
     state: LazyGridState = rememberLazyGridState(),
     content: LazyGridScope.() -> Unit,
 ) {
+    ToTopOnTap(state)
     LazyVerticalGrid(
         columns = PosterCells,
         state = state,
@@ -102,6 +106,10 @@ internal fun Poster(
     modifier: Modifier = Modifier,
     progress: Float? = null,
     starred: Boolean = false,
+    /** 正在选视频时选中没有；不在选为 null。 */
+    selected: Boolean? = null,
+    /** 左上角的小字，比如“未整理”。 */
+    badge: String? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -109,25 +117,38 @@ internal fun Poster(
     val blurred by preferences.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = preferences.currentSnapshot.spoilerBlurEnabled)
     PosterCard(
         file = file,
-        isSelectionMode = false,
-        isSelected = false,
+        isSelectionMode = selected != null,
+        isSelected = selected == true,
         isSpoilerBlurred = blurred,
         isHighlighted = false,
         onClick = onClick,
         onLongClick = onLongClick,
-        onSelectToggle = {},
+        onSelectToggle = { onClick() },
         onMoreClick = {},
         moreButton = false,
         modifier = modifier,
         watchProgress = progress?.takeIf { it > 0f },
-        coverOverlay = if (starred) {
+        coverOverlay = if (starred || badge != null) {
             {
-                Icon(
-                    Icons.Filled.Star,
-                    contentDescription = tr("已收藏", "Favourite", "お気に入り", "즐겨찾기", "已收藏"),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp),
-                )
+                if (starred) {
+                    Icon(
+                        Icons.Filled.Star,
+                        contentDescription = tr("已收藏", "Favourite", "お気に入り", "즐겨찾기", "已收藏"),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp),
+                    )
+                }
+                if (badge != null) {
+                    Text(
+                        badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
             }
         } else {
             null

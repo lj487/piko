@@ -20,6 +20,7 @@ import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFolder
 import dev.piko.shared.presentation.localizedName
+import dev.piko.shared.viewer.SearchTerms
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.FileTag
 import io.github.nihildigit.pikpak.SearchHit
@@ -120,6 +121,7 @@ internal class DriveSearchController(
     }
 
     fun closeSearch() {
+        SearchTerms.files.add(searchQuery)
         isSearchOpen = false
         updateSearchQuery("")
     }
@@ -143,6 +145,7 @@ internal class DriveSearchController(
     }
 
     fun resetOnFolderChanged() {
+        SearchTerms.files.add(searchQuery)
         isSearchOpen = false
         typeFilter = null
         searchQuery = ""

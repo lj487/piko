@@ -13,6 +13,7 @@ import io.github.nihildigit.pikpak.createFolder
 import io.github.nihildigit.pikpak.listFiles
 import io.github.nihildigit.pikpak.rename
 import io.github.nihildigit.pikpak.starFiles
+import io.github.nihildigit.pikpak.startUpload
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -29,6 +30,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ViewOnlyGateTest {
@@ -158,9 +160,39 @@ class ViewOnlyGateTest {
         assertFalse(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"pending"}}"""))
     }
 
+    @Test
+    fun `a folder passes only with the permitted name in the permitted place`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val files = "/drive/v1/files"
+        val name = "e1-abcdefgh"
+        fun body(parent: String = "changes", folder: String = name, kind: String = "drive#folder", more: String = "") =
+            """{"kind":"$kind","parent_id":"$parent","name":"$folder"$more}"""
+        assertFalse(gate.ask("POST", drive, files, body()))
+        gate.permittingFolder("changes", name) {
+            assertTrue(gate.ask("POST", drive, files, body()))
+            assertFalse(gate.ask("POST", drive, files, body(parent = "elsewhere")))
+            assertFalse(gate.ask("POST", drive, files, body(folder = "e1-abcdefgi")))
+            assertFalse(gate.ask("POST", drive, files, body(kind = "drive#file")))
+            assertFalse(gate.ask("POST", drive, files, body(more = ""","upload_type":"UPLOAD_TYPE_URL"""")))
+            assertFalse(gate.ask("POST", drive, files, """{"kind":"drive#folder","name":"$name"}"""))
+            assertFalse(gate.ask("POST", drive, files, null))
+            assertFalse(gate.ask("POST", drive, files, body(), hasQuery = true))
+            assertFalse(gate.ask("POST", "other.test", files, body()))
+            assertFalse(gate.ask("PATCH", drive, "$files/abc", body()))
+            assertFalse(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"changes"}}"""))
+        }
+        assertFalse(gate.ask("POST", drive, files, body()))
+        for (other in listOf("", "随便", "e2-abcdefgh", "e1-abc", "e1-abc/defgh")) {
+            assertFailsWith<IllegalArgumentException>(other) { gate.permittingFolder("changes", other) {} }
+        }
+        assertFailsWith<IllegalArgumentException> { gate.permittingFolder("", name) {} }
+        assertFailsWith<IllegalStateException> { gate.permittingFolder("changes", name) { error("boom") } }
+        assertFalse(gate.ask("POST", drive, files, body()))
+    }
+
     // 以下用真实的 SDK 走一遍：请求要么没有发出，要么发得和放行表一致
 
-    private class Cloud(val files: List<FileStat>) {
+    private class Cloud(var files: List<FileStat>, private val refuse: (Cloud) -> String? = { null }) {
         val writes = CopyOnWriteArrayList<String>()
         val gate = ViewOnlyGate()
         private fun FileStat.json() =
@@ -170,6 +202,9 @@ class ViewOnlyGateTest {
 
         private val engine = MockEngine { request ->
             val path = request.url.encodedPath
+            if (path.endsWith("files:batchMove")) {
+                refuse(this@Cloud)?.let { return@MockEngine respond(it, HttpStatusCode.BadRequest, headersOf(HttpHeaders.ContentType, "application/json")) }
+            }
             val text = when {
                 path.endsWith("/v1/shield/captcha/init") -> """{"captcha_token":"C","expires_in":300,"url":""}"""
                 path.endsWith("/v1/auth/signin") -> """{"access_token":"AT","refresh_token":"RT","sub":"U","expires_in":3600}"""
@@ -183,6 +218,11 @@ class ViewOnlyGateTest {
                 else -> {
                     val body = (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
                     writes += "${request.method.value} $path $body"
+                    if (path.endsWith("files:batchMove")) {
+                        val ids = Regex("\"ids\":\\[([^]]*)]").find(body)?.groupValues?.get(1).orEmpty().split(',').map { it.trim('"') }.toSet()
+                        val to = Regex("\"parent_id\":\"([^\"]*)\"").find(body)?.groupValues?.get(1).orEmpty()
+                        files = files.map { if (it.id in ids) it.copy(parentId = to) else it }
+                    }
                     """{"task_id":"T","ids":["x"]}"""
                 }
             }
@@ -257,6 +297,29 @@ class ViewOnlyGateTest {
     }
 
     @Test
+    fun `a move that says no but has arrived counts as done`() = runBlocking {
+        val already = """{"error":"file_move_or_copy_to_cur","error_code":9,"error_description":"already there"}"""
+        val cloud = Cloud(library, refuse = { it.files = it.files.map { f -> if (f.id == "n1") f.copy(parentId = "pending") else f }; already })
+        cloud.client.moveSurely(cloud.gate, listOf("n1"), "pending", listOf(0L))
+        cloud.client.close()
+        // 没到就是没移成
+        val stuck = Cloud(library, refuse = { already })
+        assertFailsWith<Exception> { stuck.client.moveSurely(stuck.gate, listOf("n1"), "pending", listOf(0L, 1L)) }
+        stuck.client.close()
+    }
+
+    @Test
+    fun `a move that was accepted is waited for outside the gate`() = runBlocking {
+        val cloud = Cloud(library)
+        assertNull(cloud.client.sendMove(cloud.gate, listOf("n1", "v2"), "pending"))
+        // 发出去就不占着放行口，也没留下口子
+        assertFailsWith<ViewOnlyException> { cloud.client.batchMove(listOf("v1"), "pending") }
+        assertEquals(setOf("n1", "v2"), cloud.client.awaitMoved(mapOf("n1" to "pending", "v2" to "pending"), waits = listOf(0L)))
+        assertEquals(setOf("n1"), cloud.client.awaitMoved(mapOf("n1" to "pending", "v1" to "pending"), waits = listOf(0L, 1L)))
+        cloud.client.close()
+    }
+
+    @Test
     fun `nothing moves without exactly one pending folder`() = runBlocking {
         for (files in listOf(
             library.filter { it.id != "pending" },
@@ -275,6 +338,184 @@ class ViewOnlyGateTest {
         assertFailsWith<ViewOnlyException> { cloud.client.moveToPendingDelete(cloud.gate, listOf("people")) }
         assertFailsWith<ViewOnlyException> { cloud.client.moveToPendingDelete(cloud.gate, listOf("pending")) }
         assertFailsWith<ViewOnlyException> { cloud.client.moveToPendingDelete(cloud.gate, listOf("v1", "gone")) }
+        assertEquals(emptyList(), cloud.writes.toList())
+        cloud.client.close()
+    }
+
+    @Test
+    fun `the permits for importing pass exactly one request each`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val files = "/drive/v1/files"
+        val magnet = "magnet:?xt=urn:btih:0000000000000000000000000000000000000001"
+        fun folder(parent: String = "p", name: String = "QXZA") = """{"kind":"drive#folder","parent_id":"$parent","name":"$name"}"""
+        fun offline(parent: String = "p", url: String = magnet, type: String = "UPLOAD_TYPE_URL") = """{"kind":"drive#file","upload_type":"$type","parent_id":"$parent","url":{"url":"$url"}}"""
+        gate.permittingNewFolder("p", "QXZA") {
+            assertTrue(gate.ask("POST", drive, files, folder()))
+            for (body in listOf(folder(parent = "q"), folder(name = "QXZC"), offline(), """{"kind":"drive#folder","name":"QXZA"}""")) assertFalse(gate.ask("POST", drive, files, body), body)
+            assertFalse(gate.ask("PATCH", drive, "$files/a", """{"name":"QXZA"}"""))
+        }
+        gate.permittingRename("abc", "new.mp4") {
+            assertTrue(gate.ask("PATCH", drive, "$files/abc", """{"name":"new.mp4"}"""))
+            for ((path, body) in listOf("$files/abd" to """{"name":"new.mp4"}""", "$files/abc" to """{"name":"old.mp4"}""", "$files/abc" to """{"name":"new.mp4","trashed":true}""", "$files/trash:empty" to """{"name":"new.mp4"}""")) {
+                assertFalse(gate.ask("PATCH", drive, path, body), path + body)
+            }
+            assertFalse(gate.ask("POST", drive, "$files/abc", """{"name":"new.mp4"}"""))
+            assertFalse(gate.ask("DELETE", drive, "$files/abc"))
+        }
+        gate.permittingOffline("p", magnet) {
+            assertTrue(gate.ask("POST", drive, files, offline()))
+            for (body in listOf(offline(parent = "q"), offline(url = "https://evil.test/a"), offline(type = "UPLOAD_TYPE_RESUMABLE"), folder())) assertFalse(gate.ask("POST", drive, files, body), body)
+        }
+        assertFalse(gate.ask("POST", drive, files, offline()))
+        for (bad in listOf("https://x.test/a.mp4", "", "thunder://x")) assertFailsWith<IllegalArgumentException>(bad) { gate.permittingOffline("p", bad) {} }
+        assertFailsWith<IllegalArgumentException> { gate.permittingNewFolder("", "x") {} }
+        assertFailsWith<IllegalArgumentException> { gate.permittingNewFolder("p", "a/b") {} }
+        for (id in listOf("", "trash:empty", "a/b", "a?b")) assertFailsWith<IllegalArgumentException>(id) { gate.permittingRename(id, "x") {} }
+        Unit
+    }
+
+    @Test
+    fun `a picture can be uploaded and nothing else`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val files = "/drive/v1/files"
+        val name = "A".repeat(40) + ".jpg"
+        val storage = "vip-lixian-07.mypikpak.com"
+        fun body(parent: String = "p", file: String = name, size: String = "50000", hash: String = "H", type: String = "UPLOAD_TYPE_RESUMABLE") =
+            """{"kind":"drive#file","name":"$file","size":"$size","hash":"$hash","upload_type":"$type","parent_id":"$parent","body":{"duration":""},"objProvider":{"provider":"UPLOAD_TYPE_UNKNOWN"}}"""
+        assertFalse(gate.ask("PUT", storage, "/x", hasQuery = true))
+        gate.permittingUpload("p", name, 50_000, "H") {
+            assertTrue(gate.ask("POST", drive, files, body()))
+            assertTrue(gate.ask("PUT", storage, "/x", hasQuery = true))
+            assertTrue(gate.ask("POST", storage, "/x", hasQuery = true))
+            for (wrong in listOf(body(parent = "q"), body(file = "B".repeat(40) + ".jpg"), body(size = "50001"), body(hash = "I"), body(type = "UPLOAD_TYPE_URL"))) assertFalse(gate.ask("POST", drive, files, wrong), wrong)
+            for (host in listOf("vip-lixian-07.mypikpak.com.evil.test", "evil.test", "vip-lixian-x.mypikpak.com", user)) assertFalse(gate.ask("PUT", host, "/x", hasQuery = true), host)
+            assertFalse(gate.ask("DELETE", storage, "/x", hasQuery = true))
+            assertFalse(gate.ask("PUT", storage, "/x", hasQuery = true, protocol = "http"))
+        }
+        assertFalse(gate.ask("PUT", storage, "/x", hasQuery = true))
+        for (bad in listOf("a.jpg", "A".repeat(40) + ".mp4", "../" + name, "P" + "a".repeat(16) + ".jpg")) assertFailsWith<IllegalArgumentException>(bad) { gate.permittingUpload("p", bad, 1, "H") {} }
+        assertFailsWith<IllegalArgumentException> { gate.permittingUpload("p", name, 3_000_000, "H") {} }
+        Unit
+    }
+
+    @Test
+    fun `the SDK's own upload request passes the picture permit`() = runBlocking {
+        val cloud = Cloud(library)
+        val bytes = ByteArray(5_357) { (it * 31).toByte() }
+        val hash = gcidOf(bytes)
+        val name = "p0123456789abcdef-${hash.take(8).lowercase()}.jpg"
+        cloud.gate.permittingUpload("heads", name, bytes.size.toLong(), hash) {
+            // 回的内容是假的，读不懂也行；只要不是被闸门拦下
+            val error = runCatching { cloud.client.startUpload("heads", name, bytes.size.toLong(), hash) }.exceptionOrNull()
+            assertFalse(error is ViewOnlyException, error.toString())
+        }
+        assertTrue(cloud.writes.any { it.startsWith("POST /drive/v1/files ") && name in it }, cloud.writes.toString())
+    }
+
+    @Test
+    fun `opening the viewer's features lets them through but never what cannot be undone`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val files = "/drive/v1/files"
+        val odd = """{"kind":"drive#file","name":"x.jpg","size":"5","hash":"Z","upload_type":"UPLOAD_TYPE_RESUMABLE","parent_id":"elsewhere"}"""
+        gate.writes = ViewerWrites.LIBRARY
+        // 没在做看片版的事：照样拦
+        assertFalse(gate.ask("POST", drive, files, odd))
+        assertFalse(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"b"}}"""))
+        gate.permittingUpload("p", "A".repeat(40) + ".jpg", 5, "H") {
+            assertTrue(gate.ask("POST", drive, files, odd))
+            assertTrue(gate.ask("POST", "api-drive.example.test", files, odd))
+            assertTrue(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"b"}}"""))
+            for (path in listOf("/drive/v1/files:batchDelete", "/drive/v1/files:batchTrash", "/drive/v1/files/trash:empty", "/drive/v1/share", "/drive/v1/share/restore")) {
+                assertFalse(gate.ask("POST", drive, path, "{}"), path)
+            }
+        }
+        gate.writes = ViewerWrites.VIEW
+        gate.permittingUpload("p", "A".repeat(40) + ".jpg", 5, "H") { assertFalse(gate.ask("POST", drive, files, odd)) }
+        gate.writes = ViewerWrites.ALL
+        assertTrue(gate.ask("POST", drive, "/drive/v1/files:batchDelete", "{}"))
+        assertTrue(gate.ask("DELETE", "anything.test", "/x", null))
+        Unit
+    }
+
+    @Test
+    fun `the phone's own people index can be uploaded and nothing else`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val name = "people-20261203-120000-phone.json"
+        fun body(file: String = name, size: String = "5000") =
+            """{"kind":"drive#file","name":"$file","size":"$size","hash":"H","upload_type":"UPLOAD_TYPE_RESUMABLE","parent_id":"lib","body":{"duration":""},"objProvider":{"provider":"UPLOAD_TYPE_UNKNOWN"}}"""
+        gate.permittingIndex("lib", name, 5_000, "H") {
+            assertTrue(gate.ask("POST", drive, "/drive/v1/files", body()))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(file = "people-20261203-120000.json")))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(size = "5001")))
+        }
+        for (bad in listOf("people-20261203-120000.json", "rules-20261203-120000-phone.json", "../people-20261203-120000-phone.json")) {
+            assertFailsWith<IllegalArgumentException>(bad) { gate.permittingIndex("lib", bad, 1, "H") {} }
+        }
+        assertFailsWith<IllegalArgumentException> { gate.permittingIndex("lib", name, 9_000_000, "H") {} }
+        Unit
+    }
+
+    @Test
+    fun `a plugin file is allowed only into the plugin folder with its exact name and size`() = runBlocking {
+        val gate = ViewOnlyGate()
+        fun body(file: String = "sort.js", size: String = "120", parent: String = "plugins") =
+            """{"kind":"drive#file","name":"$file","size":"$size","hash":"H","upload_type":"UPLOAD_TYPE_RESUMABLE","parent_id":"$parent","body":{"duration":""},"objProvider":{"provider":"UPLOAD_TYPE_UNKNOWN"}}"""
+        gate.permittingPlugin("plugins", "sort.js", 120, "H") {
+            assertTrue(gate.ask("POST", drive, "/drive/v1/files", body()))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(file = "sort.json")))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(parent = "lib")))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(size = "121")))
+        }
+        assertFalse(gate.ask("POST", drive, "/drive/v1/files", body()), "做完就不放了")
+        for (bad in listOf("sort.exe", "a/b.js", "..\\x.js", "x".repeat(81) + ".js")) {
+            assertFailsWith<IllegalArgumentException>(bad) { gate.permittingPlugin("plugins", bad, 1, "H") {} }
+        }
+        assertFailsWith<IllegalArgumentException> { gate.permittingPlugin("plugins", "big.js", 2_000_000, "H") {} }
+        Unit
+    }
+
+    @Test
+    fun `the files page is locked unless everything is open`() {
+        val before = ViewerMode.gate
+        try {
+            ViewerMode.gate = null
+            assertFalse(ViewerMode.locked)
+            val gate = ViewOnlyGate()
+            ViewerMode.gate = gate
+            assertTrue(ViewerMode.locked)
+            gate.writes = ViewerWrites.LIBRARY
+            assertTrue(ViewerMode.locked)
+            gate.writes = ViewerWrites.ALL
+            assertFalse(ViewerMode.locked)
+        } finally {
+            ViewerMode.gate = before
+        }
+    }
+
+    private val edit = PeopleEdit("edit0001", 1_800_000_000, EditKind.NAME, person = "p1", name = "新名字")
+
+    @Test
+    fun `an edit is one empty folder in the changes folder and nothing else`() = runBlocking {
+        val cloud = Cloud(library + folder("lib", "_片库") + folder("changes", "改动", "lib"))
+        runCatching { cloud.client.sendEdit(cloud.gate, edit) }                     // 假云盘不回文件夹的 id，发出去就够了
+        assertEquals(1, cloud.writes.size)
+        assertTrue(cloud.writes.single().startsWith("POST /drive/v1/files {"), cloud.writes.single())
+        assertTrue("\"parent_id\":\"changes\"" in cloud.writes.single() && "\"name\":\"${folderName(edit)}\"" in cloud.writes.single())
+        assertFailsWith<ViewOnlyException> { cloud.client.createFolder("changes", "e1-abcdefgh") }
+        cloud.client.close()
+    }
+
+    @Test
+    fun `no edit without exactly one changes folder, or with a name that does not fit`() = runBlocking {
+        for (files in listOf(library, library + folder("lib", "_片库"), library + folder("lib", "_片库") + folder("lib2", "_片库") + folder("changes", "改动", "lib"),
+            library + folder("lib", "_片库") + folder("c1", "改动", "lib") + folder("c2", "改动", "lib"))) {
+            val cloud = Cloud(files)
+            assertFailsWith<ViewOnlyException> { cloud.client.sendEdit(cloud.gate, edit) }
+            assertEquals(emptyList(), cloud.writes.toList())
+            cloud.client.close()
+        }
+        val cloud = Cloud(library + folder("lib", "_片库") + folder("changes", "改动", "lib"))
+        assertFailsWith<ViewOnlyException> { cloud.client.sendEdit(cloud.gate, edit.copy(name = "长".repeat(60))) }
         assertEquals(emptyList(), cloud.writes.toList())
         cloud.client.close()
     }

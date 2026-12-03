@@ -195,6 +195,15 @@ class AppScene private constructor(
         click(node.boundsInRoot.center)
     }
 
+    /** 换掉输入框里的字。对话框里的输入框坐标是它自己窗口的，点不准，走无障碍的改字。 */
+    fun setText(old: String, new: String) {
+        val node = nodes().lastOrNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text == old }
+            ?: error("找不到输入框「$old」；现有输入：${editableTexts()}")
+        val action = node.config.getOrNull(SemanticsActions.SetText)?.action ?: error("这个输入框改不了字：$old")
+        check(edt { action(androidx.compose.ui.text.AnnotatedString(new)) })
+        changed(); idle(300)
+    }
+
     /** Invoke the visible control's accessibility click; popup roots can expose local coordinates. */
     fun semanticsClick(text: String) {
         pumpUntil { nodes().any { it.layoutInfo.isPlaced && it.texts().any { value -> value == text } } }

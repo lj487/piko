@@ -5,3 +5,4 @@
 
 # 在 macOS 与 Linux 上执行的脚本一律 LF：Windows 上打的包也带着 apply-update-mac.sh，带着 CR 的 bash 脚本跑不起来
 *.sh text eol=lf
+shared/src/desktopTest/resources/viewer-contract/* -text

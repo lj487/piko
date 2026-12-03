@@ -2,16 +2,24 @@ package dev.piko.shared.viewer
 
 import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.viewer.faces.FaceKit
+import dev.piko.shared.viewer.imports.ImportProblem
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
+import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -44,12 +52,28 @@ class ViewerData(
     cache: PikoCacheStore,
     /** 丢了就没了的放应用私有目录。 */
     kept: PikoCacheStore,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val client: () -> PikPakClient?,
     repository: () -> PikoDriveRepository,
     val lock: ViewerLock? = null,
+    /** 查资料用的网络；没有就不做新视频、海报这些。 */
+    web: ViewerWeb? = null,
+    private val tools: PictureTools? = null,
+    secrets: ViewerSecrets? = null,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val moveAway: suspend (List<String>) -> Result<Unit> = { repository().trash(it) },
+    faces: FaceKit? = null,
+    files: ViewerFiles? = null,
+    /** 跑插件脚本的引擎；没有就只认设置文件。 */
+    scripts: dev.piko.shared.viewer.plugins.ScriptEngine? = null,
+    /** 发通知；没有就不给开关。 */
+    val notices: ViewerNotices? = null,
+    /** 入口能不能后台保活。 */
+    val canKeepAlive: Boolean = false,
 ) {
+    /** 现在连着 Wi‑Fi。 */
+    val onWifi: Boolean get() = tools?.onWifi == true
+
     private val opening = Mutex()
 
     /** 从哪一页开始放的，那一页的视频和顺序；播放器照它接着放。 */
@@ -68,19 +92,215 @@ class ViewerData(
         onProblem = { problems.note(it.code) },
     )
 
+    /** 电脑不在时手机自己做的事。 */
+    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, files, scripts = scripts, onMoved = ::movedAway, onProblem = { problem -> problems.note(problem.code) }, tell = { title, body -> if (settings.flow.value.notify) notices?.say(title, body) }) }
+
+    /** 在这台手机上移走、索引还没更新的视频。 */
+    val gone = GoneVideos(kept, now)
+
+    /** 手动改的人物，等电脑读。 */
+    val edits = PeopleEdits(kept, now) { edit ->
+        signedIn().sendEdit(ViewerMode.gate ?: throw ViewOnlyException(), edit)
+    }
+
+    init {
+        // 改网盘放开到哪一步，跟着这个账号的设置走
+        scope.launch { settings.flow.collect { ViewerMode.gate?.writes = it.writes } }
+    }
+
     private fun signedIn(): PikPakClient = client() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
 
     /** 换了账号，或应用刚打开。 */
     suspend fun open(account: String) = opening.withLock {
         settings.open(account)
         history.open(account)
+        edits.open(account)
+        gone.open(account)
+        people.edited(edits.pending.value)
+        people.dropped(hidden())
+        work?.open(account)
     }
 
-    suspend fun refreshPeople(force: Boolean = false) {
-        val account = client()?.account ?: return
+    /** 索引有几 MB，读它、摆它都不占界面那条线。 */
+    suspend fun refreshPeople(force: Boolean = false) = withContext(Dispatchers.Default) {
+        val account = client()?.account ?: return@withContext
         open(account)
         people.open(account, force)
+        val state = people.state.value
+        state.index?.edits?.let { edits.settle(it) }
+        state.plain?.takeIf { !it.fromFolders && state.checkedAt > 0 }?.let { gone.settle(it) }
+        people.edited(edits.pending.value)
+        people.dropped(hidden())
         people.loadCovers()
+        background(force)
+    }
+
+    private var busy: Job? = null
+    private var workedAt = 0L
+
+    /** 人物先显示出来，这些在后面慢慢做；上一轮没做完就不再开一轮，没隔够久也不开：切来切去不该一直忙。 */
+    private fun background(force: Boolean) {
+        val work = work ?: return
+        if (busy?.isActive == true) return
+        if (!force && now() - workedAt < WORK_GAP) return
+        workedAt = now()
+        busy = scope.launch(Dispatchers.Default) {
+            ViewerBusy.holding {
+                work.refresh()
+                people.loadCovers()
+                work.imports.tick()
+                work.pictures.make()
+                work.faces.recognise()
+                people.loadCovers()
+            }
+        }
+    }
+
+    private var resumedAt = 0L
+
+    /** 回到应用：隔一分钟以上就重新对一下目录，PikPak 那边新加的马上进人物和最近添加（用户 2026-12-03）。 */
+    suspend fun resumed() {
+        val work = work ?: return
+        if (now() - resumedAt < RESUME_GAP) return
+        resumedAt = now()
+        refreshPeople()
+        // 后台那一轮会对目录的，就不再对一遍
+        if (busy?.isActive != true) withContext(Dispatchers.Default) { ViewerBusy.holding { work.refresh() } }
+    }
+
+    /** 系统在后台叫醒：看导入的进度，下好的整理进库，新视频归到人物下。应用没开着也会叫。 */
+    suspend fun wake() = ViewerBusy.holding {
+        val account = client()?.account ?: return@holding
+        open(account)
+        people.open(account)
+        val work = work ?: return@holding
+        work.imports.tick()
+        work.refresh()
+    }
+
+    /** 充电、连着 Wi-Fi 时系统给的长一点的后台时间：海报、大头照、认脸。 */
+    suspend fun idle() = ViewerBusy.holding {
+        val account = client()?.account ?: return@holding
+        open(account)
+        people.open(account)
+        val work = work ?: return@holding
+        work.refresh()
+        work.pictures.make()
+        work.faces.recognise()
+        people.loadCovers()
+        // 一周查一遍整个片库，冷的提前唤醒；没查完的下次接着
+        work.warm.periodic { onWifi }
+    }
+
+    /** 用这一张当大头照；不随界面结束。[done] 的参数是没换成的原因，换成了是 null。 */
+    fun useHead(person: String, shot: HeadShot, done: (String?) -> Unit) {
+        val work = work ?: return
+        scope.launch {
+            val problem = try {
+                // 选定的这张脸也当这个人的样脸：电脑不开时手机认新视频、挑头像都用它
+                shot.vector?.let { vector -> people.state.value.index?.person(person)?.name?.let { name -> work.faces.remember(person, name, vector) } }
+                work.pictures.useHead(person, shot.bytes)
+                people.loadCovers()
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ViewOnlyException) {
+                e.errorDescription ?: ViewerMode.REFUSED
+            } catch (e: Exception) {
+                failed(e).label
+            }
+            done(problem)
+        }
+    }
+
+    /** 移到“_待删除”的结果。[problem] 是没移完的原因。 */
+    class Removal(val moved: Int, val left: Int, val problem: String?)
+
+    /**
+     * 把这些视频（连它们自己的字幕）移到“_待删除”，移走的马上不列。一批一批移，中间出错就停，已经移走的算数。
+     * 不随界面结束。
+     */
+    fun removeVideos(ids: List<String>, done: (Removal) -> Unit) {
+        scope.launch(Dispatchers.Default) { done(ViewerBusy.holding { remove(ids) }) }
+    }
+
+    internal suspend fun remove(ids: List<String>): Removal {
+        val wanted = ids.distinct()
+        var moved = 0
+        var problem: String? = null
+        // 移要等网盘几秒到一分多钟：先不列，没移成的再列回来
+        leaving.update { it + wanted }
+        people.dropped(hidden())
+        try {
+            for (batch in wanted.chunked(REMOVE_BATCH)) {
+                val failure = moveAway(batch).exceptionOrNull()
+                if (failure is CancellationException) throw failure
+                if (failure != null) {
+                    problem = (failure as? ViewOnlyException)?.errorDescription ?: (failure as? ImportProblem)?.message ?: failed(failure).label
+                    break
+                }
+                moved += batch.size
+                gone.add(batch)
+            }
+        } finally {
+            withContext(NonCancellable) {
+                leaving.update { it - wanted.toSet() }
+                people.dropped(hidden())
+            }
+        }
+        people.loadCovers()
+        return Removal(moved, wanted.size - moved, problem)
+    }
+
+    private val leaving = MutableStateFlow<Set<String>>(emptySet())
+
+    private fun hidden(): Set<String> = gone.flow.value.keys + leaving.value
+
+    /** 查重移走的：和删除一样，索引更新以前先不列。 */
+    private suspend fun movedAway(ids: List<String>) {
+        gone.add(ids)
+        people.dropped(hidden())
+    }
+
+    /** 改一条：发给电脑，手机上马上照着显示。发不出去抛出来，什么也没改。 */
+    suspend fun edit(kind: EditKind, person: String = "", into: String = "", name: String = "", video: String = "", undo: String = "") {
+        val time = now()
+        val index = people.state.value.index
+        edits.add(
+            PeopleEdit(
+                newEditId(time), time / 1000, kind,
+                person = person, into = into, name = name, video = video, undo = undo,
+                from = index?.person(person)?.name.orEmpty(),
+                to = name.ifEmpty { index?.person(into)?.name.orEmpty() },
+            ),
+        )
+        people.edited(edits.pending.value)
+        people.loadCovers()
+    }
+
+    /** 同上，不随界面结束。[done] 的参数是没改成的原因，改成了是 null。 */
+    fun change(
+        kind: EditKind,
+        person: String = "",
+        into: String = "",
+        name: String = "",
+        video: String = "",
+        undo: String = "",
+        done: (String?) -> Unit,
+    ) {
+        scope.launch {
+            val problem = try {
+                edit(kind, person, into, name, video, undo)
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ViewOnlyException) {
+                e.errorDescription ?: ViewerMode.REFUSED
+            } catch (e: Exception) {
+                failed(e).label
+            }
+            done(problem)
+        }
     }
 
     suspend fun videosById(ids: List<String>): List<FileStat> = loadVideosById(signedIn(), ids)
@@ -101,13 +321,25 @@ class ViewerData(
         }
         appendLine("索引写于 ${index?.updatedText?.filter { it.isDigit() || it in "-: T" }.orEmpty().ifBlank { "不明" }}")
         appendLine("上次核对 ${if (state.checkedAt > 0) time(state.checkedAt) else "还没有"}；现在的问题 ${state.problem?.code ?: "无"}")
+        appendLine("索引写着的视频 ${index?.files?.size ?: 0}；刚移走 ${gone.flow.value.size}")
         appendLine("有海报 ${index?.posters?.size ?: 0}；最近添加 ${index?.recent?.size ?: 0}；有字幕 ${index?.subtitled?.size ?: "不明"}")
+        appendLine("手动改动 ${index?.edits?.let { "${it.size} 条，没对上 ${it.count { e -> e.state == DoneEdit.State.FAILED }}" } ?: "电脑还不会读"}；等电脑读 ${edits.pending.value.size}")
+        work?.let { w ->
+            appendLine("导入 ${w.imports.flow.value.groupingBy { it.state.name }.eachCount()}；海报大头照 ${w.pictures.state.value}；TPDB ${if (w.tpdb.ready) "填了" else "没填"}")
+            appendLine("认脸 ${w.faces.state.value}")
+        }
         appendLine("收藏 ${settings.flow.value.favourites.size}；观看记录 ${history.flow.value.size}；接着看 ${history.flow.value.count { it.resumable }}")
-        appendLine("开屏锁 ${if (lock == null) "没有" else if (lock.enabled) "开" else "关"}；连续播放 ${if (settings.flow.value.playNext) "开" else "关"}")
+        appendLine("开屏锁 ${if (lock == null) "没有" else if (lock.enabled) "开" else "关"}；连续播放 ${if (settings.flow.value.playNext) "开" else "关"}；改网盘 ${settings.flow.value.writes.name}")
         appendLine()
         val seen = problems.flow.value
         appendLine("这次打开以后出过的问题 ${seen.size} 个（新的在前）")
         seen.forEach { (at, code) -> appendLine("  ${time(at)} $code") }
+    }
+
+    private companion object {
+        const val WORK_GAP = 10 * 60_000L
+        const val RESUME_GAP = 60_000L
+        const val REMOVE_BATCH = 50
     }
 
     private fun time(millis: Long): String = Instant.fromEpochMilliseconds(millis).toString().substringBefore('.')

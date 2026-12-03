@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Refresh
+import dev.piko.ui.components.ToTopOnTap
 import dev.piko.ui.components.TooltipIconButton
 import kotlinx.coroutines.coroutineScope
 import androidx.compose.material.icons.outlined.History
@@ -198,11 +199,13 @@ fun ProfileScreen(
             }
         },
     ) { innerPadding ->
+        val scroll = rememberScrollState()
+        ToTopOnTap(scroll)
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = 16.dp)
                 .padding(top = 8.dp, bottom = 24.dp)
                 .readableWidth(),

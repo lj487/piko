@@ -53,8 +53,12 @@ class JvmGatedClientsTest {
         FileStat(kind = "drive#file", id = "v1", parentId = "p1", name = "a.mp4"),
     )
 
+    // 移动发出去以后，假网盘把文件放到目标文件夹：删除移完会去核对
+    @Volatile
+    private var movedTo: Pair<String, String>? = null
+
     private fun FileStat.json() =
-        """{"kind":"$kind","id":"$id","parent_id":"$parentId","name":"$name","size":"1","mime_type":"","trashed":false,"phase":"PHASE_TYPE_COMPLETE"}"""
+        """{"kind":"$kind","id":"$id","parent_id":"${movedTo?.takeIf { it.first == id }?.second ?: parentId}","name":"$name","size":"1","mime_type":"","trashed":false,"phase":"PHASE_TYPE_COMPLETE"}"""
 
     private val handler: MockRequestHandler = { request ->
         val path = request.url.encodedPath
@@ -69,6 +73,10 @@ class JvmGatedClientsTest {
                 """{"files":[${files.filter { it.id in request.url.parameters.getAll("ids").orEmpty() }.joinToString(",") { it.json() }}],"next_page_token":""}"""
             request.method == HttpMethod.Get && path.startsWith("/drive/v1/tasks") ->
                 """{"id":"T","phase":"PHASE_TYPE_COMPLETE","tasks":[{"id":"T","phase":"PHASE_TYPE_COMPLETE"}],"next_page_token":""}"""
+            path.endsWith(":batchMove") -> {
+                if ("\"v1\"" in body && "\"pending\"" in body) movedTo = "v1" to "pending"
+                """{"task_id":"T","ids":["x"]}"""
+            }
             else -> """{"task_id":"T","ids":["x"]}"""
         }
         respond(text, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))

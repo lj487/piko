@@ -1,6 +1,10 @@
 package dev.piko.ui.viewer
 
+import dev.piko.shared.viewer.plugins.PluginHooks
+import dev.piko.shared.viewer.plugins.RecentItem
+import dev.piko.shared.viewer.plugins.ViewerTuning
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -23,21 +27,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.viewer.CatalogRow
 import dev.piko.shared.viewer.LoadProblem
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.Watched
+import dev.piko.shared.viewer.recentAdded
+import dev.piko.shared.viewer.toFile
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.PikoDialog
 import dev.piko.ui.components.PikoDialogConfirm
 import dev.piko.ui.components.PikoEmptyState
 import dev.piko.ui.components.PikoScaffold
 import dev.piko.ui.components.PikoTopBar
+import dev.piko.ui.components.RefreshBox
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private const val ROW_ITEMS = 30
+internal val NO_ROWS = kotlinx.coroutines.flow.MutableStateFlow<List<CatalogRow>>(emptyList())
 
 /** 最近：接着看、看过的（这台设备上的记录）、最近添加（索引里的）。 */
 @Composable
@@ -52,16 +61,30 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     // null 是还没问到；问到了却没有的，是已经删掉的
     var files by remember(client?.account) { mutableStateOf<Map<String, FileStat?>>(emptyMap()) }
     var forgetting by remember { mutableStateOf<Watched?>(null) }
+    var editing by remember { mutableStateOf<Editing?>(null) }
     ScrollToTop(scrollToTop, grid)
     LaunchedEffect(client?.account) { data.refreshPeople() }
 
     val index = state.index
+    val unsorted by (data.work?.unsorted ?: NO_ROWS).collectAsStateWithLifecycle()
+    // 没整理的照目录摆，不用问网盘
+    val loose = remember(unsorted) { unsorted.associate { it.id to it.toFile() } }
     val resume = remember(history) { history.filter { it.resumable }.take(ROW_ITEMS) }
     val seen = remember(history, resume) { history.filter { it !in resume }.take(ROW_ITEMS) }
-    val added = remember(index) { index?.recent.orEmpty().take(60) }
-    val wanted = remember(resume, seen, added) { (resume.map { it.fileId } + seen.map { it.fileId } + added).distinct() }
+    val listed = remember(index, unsorted) { recentAdded(index, unsorted, ViewerTuning.config.recentItems) }
+    // 插件可以再筛、再排（见 plugins/Plugins.kt）
+    val added = withPlugins(data, PluginHooks.RECENT, listed) { ids ->
+        recentAdded(
+            ids.map { id ->
+                val file = loose[id] ?: index?.file(id)
+                RecentItem(id, file?.name.orEmpty(), data.work?.unsortedPath(id).orEmpty(), file?.createdTime.orEmpty(), file?.sizeBytes ?: 0L, id in loose)
+            },
+        )?.map { it.id }
+    }
+    val wanted = remember(resume, seen, added, loose) { (resume.map { it.fileId } + seen.map { it.fileId } + added).distinct().filter { it !in loose } }
     LaunchedEffect(client?.account, wanted, attempt) {
-        val missing = wanted.filter { it !in files }
+        // 索引里写着的直接摆，不用问
+        val missing = wanted.filter { it !in files && index?.files?.containsKey(it) != true }
         if (missing.isEmpty()) return@LaunchedEffect
         try {
             problem = null
@@ -76,7 +99,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     // 还没问到时先按记录里的名字摆出来，没网也看得到；已经删掉的不摆
     fun card(entry: Watched): FileStat? = when {
         entry.fileId in files -> files[entry.fileId]
-        else -> FileStat(kind = FileKind.FILE, id = entry.fileId, name = entry.name)
+        else -> index?.file(entry.fileId) ?: FileStat(kind = FileKind.FILE, id = entry.fileId, name = entry.name)
     }
     fun play(file: FileStat, person: String) {
         scope.launch {
@@ -96,7 +119,8 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
             )
             return@PikoScaffold
         }
-        PosterGrid(padding, grid) {
+        RefreshBox(isRefreshing = state.refreshing, onRefresh = { scope.launch { data.refreshPeople(force = true) } }, modifier = Modifier.padding(padding)) {
+        PosterGrid(PaddingValues(), grid) {
             if (failed != null) {
                 item(key = "problem", span = { GridItemSpan(maxLineSpan) }) { ProblemLine(failed) { attempt++ } }
             }
@@ -120,15 +144,24 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                     }
                 }
             }
-            val fresh = added.mapNotNull { files[it] }
+            val fresh = added.mapNotNull { loose[it] ?: if (it in files) files[it] else index?.file(it) }
             if (fresh.isNotEmpty()) {
                 item(key = "added-title", span = { GridItemSpan(maxLineSpan) }) { SectionTitle(tr("最近添加", "Recently added", "最近追加", "최근 추가", "最近新增")) }
                 items(fresh, key = { "added-${it.id}" }) { file ->
-                    Poster(file.withPoster(index), progress = history.progressOf(file.id)) { play(file, "") }
+                    val isLoose = file.id in loose
+                    Poster(
+                        file.withPoster(index),
+                        progress = history.progressOf(file.id),
+                        // 还没整理进片库的：标出来，长按不给改（电脑只改片库里的）
+                        badge = if (isLoose) tr("未整理", "Unsorted", "未整理", "미정리", "未整理") else null,
+                        onLongClick = if (isLoose) null else ({ editing = Editing.Video(file, null) }),
+                    ) { play(file, "") }
                 }
             }
         }
+        }
     }
+    if (index != null) EditPanels(data, index, editing, onChange = { editing = it })
     forgetting?.let { entry ->
         PikoDialog(
             onDismissRequest = { forgetting = null },

@@ -1,5 +1,10 @@
 package dev.piko.ui.components
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import dev.piko.shared.i18n.tr
 
 import androidx.compose.animation.AnimatedVisibility
@@ -115,6 +120,10 @@ fun PikoSheet(
         rememberModalBottomSheetState(skipPartiallyExpanded = skipPartiallyExpanded)
     }
     val latestDismiss by rememberUpdatedState(onDismissRequest)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val pullToClose = remember(density) {
+        PullToClose(with(density) { PULL_TO_CLOSE.toPx() }, with(density) { FLING_TO_CLOSE.toPx() }) { latestDismiss() }
+    }
     dev.piko.ui.platform.ModalCaptionBlocker()
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -127,6 +136,7 @@ fun PikoSheet(
         Column(
             Modifier
                 .then(if (maxHeightFraction != null) Modifier.fillMaxHeight(maxHeightFraction) else Modifier)
+                .nestedScroll(pullToClose)
                 .wheelStaysInSheet(),
         ) {
             val sheetScope = remember(this) {
@@ -139,6 +149,35 @@ fun PikoSheet(
         }
     }
 }
+
+/**
+ * 面板里的列表滚到顶以后还往下拉：拉过 [distance]，或者拉了一点又往下甩（[fling]），松手就关。
+ * 面板自己也认这一下，但 iPhone 上列表顶头的回弹会先把它吃掉，得一直拉到底才关（用户 2026-12-03）。
+ * 只看不拿：面板照样跟着手往下走。手往回推就减回去。
+ */
+internal class PullToClose(private val distance: Float, private val fling: Float, private val close: () -> Unit) : NestedScrollConnection {
+    private var pulled = 0f
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (available.y < 0f) pulled = (pulled + available.y).coerceAtLeast(0f)
+        return Offset.Zero
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source == NestedScrollSource.UserInput && available.y > 0f) pulled += available.y
+        return Offset.Zero
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        val shut = pulled >= distance || (pulled >= distance / 5 && available.y >= fling)
+        pulled = 0f
+        if (shut) close()
+        return Velocity.Zero
+    }
+}
+
+private val PULL_TO_CLOSE = 80.dp
+private val FLING_TO_CLOSE = 800.dp
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

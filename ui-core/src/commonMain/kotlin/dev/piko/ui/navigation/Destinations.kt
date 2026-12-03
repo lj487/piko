@@ -50,6 +50,10 @@ sealed interface Screen : NavKey {
     @Serializable
     data class Library(val libraryId: String) : Screen
 
+    /** 看片版：查重。 */
+    @Serializable
+    data object Duplicates : Screen
+
     /** 看片版：一个人的视频。 */
     @Serializable
     data class Person(val personId: String, val personName: String) : Screen

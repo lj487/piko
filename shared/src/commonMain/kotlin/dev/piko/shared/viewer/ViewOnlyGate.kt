@@ -1,5 +1,8 @@
 package dev.piko.shared.viewer
 
+import dev.piko.shared.viewer.plugins.PLUGIN_NAME
+import dev.piko.shared.viewer.plugins.PLUGIN_MAX
+import dev.piko.shared.log.PikoLog
 import io.github.nihildigit.pikpak.PikPakDomain
 import io.github.nihildigit.pikpak.PikPakException
 import io.ktor.client.HttpClientConfig
@@ -16,18 +19,33 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.concurrent.Volatile
 
-/** 看片版的总开关。iOS、桌面和安卓入口都在最前面设置 [gate]；没设置时各处照原样。 */
+/** 看片版的总开关。只有 iOS 入口会设置 [gate]；没设置时各处照原样。 */
 object ViewerMode {
     @Volatile
     var gate: ViewOnlyGate? = null
 
     val active: Boolean get() = gate != null
 
+    /** 文件页这些原版的改动要不要拦：看片版、又没有完全放开时拦。 */
+    val locked: Boolean get() = gate?.let { it.writes != ViewerWrites.ALL } ?: false
+
     /** 人物、观看记录这些看片版自己的数据，和 [gate] 一起在入口里设。 */
     @Volatile
     var data: ViewerData? = null
 
     const val REFUSED = "只看模式：看片版不改网盘"
+}
+
+/** 看片版改网盘放开到哪一步。在「我的」里选，按账号存，一直保持到再改。 */
+enum class ViewerWrites {
+    /** 看片模式：看片版自己的功能（查重、导入、海报、删到待删除）也只放行一字不差的那一个请求，文件页不能改。 */
+    VIEW,
+
+    /** 放开看片版的功能：它们在做的时候不逐字核对；文件页照样不能改，永久删除、清空回收站、分享照样拦。 */
+    LIBRARY,
+
+    /** 完全放开：和原版一样，什么都不拦。 */
+    ALL,
 }
 
 /**
@@ -45,26 +63,142 @@ class ViewOnlyException(reason: String = ViewerMode.REFUSED) : PikPakException(
 /**
  * 网盘请求的总出口：只放行读取、登录和验证，其余一律拦下。
  *
- * 默认拒绝：SDK 以后多出的写接口不在放行表里，自然被拦。唯一放行的写操作是 [permittingMove] 期间、
- * 目标与文件都对得上的移动，用来把删除改成移到“_待删除”。
+ * 默认拒绝：SDK 以后多出的写接口不在放行表里，自然被拦。写操作要先在 permitting… 里说清楚做什么，
+ * 期间只有内容一字不差的那一个请求放行：
+ * - [permittingMove]：把这些文件移到这个文件夹。删除改成移到“_待删除”、整理、查重用。
+ * - [permittingFolder]：在“改动”里建一个改动文件夹。
+ * - [permittingNewFolder]：在这个文件夹里建这个名字的文件夹。整理用。
+ * - [permittingRename]：把这个文件改成这个名字。整理用。
+ * - [permittingOffline]：让 PikPak 下载这个磁力，存到这个文件夹。
+ * - [permittingUpload]：往这个文件夹传这一张小图。海报、大头照用。
+ *
+ * 能对哪些文件、哪些文件夹做，由用的地方管（整理见 importMayPutInto）。永久删除、清空回收站、分享没有放行的办法。
  */
 class ViewOnlyGate {
-    private class MovePermit(val ids: Set<String>, val folderId: String)
+    private class Request(val method: String, val host: String, val path: String, val hasQuery: Boolean, val body: String?) {
+        val json: JsonObject? by lazy { runCatching { Json.parseToJsonElement(body.orEmpty()) }.getOrNull() as? JsonObject }
+    }
+
+    /** 一次放行：[what] 是做什么（写日志用），[allows] 放不放，[differs] 说没放时哪几项没对上，只说名字。 */
+    private class Permit(val what: String, val allows: (Request) -> Boolean, val differs: (Request) -> List<String>)
+
+    /** 放开到哪一步，设置里改。默认只看。 */
+    @Volatile
+    var writes: ViewerWrites = ViewerWrites.VIEW
 
     private val turn = Mutex()
-    private val permit = MutableStateFlow<MovePermit?>(null)
+    private val permit = MutableStateFlow<Permit?>(null)
+
+    private suspend fun <T> permitting(what: String, allows: (Request) -> Boolean, differs: (Request) -> List<String>, block: suspend () -> T): T = turn.withLock {
+        permit.value = Permit(what, allows, differs)
+        try {
+            block()
+        } finally {
+            permit.value = null
+        }
+    }
 
     /** [block] 里只许把 [ids] 这些文件移到 [folderId]，别的移动照样拦。 */
     suspend fun <T> permittingMove(ids: Set<String>, folderId: String, block: suspend () -> T): T {
         require(folderId.isNotBlank() && ids.isNotEmpty() && ids.none { it.isBlank() })
-        return turn.withLock {
-            permit.value = MovePermit(ids, folderId)
-            try {
-                block()
-            } finally {
-                permit.value = null
-            }
-        }
+        return permitting("move", { it.drive(POST, MOVE_PATH) && moves(it.json, ids, folderId) }, { request ->
+            val json = request.json
+            val to = json?.get("to") as? JsonObject
+            request.where(POST, MOVE_PATH) + listOfNotNull(
+                "keys".takeIf { json?.keys != setOf("ids", "to") },
+                "to".takeIf { to?.keys != setOf("parent_id") || to["parent_id"].text() != folderId },
+                "ids".takeIf { (json?.get("ids") as? JsonArray).let { list -> list.isNullOrEmpty() || list.any { it.text() !in ids } } },
+            )
+        }, block)
+    }
+
+    /** [block] 里只许在 [parentId] 里建名叫 [name] 的文件夹。[name] 只能是一条改动。 */
+    suspend fun <T> permittingFolder(parentId: String, name: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && isEditFolderName(name))
+        return folderPermit("edit", parentId, name, block)
+    }
+
+    /** [block] 里只许在 [parentId] 里建名叫 [name] 的文件夹。不许建在根目录。 */
+    suspend fun <T> permittingNewFolder(parentId: String, name: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && name.isNotBlank() && '/' !in name && name.length <= 200)
+        return folderPermit("folder", parentId, name, block)
+    }
+
+    private suspend fun <T> folderPermit(what: String, parentId: String, name: String, block: suspend () -> T): T {
+        val wanted = mapOf("kind" to "drive#folder", "parent_id" to parentId, "name" to name)
+        return permitting(what, { it.drive(POST, FILES_PATH) && newFolder(it.json, parentId, name) }, { it.where(POST, FILES_PATH) + it.fields(wanted, exact = true) }, block)
+    }
+
+    /** [block] 里只许把 [id] 改名成 [name]。 */
+    suspend fun <T> permittingRename(id: String, name: String, block: suspend () -> T): T {
+        require(FILE_ID.matches(id) && name.isNotBlank() && '/' !in name)
+        val wanted = mapOf("name" to name)
+        return permitting("rename", { it.drive("PATCH", "$FILES_PATH/$id") && it.json.let { json -> json?.keys == setOf("name") && json["name"].text() == name } }, {
+            it.where("PATCH", "$FILES_PATH/$id") + it.fields(wanted, exact = true)
+        }, block)
+    }
+
+    /** [block] 里只许让 PikPak 下载 [magnet]，存到 [parentId]。 */
+    suspend fun <T> permittingOffline(parentId: String, magnet: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && magnet.startsWith("magnet:?", ignoreCase = true))
+        val wanted = mapOf("kind" to "drive#file", "upload_type" to "UPLOAD_TYPE_URL", "parent_id" to parentId)
+        return permitting("offline", { request ->
+            val json = request.json
+            request.drive(POST, FILES_PATH) && json?.keys == setOf("kind", "upload_type", "parent_id", "url") &&
+                json["kind"].text() == "drive#file" && json["upload_type"].text() == "UPLOAD_TYPE_URL" && json["parent_id"].text() == parentId &&
+                (json["url"] as? JsonObject).let { it?.keys == setOf("url") && it["url"].text() == magnet }
+        }, { request ->
+            val url = request.json?.get("url") as? JsonObject
+            request.where(POST, FILES_PATH) + request.fields(wanted, exact = false) +
+                listOfNotNull("url".takeIf { url?.keys != setOf("url") || url["url"].text() != magnet })
+        }, block)
+    }
+
+    /** [block] 里只许往 [parentId] 传一个叫 [name]、这么大、指纹是 [hash] 的小图，和把它的内容送上去。 */
+    suspend fun <T> permittingUpload(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && PICTURE_NAME.matches(name) && size in 1..MAX_PICTURE)
+        return uploadPermit("upload", parentId, name, size, hash, block)
+    }
+
+    /** [block] 里只许往 [parentId] 传一份手机写的人物索引（`people-<时间>-phone.json`，名字、大小、指纹都对得上），和把它的内容送上去。 */
+    suspend fun <T> permittingIndex(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && PHONE_INDEX_NAME.matches(name) && size in 1..PHONE_INDEX_MAX)
+        return uploadPermit("index", parentId, name, size, hash, block)
+    }
+
+    /** [block] 里只许往 [parentId]（`/_片库/插件`）传一个插件文件（`名字.js`、`名字.json`，1 MB 以内，名字、大小、指纹都对得上）。 */
+    suspend fun <T> permittingPlugin(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && PLUGIN_NAME.matches(name) && size in 1..PLUGIN_MAX)
+        return uploadPermit("plugin", parentId, name, size, hash, block)
+    }
+
+    private suspend fun <T> uploadPermit(what: String, parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
+        val wanted = mapOf("kind" to "drive#file", "upload_type" to "UPLOAD_TYPE_RESUMABLE", "parent_id" to parentId, "name" to name, "size" to size.toString(), "hash" to hash)
+        return permitting(what, { request ->
+            val json = request.json
+            (request.drive(POST, FILES_PATH) && json != null && json["kind"].text() == "drive#file" && json["upload_type"].text() == "UPLOAD_TYPE_RESUMABLE" &&
+                json["parent_id"].text() == parentId && json["name"].text() == name && json["size"].text() == size.toString() && json["hash"].text() == hash) ||
+                ((request.method == POST || request.method == "PUT") && STORAGE_HOST.matches(request.host))
+        }, { request ->
+            if (request.host !in DRIVE_HOSTS && !STORAGE_HOST.matches(request.host)) listOf("host") else request.where(POST, FILES_PATH) + request.fields(wanted, exact = false)
+        }, block)
+    }
+
+    private fun Request.drive(method: String, path: String) = host in DRIVE_HOSTS && this.method == method && this.path == path
+
+    /** 没对上的是请求的哪一部分：域名、方法、路径、查询串。 */
+    private fun Request.where(method: String, path: String): List<String> = listOfNotNull(
+        "host".takeIf { host !in DRIVE_HOSTS },
+        "method".takeIf { this.method != method },
+        "path".takeIf { this.path != path },
+        "query".takeIf { hasQuery },
+    )
+
+    /** 内容里哪几项和 [wanted] 不一样；[exact] 时多出来的也算。只说名字。 */
+    private fun Request.fields(wanted: Map<String, String>, exact: Boolean): List<String> {
+        val json = json ?: return listOf(if (body == null) "body" else "json")
+        val extra = if (exact) (json.keys - wanted.keys).map { "+$it" } else emptyList()
+        return wanted.filter { (key, value) -> json[key].text() != value }.keys.toList() + extra
     }
 
     /** 这个请求能不能发出去。[path] 不带查询串。 */
@@ -79,33 +213,61 @@ class ViewOnlyGate {
         // WebSocket 握手也是 GET，但它能往服务端送东西
         val scheme = protocol.lowercase()
         if (scheme != "https" && scheme != "http") return false
-        when (method.uppercase()) {
-            "GET", "HEAD" -> return true
-            "POST" -> Unit
-            else -> return false
-        }
+        val verb = method.uppercase()
+        if (writes == ViewerWrites.ALL) return true
+        if (verb == "GET" || verb == "HEAD") return true
         if (scheme != "https") return false
         val cleanPath = path.replace("%3A", ":", ignoreCase = true)
-        return when (val cleanHost = host.lowercase()) {
-            in SIGN_IN_HOSTS -> cleanPath in SIGN_IN_PATHS
-            in DRIVE_HOSTS -> cleanPath == MOVE_PATH && !hasQuery && allowsMove(body)
-            else -> cleanHost in CONFIG_HOSTS && cleanPath == CONFIG_PATH
+        val cleanHost = host.lowercase()
+        if (verb == POST && cleanHost in SIGN_IN_HOSTS && cleanPath in SIGN_IN_PATHS) return true
+        if (verb == POST && cleanHost in CONFIG_HOSTS && cleanPath == CONFIG_PATH) return true
+        val current = permit.value
+        // 放开看片版的功能：它在做的时候不逐字核对，只拦删了回不来的和分享
+        if (current != null && writes == ViewerWrites.LIBRARY && !lasting(cleanPath)) return true
+        val request = Request(verb, cleanHost, cleanPath, hasQuery, body)
+        // 网盘接口的写操作都不带查询串；送内容的那一台带
+        val allowed = !(hasQuery && cleanHost in DRIVE_HOSTS) && current?.allows?.invoke(request) == true
+        if (!allowed) note(current, request)
+        return allowed
+    }
+
+    /** 删了就回不来、进回收站、或者把东西给别人的：放开看片版功能时也拦。看片版删东西是移到“_待删除”。 */
+    private fun lasting(path: String): Boolean =
+        path.endsWith(":batchDelete") || path.endsWith(":batchTrash") || path.contains("trash:empty") || path.startsWith("/drive/v1/share")
+
+    @Volatile
+    private var notes = 0
+
+    /** 拦下了：写进日志，说是在做什么的时候、哪几项没对上。只有域名、路径和项目名，没有文件名和内容。 */
+    private fun note(current: Permit?, request: Request) {
+        if (notes >= MAX_NOTES) return
+        notes++
+        val head = "${request.method} ${request.host}${request.path}"
+        if (current == null) {
+            PikoLog.w(TAG, "Refused (no permit): $head")
+        } else {
+            val differs = runCatching { current.differs(request) }.getOrDefault(listOf("?"))
+            PikoLog.w(TAG, "Refused during ${current.what}: $head; differs=${differs.joinToString(",").ifEmpty { "-" }}; keys=${request.json?.keys?.sorted()?.joinToString(",") ?: "-"}")
         }
     }
 
-    private fun allowsMove(body: String?): Boolean {
-        val granted = permit.value ?: return false
-        val json = runCatching { Json.parseToJsonElement(body.orEmpty()) }.getOrNull() as? JsonObject ?: return false
-        if (json.keys != setOf("ids", "to")) return false
+    private fun moves(json: JsonObject?, wanted: Set<String>, folderId: String): Boolean {
+        if (json?.keys != setOf("ids", "to")) return false
         val to = json["to"] as? JsonObject ?: return false
-        if (to.keys != setOf("parent_id") || to["parent_id"].text() != granted.folderId) return false
+        if (to.keys != setOf("parent_id") || to["parent_id"].text() != folderId) return false
         val ids = json["ids"] as? JsonArray ?: return false
-        return ids.isNotEmpty() && ids.all { it.text() in granted.ids }
+        return ids.isNotEmpty() && ids.all { it.text() in wanted }
     }
+
+    private fun newFolder(json: JsonObject?, parentId: String, name: String): Boolean =
+        json?.keys == setOf("kind", "parent_id", "name") && json["kind"].text() == "drive#folder" &&
+            json["parent_id"].text() == parentId && json["name"].text() == name
 
     private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     private companion object {
+        const val TAG = "ViewOnly"
+        const val MAX_NOTES = 40
         val SIGN_IN_HOSTS = PikPakDomain.entries.map { "user.${it.root}" }.toSet()
         val DRIVE_HOSTS = PikPakDomain.entries.map { "api-drive.${it.root}" }.toSet()
 
@@ -121,7 +283,17 @@ class ViewOnlyGate {
         val CONFIG_HOSTS = setOf("dl.pikpak.io", "config.mypikpak.com", "config.mypikpak.net", "config.pikpak.me")
         const val CONFIG_PATH = "/config/v1/high_availability"
 
+        const val POST = "POST"
         const val MOVE_PATH = "/drive/v1/files:batchMove"
+
+        /** 新建、上传、离线下载都是它，所以请求的内容要一字不差。 */
+        const val FILES_PATH = "/drive/v1/files"
+        val FILE_ID = Regex("[A-Za-z0-9_-]{1,64}")
+        val PICTURE_NAME = Regex("(?:[0-9A-F]{40}|p[0-9a-f]{16}(?:-[0-9a-f]{8})?)\\.jpg")
+        const val MAX_PICTURE = 2_000_000L
+
+        /** 收文件内容的那几台。 */
+        val STORAGE_HOST = Regex("vip-lixian-[0-9]{1,4}\\.mypikpak\\.(?:com|net)")
     }
 }
 

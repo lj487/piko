@@ -1,0 +1,290 @@
+package dev.piko.shared.viewer.imports
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/** 内存里的网盘。 */
+internal class FakeCloud : ImportCloud {
+    class Node(val item: CloudItem, var name: String, var parent: String)
+
+    val nodes = linkedMapOf<String, Node>()
+    val calls = mutableListOf<String>()
+    val tasks = mutableMapOf<String, TaskState>()
+    var fail: (String) -> Boolean = { false }
+    private var n = 0
+
+    fun new(name: String, parent: String, folder: Boolean, size: Long = 0, hash: String = "", duration: Double = 0.0): String {
+        val id = "f${++n}"
+        nodes[id] = Node(CloudItem(id, name, folder, size, hash, duration), name, parent)
+        return id
+    }
+
+    fun folder(path: String): String = path.split('/').filter { it.isNotEmpty() }.fold("") { parent, name ->
+        nodes.entries.firstOrNull { it.value.parent == parent && it.value.name == name && it.value.item.isFolder }?.key ?: new(name, parent, true)
+    }
+
+    fun put(path: String, size: Long = 2_000_000_000, hash: String = "", duration: Double = 0.0): String =
+        new(path.substringAfterLast('/'), folder(path.substringBeforeLast('/')), false, size, hash, duration)
+
+    fun pathOf(id: String): String {
+        val node = nodes.getValue(id)
+        return (if (node.parent.isEmpty()) "" else pathOf(node.parent)) + "/" + node.name
+    }
+
+    fun files(): List<String> = nodes.filter { !it.value.item.isFolder }.keys.map(::pathOf).sorted()
+    fun all(): List<String> = nodes.map { pathOf(it.key) + if (it.value.item.isFolder) "/" else "" }.sorted()
+
+    private fun call(what: String) {
+        calls += what
+        if (fail(what)) throw IllegalStateException("offline")
+    }
+
+    override suspend fun list(folderId: String): List<CloudItem> =
+        nodes.values.filter { it.parent == folderId }.map { it.item.copy(name = it.name) }.also { if (fail("list")) throw IllegalStateException("offline") }
+
+    override suspend fun mkdir(parentId: String, name: String): String {
+        call("mkdir $name")
+        return new(name, parentId, true)
+    }
+
+    override suspend fun move(ids: List<String>, folderId: String) {
+        call("move")
+        check(folderId.isNotEmpty())
+        ids.forEach { nodes.getValue(it).parent = folderId }
+    }
+
+    override suspend fun rename(id: String, name: String) {
+        call("rename $name")
+        nodes.getValue(id).name = name
+    }
+
+    override suspend fun add(magnet: String, folderId: String): AddedTask {
+        call("add ${pathOf(folderId)}")
+        val id = "t${tasks.size + 1}"
+        tasks[id] = TaskState("PHASE_TYPE_RUNNING", 0, "", "", "")
+        return AddedTask(id, "", "")
+    }
+
+    override suspend fun tasks(ids: List<String>): Map<String, TaskState> = tasks.filterKeys { it in ids }.also { call("tasks") }
+}
+
+class ImportOrganizerTest {
+    private val rules = ImportRules(assertNotNull(RuleData.parse(Json.parseToJsonElement(ORGANIZER_FIXTURE).jsonObject.getValue("rules").toString())))
+
+    private fun JsonElement.texts() = jsonArray.map { it.jsonPrimitive.content }
+
+    private fun load(case: JsonElement): Pair<FakeCloud, ImportJob> {
+        val cloud = FakeCloud()
+        for (row in case.jsonObject.getValue("before").jsonArray) {
+            val (path, folder, size, hash) = row.jsonArray
+            if (folder.jsonPrimitive.boolean) cloud.folder(path.jsonPrimitive.content) else cloud.put(path.jsonPrimitive.content, size.jsonPrimitive.long, hash.jsonPrimitive.content)
+        }
+        val name = case.jsonObject.getValue("name").jsonPrimitive.content
+        val root = cloud.folder(IMPORT_ROOT)
+        val entry = cloud.nodes.entries.single { it.value.parent == root && it.value.name == name }.key
+        return cloud to ImportJob("j", "magnet:?", 0, name = name, fileId = entry)
+    }
+
+    @Test
+    fun `everything ends up where the computer would put it`() = runBlocking {
+        val cases = Json.parseToJsonElement(ORGANIZER_FIXTURE).jsonObject.getValue("cases").jsonArray
+        assertTrue(cases.size >= 80)
+        cases.forEachIndexed { index, case ->
+            val (cloud, job) = load(case)
+            ImportOrganizer(cloud, rules).run(job)
+            val expected = case.jsonObject
+            assertEquals(expected.getValue("after").texts(), cloud.all(), "case $index")
+            assertEquals(expected.getValue("placed").texts(), job.report.placed.map { "${it.dest}/${it.name}" }.sorted(), "case $index")
+            assertEquals(expected.getValue("dups").jsonPrimitive.int, job.report.dups.size, "case $index")
+            assertEquals(expected.getValue("extras").jsonPrimitive.int, job.report.extras.size, "case $index")
+            assertEquals(expected.getValue("junk").jsonPrimitive.int, job.report.junk, "case $index")
+            assertEquals(expected.getValue("created").texts(), job.report.created.sorted(), "case $index")
+            assertEquals(emptyList(), job.pending.toList())
+        }
+    }
+
+    @Test
+    fun `it picks up where it stopped`() = runBlocking {
+        val cases = Json.parseToJsonElement(ORGANIZER_FIXTURE).jsonObject.getValue("cases").jsonArray
+        cases.take(60).forEachIndexed { index, case ->
+            val (cloud, first) = load(case)
+            val random = Random(index)
+            var saved = Json.encodeToString(ImportJob.serializer(), first)
+            cloud.fail = { random.nextInt(5) == 0 }
+            var tries = 0
+            while (tries++ < 400) {
+                val job = Json.decodeFromString(ImportJob.serializer(), saved)      // 每次都像重开了应用
+                val done = runCatching { ImportOrganizer(cloud, rules) { saved = Json.encodeToString(ImportJob.serializer(), it) }.run(job) }.isSuccess
+                if (done) break
+            }
+            assertTrue(tries < 400, "case $index")
+            assertEquals(case.jsonObject.getValue("after").texts(), cloud.all(), "case $index")
+        }
+    }
+
+    // --- 库里已有同一集 ---
+
+    private fun coded(existing: String = "/日本番号/QXZA/QXZA-557.mp4", size: Long = 3_000_000_000, hash: String = "A".repeat(40), duration: Double = 0.0): FakeCloud = FakeCloud().apply {
+        put(existing, 2_000_000_000, "B".repeat(40), duration = 7200.0)
+        put("/日本番号/QXZA/字幕/QXZA-557.zh.srt", 60_000)
+        put("/_导入中/t/hhd800.com@qxza-557.mp4", size, hash, duration)
+        folder("/按人物")
+        folder("/欧美片商")
+    }
+
+    private fun job() = ImportJob("j", "magnet:?", 0, name = "t")
+
+    @Test
+    fun `the same file is put with the things to delete， without asking`() = runBlocking {
+        for (cloud in listOf(coded(size = 2_000_000_000, hash = "B".repeat(40)), coded(size = 2_000_000_000, hash = ""))) {
+            val job = job()
+            ImportOrganizer(cloud, rules).run(job)
+            assertEquals(1, job.report.dups.size)
+            assertTrue("/_待删除/导入/t/hhd800.com@qxza-557.mp4" in cloud.files() && "/日本番号/QXZA/QXZA-557.mp4" in cloud.files())
+        }
+    }
+
+    // --- 换过编码、画质、名字的同一个视频 ---
+
+    private class Alike(val cloud: FakeCloud, val job: ImportJob, val old: ExistingItem, val video: String)
+
+    private fun alike(): Alike {
+        val cloud = FakeCloud()
+        val old = cloud.put("/按人物/Amy/Old name.mp4", 2_000_000_000, "OLD", 600.0)
+        cloud.folder("/其他")
+        cloud.folder("/_待删除")
+        val video = cloud.put("/_导入中/Amy summer/Amy summer.mp4", 4_000_000_000, "NEW", 600.3)
+        val job = ImportJob("j", "magnet:?", 0, name = "Amy summer", fileId = cloud.nodes.getValue(video).parent)
+        return Alike(cloud, job, ExistingItem("/按人物/Amy", cloud.nodes.getValue(old).item), video)
+    }
+
+    private suspend fun Alike.run(vararg found: ExistingItem = arrayOf(old)) = ImportOrganizer(cloud, rules, { found.toList() }).run(job)
+
+    @Test
+    fun `a download that looks like one in the library asks first`() = runBlocking {
+        val case = alike()
+        val before = case.cloud.all()
+        val ask = assertFailsWith<AskUser> { case.run() }
+        assertEquals("", ask.question.code)
+        assertEquals(listOf("/按人物/Amy"), ask.question.existing.map { it.path })
+        assertEquals(before, case.cloud.all())
+    }
+
+    @Test
+    fun `the answer decides which one stays`() = runBlocking {
+        for (answer in Answer.entries) {
+            val case = alike()
+            case.job.answers[case.video] = answer
+            case.run()
+            val files = case.cloud.files()
+            assertEquals(answer != Answer.OLD, "/按人物/Amy/Amy summer.mp4" in files, "$answer $files")
+            assertEquals(answer != Answer.NEW, "/按人物/Amy/Old name.mp4" in files, "$answer $files")
+            assertEquals(answer == Answer.NEW, "/_待删除/导入/旧版本/Amy/Old name.mp4" in files, "$answer $files")
+        }
+    }
+
+    @Test
+    fun `one that is no longer there is not asked about`() = runBlocking {
+        val case = alike()
+        case.run(ExistingItem("/按人物/Bea", case.old.item))
+        assertTrue("/按人物/Amy/Amy summer.mp4" in case.cloud.files())
+    }
+
+    @Test
+    fun `another file of the same code asks`() = runBlocking {
+        for (cloud in listOf(coded(), coded(size = 2_000_000_000))) {
+            val before = cloud.all()
+            val ask = assertFailsWith<AskUser> { ImportOrganizer(cloud, rules).run(job()) }
+            assertEquals("QXZA-557", ask.question.code)
+            assertEquals(listOf("/日本番号/QXZA"), ask.question.existing.map { it.path })
+            assertEquals(before, cloud.all())
+        }
+    }
+
+    private suspend fun answered(answer: Answer, cloud: FakeCloud): ImportJob {
+        val job = job()
+        val ask = assertFailsWith<AskUser> { ImportOrganizer(cloud, rules).run(job) }
+        job.answers[ask.question.videoId] = answer
+        ImportOrganizer(cloud, rules).run(job)
+        return job
+    }
+
+    @Test
+    fun `keeping the new one moves the old one to the things to delete`() = runBlocking {
+        val cloud = coded(duration = 7200.0)
+        val job = answered(Answer.NEW, cloud)
+        assertTrue(listOf("/日本番号/QXZA/QXZA-557.mp4", "/_待删除/导入/旧版本/QXZA/QXZA-557.mp4", "/日本番号/QXZA/字幕/QXZA-557.zh.srt").all { it in cloud.files() }, cloud.files().toString())
+        assertEquals(listOf("/日本番号/QXZA/QXZA-557.mp4"), job.report.replaced.single().old)
+    }
+
+    @Test
+    fun `the old subtitles only stay when the length is the same`() = runBlocking {
+        val cloud = coded(duration = 7300.0)
+        answered(Answer.NEW, cloud)
+        assertTrue("/_待删除/导入/旧版本/QXZA/字幕/QXZA-557.zh.srt" in cloud.files() && "/日本番号/QXZA/字幕/QXZA-557.zh.srt" !in cloud.files())
+    }
+
+    @Test
+    fun `keeping the old one leaves the new one in the task folder`() = runBlocking {
+        val cloud = coded()
+        val job = answered(Answer.OLD, cloud)
+        assertTrue("/_待删除/导入/t/hhd800.com@qxza-557.mp4" in cloud.files() && job.report.kept.size == 1 && job.report.placed.isEmpty())
+    }
+
+    @Test
+    fun `keeping both names the new one differently`() = runBlocking {
+        val cloud = coded()
+        answered(Answer.BOTH, cloud)
+        assertTrue("/日本番号/QXZA/QXZA-557 [多版本-1].mp4" in cloud.files() && "/日本番号/QXZA/QXZA-557.mp4" in cloud.files())
+    }
+
+    @Test
+    fun `other parts of the same code are not asked about`() = runBlocking {
+        val cloud = FakeCloud().apply {
+            put("/日本番号/QXZA/QXZA-557-A.mp4", 2_000_000_000, "B".repeat(40))
+            put("/_导入中/t/QXZA-557-B.mp4", 2_000_000_001, "C".repeat(40))
+        }
+        ImportOrganizer(cloud, rules).run(job())
+        assertTrue("/日本番号/QXZA/QXZA-557-B.mp4" in cloud.files(), cloud.files().toString())
+    }
+
+    // --- 只往该去的地方放 ---
+
+    @Test
+    fun `it only puts things where they belong`() {
+        for (path in listOf("/按人物/张三", "/按人物/张三/字幕", "/日本番号/QXZA", "/欧美片商/Pure/字幕", "/其他/新下载", "/其他/新下载/字幕", "/_待删除/导入", "/_待删除/导入/旧版本/QXZA/字幕")) assertTrue(importMayPutInto(path), path)
+        for (path in listOf("", "/", "/按人物", "/按人物/", "/按人物/a/b", "/日本番号/字幕/x/y", "/其他", "/其他/别的", "/_待删除", "/私人文件", "/私人文件/a", "/按人物/..", "/_片库", "/_待删除/重复", "/按人物//字幕")) assertFalse(importMayPutInto(path), path)
+    }
+
+    @Test
+    fun `a missing download is said so， and two folders of one name stop it`() = runBlocking {
+        assertFailsWith<ImportProblem> { ImportOrganizer(FakeCloud().apply { folder(IMPORT_ROOT) }, rules).run(job()) }
+        val cloud = FakeCloud().apply {
+            put("/_导入中/t/QXZA-557.mp4")
+            new("日本番号", "", true)
+            new("日本番号", "", true)
+        }
+        val before = cloud.all()
+        assertFailsWith<ImportProblem> { ImportOrganizer(cloud, rules).run(job()) }
+        assertEquals(before, cloud.all())
+    }
+
+    @Test
+    fun `sizes are readable`() {
+        assertEquals(listOf("5 MB", "1.5 GB", "12.0 GB"), listOf(5_200_000L, 1_460_000_000L, 12_000_000_000L).map(ImportOrganizer::sizeText))
+    }
+}

@@ -31,6 +31,9 @@ import dev.piko.shared.network.createJvmGatedClients
 import dev.piko.shared.viewer.ViewOnlyGate
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.startViewerData
+import dev.piko.shared.viewer.JvmViewerWeb
+import dev.piko.shared.viewer.plugins.RhinoScriptEngine
+import dev.piko.data.auth.AndroidViewerSecrets
 import java.io.File
 import dev.piko.shared.download.DownloadService
 import dev.piko.shared.download.PikoDownloadCoordinator
@@ -247,6 +250,9 @@ class PikoApplication : Application(), SingletonImageLoader.Factory {
             cache = FilePikoCacheStore(File(cacheDir, "viewer").path),
             kept = FilePikoCacheStore(File(noBackupFilesDir, "viewer").path),
             scope = appScope,
+            web = JvmViewerWeb(OkHttp, gate),
+            secrets = AndroidViewerSecrets(File(noBackupFilesDir, "viewer-secrets")),
+            scripts = RhinoScriptEngine(limitMillis = 30_000),
         )
         appScope.launch {
             combine(sessionManager.cacheMaxBytesFlow, sessionManager.cacheMaxAgeDaysFlow) { cap, days -> cap to days }

@@ -66,6 +66,12 @@ import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.Watched
 import dev.piko.shared.viewer.arrangePeople
 import dev.piko.shared.viewer.arrangeVideos
+import dev.piko.shared.viewer.recentAdded
+import dev.piko.shared.viewer.toFile
+import dev.piko.shared.viewer.plugins.PluginHooks
+import dev.piko.shared.viewer.plugins.PluginKind
+import dev.piko.shared.viewer.plugins.RecentItem
+import dev.piko.shared.viewer.plugins.ViewerTuning
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.FullScreenLoading
 import dev.piko.ui.components.PosterSpoilerBlur
@@ -81,6 +87,8 @@ import dev.piko.ui.viewer.rememberPersonVideos
 import dev.piko.ui.viewer.startAt
 import dev.piko.ui.viewer.statusText
 import dev.piko.ui.viewer.withPoster
+import dev.piko.ui.viewer.withPlugins
+import dev.piko.ui.viewer.NO_ROWS
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
@@ -251,9 +259,11 @@ internal fun TvPeople(data: ViewerData, memory: TvFocusMemory, focus: Boolean, o
         index.people.isEmpty() -> TvMessage((problem ?: LoadProblem.NO_INDEX).label, retry)
         else -> {
             val kinds = remember(index) { PersonKind.entries.filter { it in index.kinds } }
-            val shown = remember(index, kind, choices.peopleSort, choices.favourites) {
+            val arranged = remember(index, kind, choices.peopleSort, choices.favourites) {
                 arrangePeople(index.people, "", kind?.takeIf { it in kinds }, choices.peopleSort, choices.favourites)
             }
+            // 插件可以再筛、再排，和手机一样
+            val shown = withPlugins(data, PluginHooks.PEOPLE, arranged) { sortPeople(it, choices.favourites) }
             val cards = remember(shown, covers, choices.favourites) {
                 shown.map { person ->
                     val card = personCard(person, index, covers)
@@ -310,7 +320,8 @@ internal fun TvPerson(data: ViewerData, page: TvPage.Person, memory: TvFocusMemo
         TvMessage(problem?.label ?: tv("没有视频", "No videos"), loaded.retry)
         return
     }
-    val shown = remember(all, choices.videoSort) { arrangeVideos(all, choices.videoSort) }
+    val arranged = remember(all, choices.videoSort) { arrangeVideos(all, choices.videoSort) }
+    val shown = withPlugins(data, PluginHooks.VIDEOS, arranged) { list -> index?.person(page.id)?.let { personVideos(it, list) } }
     val start: (FileStat) -> Unit = { file ->
         data.history.playingFrom(page.id, shown.map { it.id })
         play(file, shown)
@@ -329,6 +340,8 @@ internal fun TvPerson(data: ViewerData, page: TvPage.Person, memory: TvFocusMemo
                             val label = when (sort) {
                                 VideoSort.NEW -> tv("新的在前", "Newest")
                                 VideoSort.OLD -> tv("旧的在前", "Oldest")
+                                VideoSort.LARGE -> tv("大的在前", "Largest")
+                                VideoSort.SMALL -> tv("小的在前", "Smallest")
                                 VideoSort.NAME -> tv("按名字", "Name")
                             }
                             TvAction(label, selected = sort == choices.videoSort) { data.settings.change { it.copy(videoSort = sort) } }
@@ -351,8 +364,19 @@ internal fun TvRecent(data: ViewerData, memory: TvFocusMemory, focus: Boolean, p
     val index = state.index
     val resume = remember(history) { history.filter { it.resumable }.take(18) }
     val seen = remember(history, resume) { history.filter { it !in resume }.take(18) }
-    val added = remember(index) { index?.recent.orEmpty().take(60) }
-    val wanted = remember(resume, seen, added) { (resume.map { it.fileId } + seen.map { it.fileId } + added).distinct() }
+    val unsorted by (data.work?.unsorted ?: NO_ROWS).collectAsStateWithLifecycle()
+    // 没整理的照目录摆，不用问网盘
+    val loose = remember(unsorted) { unsorted.associate { it.id to it.toFile() } }
+    val listed = remember(index, unsorted) { recentAdded(index, unsorted, ViewerTuning.config.recentItems) }
+    val added = withPlugins(data, PluginHooks.RECENT, listed) { ids ->
+        recentAdded(
+            ids.map { id ->
+                val file = loose[id] ?: index?.file(id)
+                RecentItem(id, file?.name.orEmpty(), data.work?.unsortedPath(id).orEmpty(), file?.createdTime.orEmpty(), file?.sizeBytes ?: 0L, id in loose)
+            },
+        )?.map { it.id }
+    }
+    val wanted = remember(resume, seen, added, loose) { (resume.map { it.fileId } + seen.map { it.fileId } + added).distinct().filter { it !in loose } }
     LaunchedEffect(wanted) {
         val missing = wanted.filter { it !in files }
         if (missing.isEmpty()) return@LaunchedEffect
@@ -365,7 +389,7 @@ internal fun TvRecent(data: ViewerData, memory: TvFocusMemory, focus: Boolean, p
             data.failed(e)
         }
     }
-    if (wanted.isEmpty()) {
+    if (wanted.isEmpty() && added.isEmpty()) {
         TvMessage(tv("还没有看过的", "Nothing watched yet"))
         return
     }
@@ -385,7 +409,7 @@ internal fun TvRecent(data: ViewerData, memory: TvFocusMemory, focus: Boolean, p
         listOf(
             tv("接着看", "Continue watching") to cards("resume", resume),
             tv("看过的", "Watched") to cards("seen", seen),
-            tv("最近添加", "Recently added") to added.mapNotNull { files[it] }.map { file ->
+            tv("最近添加", "Recently added") to added.mapNotNull { loose[it] ?: files[it] }.map { file ->
                 TvCard("added-${file.id}", file.withPoster(index), file.name.substringBeforeLast('.'), history.progressOf(file.id)) { start(file, "") }
             },
         ),
@@ -468,6 +492,7 @@ internal fun TvMe(data: ViewerData) {
                 confirming = "clear"
             }
         }
+        TvPlugins(data)
         TvAction(if (confirming == "logout") tv("再按一次退出登录", "Press again to sign out") else tv("退出登录", "Sign out")) {
             if (confirming == "logout") services.clientManager.logout() else confirming = "logout"
         }
@@ -481,5 +506,29 @@ internal fun TvMe(data: ViewerData) {
             modifier = Modifier.padding(top = 12.dp),
         )
         Text("https://github.com/lj487/piko", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** 网盘 /_片库/插件 里的：设置放进去就生效，脚本在这里按确认开关。插件的按钮会改网盘，电视上不给。 */
+@Composable
+private fun TvPlugins(data: ViewerData) {
+    val work = data.work ?: return
+    val state by work.plugins.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    TvAction(tv("插件：${state.plugins.size} 个，按确认重新读取", "Plugins: ${state.plugins.size}, OK to read again")) {
+        work.detached { work.plugins.refresh(force = true) }
+    }
+    state.problem?.let { Text(tv("网盘里的没读成：$it", "Could not read the drive: $it"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+    state.plugins.forEach { plugin ->
+        val label = when {
+            plugin.kind == PluginKind.SETTINGS -> plugin.name + tv(if (plugin.problem == null) "：设置，已生效" else "：${plugin.problem}", if (plugin.problem == null) ": settings, applied" else ": ${plugin.problem}")
+            plugin.problem != null -> plugin.name + "：" + plugin.problem
+            else -> plugin.name + tv(if (plugin.enabled) "：脚本，开着" else "：脚本，关着", if (plugin.enabled) ": script, on" else ": script, off")
+        }
+        if (plugin.kind == PluginKind.SCRIPT) {
+            TvAction(label, selected = plugin.enabled) { scope.launch { work.plugins.enable(plugin.name, !plugin.enabled) } }
+        } else {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

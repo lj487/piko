@@ -58,6 +58,7 @@ internal val NavKeyConfiguration = SavedStateConfiguration {
             subclass(Screen.DocumentReader::class)
             subclass(Screen.HtmlViewer::class)
             subclass(Screen.Person::class)
+            subclass(Screen.Duplicates::class)
         }
     }
 }

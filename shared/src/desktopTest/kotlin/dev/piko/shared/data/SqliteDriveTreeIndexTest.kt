@@ -27,6 +27,26 @@ class SqliteDriveTreeIndexTest {
     private fun folder(id: String, parent: String = "") = FileStat(id = id, parentId = parent, name = id, kind = FileKind.FOLDER)
     private fun file(id: String, parent: String = "", hash: String = id) = FileStat(id = id, parentId = parent, kind = FileKind.FILE, name = "$id.mp4", size = "100", hash = hash, mimeType = "video/mp4", createdTime = "2025-01-01T00:00:00Z", modifiedTime = "2025-01-02T00:00:00Z")
 
+    @Test fun viewerCatalogueReadsTheRealNodesWithTheirSizes() = fixture { factory ->
+        val index = open(factory)
+        try {
+            val generation = index.beginCandidate()
+            val film = file("film", "a").copy(params = mapOf("duration" to "61", "width" to "1920", "height" to "1080"))
+            index.appendCandidate(generation, listOf(folder("a"), film, file("plain", "a"), file("s", "a").copy(name = "film.zh.srt"), file("p", "a").copy(name = "p.jpg")))
+            index.commitCandidate(generation, 100)
+            index.putVaultEntries("a", listOf(VaultEntry("entry", "archived.mp4", 100, "GCID", addedAt = 123)))
+            fun rows() = dev.piko.shared.viewer.catalogRows(index).associateBy { it.id }
+            assertEquals(setOf("a", "film", "plain", "s"), rows().keys)
+            assertTrue(rows().getValue("a").isFolder)
+            val row = rows().getValue("film")
+            assertEquals(listOf("a", "film.mp4", "FILM", "2025-01-01T00:00:00Z"), listOf(row.parent, row.name, row.hash, row.created))
+            assertEquals(listOf(100.0, 61.0, 1920.0, 1080.0), listOf(row.size.toDouble(), row.duration, row.width.toDouble(), row.height.toDouble()))
+            assertEquals(0.0, rows().getValue("plain").duration)
+            index.applyChange(DriveChange.Deleted(listOf("plain"), setOf("a")))
+            assertEquals(setOf("a", "film", "s"), rows().keys)
+        } finally { index.close() }
+    }
+
     @Test fun restoredInvalidationRemainsIncompleteAfterReopen() = fixture { factory ->
         var index = open(factory)
         try {

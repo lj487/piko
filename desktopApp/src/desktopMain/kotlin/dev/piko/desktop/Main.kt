@@ -33,6 +33,9 @@ import dev.piko.shared.network.createJvmGatedClients
 import dev.piko.shared.viewer.ViewOnlyGate
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.startViewerData
+import dev.piko.shared.viewer.JvmViewerWeb
+import dev.piko.shared.viewer.VaultViewerSecrets
+import dev.piko.shared.viewer.plugins.RhinoScriptEngine
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -1007,6 +1010,10 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
         cache = FilePikoCacheStore(PikoHome.root.resolve("cache/viewer").toString()),
         kept = FilePikoCacheStore(PikoHome.root.resolve("viewer").toString()),
         scope = appScope,
+        web = JvmViewerWeb(OkHttp, checkNotNull(ViewerMode.gate)),
+        secrets = VaultViewerSecrets(desktopPreferenceSecrets()),
+        files = DesktopViewerFiles,
+        scripts = RhinoScriptEngine(limitMillis = 30_000),
     )
     return services
 }

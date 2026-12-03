@@ -88,6 +88,10 @@ kotlin {
         getByName("desktopMain").dependencies {
             implementation(libs.sqlite.jdbc)
         }
+        // 看片版插件的脚本引擎，Windows 和安卓电视都用（iPhone 上用系统的 JavaScriptCore）
+        getByName("jvmSharedMain").dependencies {
+            implementation(libs.rhino)
+        }
         commonTest.dependencies {
             implementation(kotlin("test"))
             implementation(libs.ktor.client.mock)

@@ -1,0 +1,425 @@
+package dev.piko.shared.viewer
+
+import dev.piko.shared.log.PikoLog
+import dev.piko.shared.viewer.faces.FaceBook
+import dev.piko.shared.viewer.faces.FaceReader
+import dev.piko.shared.viewer.faces.pixels
+import dev.piko.shared.viewer.imports.ImportRules
+import dev.piko.shared.viewer.imports.PikPakImportCloud
+import dev.piko.shared.viewer.imports.stemOf
+import io.github.nihildigit.pikpak.imageThumbnailUrlOf
+import io.github.nihildigit.pikpak.listFiles
+import io.github.nihildigit.pikpak.videoThumbnailUrlOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
+import kotlin.time.TimeSource
+import kotlinx.serialization.Serializable
+
+/** 海报、大头照做到哪了。 */
+data class PictureProgress(val waiting: Int = 0, val made: Int = 0, val failed: Int = 0, val running: Boolean = false, val why: String = "")
+
+@Serializable
+private data class SavedPictures(
+    /** 视频指纹 → 海报的指纹。 */
+    val posters: Map<String, String> = emptyMap(),
+    /** 人物 id → 大头照的指纹。 */
+    val heads: Map<String, String> = emptyMap(),
+    /** 人物 id → 自己挑的大头照的指纹，电脑写进索引以前先在手机上显示。 */
+    val chosen: Map<String, String> = emptyMap(),
+    /** 做不成的，到什么时候再试（秒）。 */
+    val later: Map<String, Long> = emptyMap(),
+    /** 2：1.2 起换了打开视频的办法，以前没做成的都再试。 */
+    val version: Int = 1,
+)
+
+/** 海报和大头照：电脑还没做的手机做，传到 `/_片库/封面`；自己挑大头照也在这里。 */
+class PictureWork internal constructor(
+    private val context: WorkContext,
+    private val avbase: Avbase,
+    /** 新来的视频。 */
+    private val fresh: () -> List<FreshVideo>,
+    /** TPDB 上这个人的照片地址。 */
+    private val photoOf: suspend (name: String) -> String?,
+    private val faceReader: suspend () -> FaceReader?,
+    /** 电脑写的样脸。 */
+    private val faceBook: suspend () -> FaceBook? = { null },
+    /** 做好了新的。 */
+    private val onMade: suspend () -> Unit,
+) {
+    private val pictureState = MutableStateFlow(PictureProgress())
+    val state: StateFlow<PictureProgress> = pictureState.asStateFlow()
+    val canMake: Boolean get() = context.tools != null
+    /** 这一轮做大头照用的认脸模型（130 MB）：要用时读一次，这一轮做完放掉。 */
+    private var reader: FaceReader? = null
+    private var readerAsked = false
+
+    private val saved = KeptState(context.kept, SavedPictures.serializer(), SavedPictures(version = SAVED_VERSION), "pictures") { it.copy(later = it.later.filterValues { until -> until > context.now() / 1000 }) }
+
+    /** 自己挑的大头照在手机上的那份：指纹 → 文件路径。网盘那头要过一阵才有缩略图，人物墙先用这份。 */
+    private val localState = MutableStateFlow<Map<String, String>>(emptyMap())
+    val localHeads: StateFlow<Map<String, String>> = localState.asStateFlow()
+
+    private fun headKey(hash: String) = "head-${hash.uppercase()}.jpg"
+
+    /** 返回是不是从旧的一份升上来的。 */
+    internal suspend fun open(account: String): Boolean {
+        var old = false
+        saved.open(account) {
+            old = it.version < SAVED_VERSION
+            if (old) it.copy(later = emptyMap(), version = SAVED_VERSION) else it
+        }
+        pictureState.value = PictureProgress()
+        localState.value = saved.value.chosen.values.mapNotNull { hash -> context.kept.pathOf(headKey(hash))?.let { hash to it } }.toMap()
+        return old
+    }
+
+    /** 照着换上手机做好的、自己挑的。电脑已经写进索引的自己挑的不用再记。 */
+    internal suspend fun dressing(index: PeopleIndex, view: CatalogView): (PeopleIndex) -> PeopleIndex {
+        if (saved.value.chosen.any { (id, hash) -> index.person(id)?.avatarHash == hash }) {
+            saved.change { it.copy(chosen = it.chosen.filter { (id, hash) -> index.person(id)?.avatarHash != hash }) }
+        }
+        val now = saved.value
+        val byHash = view.videos.filter { it.first.hash in now.posters }.associate { it.first.id to now.posters.getValue(it.first.hash) }
+        return { plain -> plain.decorated(byHash, now.heads, now.chosen) }
+    }
+
+    private class PictureTask(val key: String, val make: suspend () -> ByteArray?)
+
+    /** 现在就做，不等充电。 */
+    fun now() {
+        context.scope.launch { ViewerBusy.holding { make(asked = true) } }
+    }
+
+    /** 连着 Wi-Fi、在充电、手机不烫时做几张。[most] 是这次最多几张；[asked] 是人点的，不等充电。 */
+    suspend fun make(most: Int = 20, asked: Boolean = false) {
+        val tools = context.tools ?: return
+        if (pictureState.value.running) return
+        if (!asked && !(tools.onWifi && tools.resting)) return
+        try {
+            val todo = wanted(tools)
+            pictureState.update { it.copy(waiting = todo.size) }
+            if (!tools.onWifi || todo.isEmpty()) return
+            pictureState.update { it.copy(running = true) }
+            var done = 0
+            for (task in todo.take(most)) {
+                if (!tools.onWifi || !(asked || tools.resting)) break
+                // 没做成的原因：取不到画面，还是传不上去。日志里也记，没有片名
+                var why = ""
+                try {
+                    val bytes = task.make()
+                    if (bytes != null && bytes.size in HEAD_BYTES) upload(task.key, bytes) else why = if (bytes == null) "取不到画面" else "图的大小不对"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ViewOnlyException) {
+                    PikoLog.w(TAG, "Picture refused: ${e.errorDescription}")
+                    pictureState.update { it.copy(why = e.errorDescription.orEmpty()) }
+                    throw e
+                } catch (e: Exception) {
+                    context.note(e)
+                    why = problemOf(e).label
+                    PikoLog.w(TAG, "Picture not made: ${e::class.simpleName}")
+                }
+                val ok = why.isEmpty()
+                if (!ok) saved.change { it.copy(later = it.later + (task.key to context.now() / 1000 + PICTURE_RETRY)) }
+                done++
+                pictureState.update { it.copy(waiting = todo.size - done, made = it.made + if (ok) 1 else 0, failed = it.failed + if (ok) 0 else 1, why = why.ifEmpty { it.why }) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            context.note(e)
+        } finally {
+            reader = null
+            readerAsked = false
+            pictureState.update { it.copy(running = false) }
+        }
+        if (pictureState.value.made > 0) onMade()
+    }
+
+    /** 还没有海报的新视频、还没有大头照的新人物。做不成的过几天再试。 */
+    private suspend fun wanted(tools: PictureTools): List<PictureTask> {
+        val owner = context.owner ?: return emptyList()
+        val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return emptyList()
+        val rules = context.bookOf(context.rules() ?: return emptyList())
+        val time = context.now() / 1000
+        val known = saved.value
+        fun due(key: String) = (known.later[key] ?: 0) < time
+        val view = context.catalog.view(owner)
+        val from = dayBefore(index.updated) ?: return emptyList()
+        val posters = view.videos
+            .filter { (row, _) -> row.hash.length == 40 && row.id !in index.posters && row.hash !in known.posters && due(row.hash) && row.created.take(10) >= from && !isTall(row.width, row.height) }
+            .distinctBy { it.first.hash }.sortedByDescending { it.first.created }
+            .map { (row, path) -> PictureTask(row.hash) { posterFor(tools, rules, row, path) } }
+        val named = fresh().flatMap { video -> video.people.map { it to video } }.groupBy({ it.first }, { it.second })
+        val heads = named.keys.filter { name -> index.person(personIdOf(name)) == null && personIdOf(name) !in known.heads && due(personIdOf(name)) }
+            .map { name -> PictureTask(personIdOf(name)) { headFor(tools, rules, name, named.getValue(name)) } }
+        return heads + posters
+    }
+
+    private suspend fun posterFor(tools: PictureTools, rules: ImportRules, row: CatalogRow, path: String): ByteArray? {
+        val code = if (path.startsWith("/日本番号/")) rules.javName(stemOf(row.name))?.code else null
+        val cover = code?.let { avbase.work(it) }?.cover.orEmpty()
+        if (cover.isNotEmpty()) {
+            val picture = tools.open(context.web.picture(cover)) ?: return null
+            try {
+                return picture.front()
+            } finally {
+                picture.close()
+            }
+        }
+        return tools.opened(row.id, { context.link(row.id) }) { url -> tools.posterOf(url) }
+    }
+
+    /**
+     * 先用自己片子里的：番号是本人单独主演的封面上最大的脸，欧美是自己片子里和 TPDB 照片最像的脸（要有认脸的模型）。
+     * 都没有才用照片本身；也没有就不做，不猜。
+     */
+    private suspend fun headFor(tools: PictureTools, rules: ImportRules, name: String, videos: List<FreshVideo>): ByteArray? {
+        val cover = videos.filter { it.kind == PersonKind.CODE && it.people == listOf(name) }
+            .mapNotNull { rules.javName(stemOf(it.row.name))?.code }.firstNotNullOfOrNull { code -> avbase.known(code)?.takeIf { it.actors.size == 1 }?.cover?.ifEmpty { null } }
+        cover?.let { url -> tools.open(context.web.picture(url))?.using { it.head(rightHalf = true) } }?.let { return it }
+        val image = photoOf(name) ?: return null
+        return tools.open(context.web.picture(image))?.using { photo -> headLike(tools, photo, videos) ?: photo.head() }
+    }
+
+    /** 片子里和 [photo] 最像的一张脸。没有模型、不够像、分不出是谁都为 null。 */
+    private suspend fun headLike(tools: PictureTools, photo: Picture, videos: List<FreshVideo>): ByteArray? {
+        if (!readerAsked) {
+            readerAsked = true
+            reader = faceReader()
+        }
+        val reader = reader ?: return null
+        val wanted = photo.pixels()?.let { reader.read(it) }?.firstOrNull()?.vector ?: return null
+        val seen = mutableListOf<LikeFace>()
+        for (video in videos.take(HEAD_VIDEOS)) {
+            tools.opened(video.row.id, { context.link(video.row.id) }) { url ->
+                for (moment in headMoments(0)) {
+                    tools.frame(url, moment)?.using { picture ->
+                        picture.pixels()?.let { reader.read(it) }.orEmpty().forEach { read -> picture.likeFace(wanted, read.vector, read.face.left, read.face.right)?.let { seen += it } }
+                    }
+                }
+            }
+        }
+        return bestLike(seen)?.bytes
+    }
+
+    /** 换头像用的认脸模型（130 MB）：页面开着时留着，几批都用这一个；关了（[doneWithFaces]）就放掉。 */
+    @Volatile
+    private var shotReader: FaceReader? = null
+    private val shotReading = Mutex()
+
+    private suspend fun shotReader(): FaceReader? = reader ?: shotReading.withLock { shotReader ?: faceReader().also { shotReader = it } }
+
+    /** 换头像的页面关了：模型放掉。 */
+    fun doneWithFaces() {
+        shotReader = null
+    }
+
+    /**
+     * 重新获取头像的候选脸：从这个人自己的海报、截图和片子里找，每次 [round] 看别的片子、别的地方，找到一张给一张。
+     * 每张脸都认一下、和样脸比一下，留着结果，要列哪些由 [pickFaces] 按「像不像」「角度」挑。
+     * 取图和认脸同时做：下一张在网上取的时候，这一张在认。和样脸比时很像的够多了就不再往下看。[onProgress] 是看了几张、一共几张。
+     */
+    suspend fun faceOptions(
+        person: Person,
+        round: Int,
+        onProgress: suspend (looked: Int, total: Int) -> Unit = { _, _ -> },
+        onFound: suspend (FaceOption) -> Unit,
+    ) = withContext(Dispatchers.Default) {
+        val tools = context.tools ?: return@withContext
+        val index = context.people.state.value.index ?: return@withContext
+        val ids = index.ownFirst(person)
+        val clock = TimeSource.Monotonic.markNow()
+        val read = shotReader()
+        val loading = clock.elapsedNow().inWholeMilliseconds
+        val book = if (read == null) null else faceBook()?.takeIf { it.knows(person.id) }
+        // 海报、截图按指纹取，不占网盘流量，先看
+        val posters = turnOf(ids, round, SHOT_POSTERS).mapNotNull { id ->
+            (index.posters[id]?.let { imageThumbnailUrlOf(it, large = true) } ?: index.files[id]?.hash?.takeIf { it.isNotBlank() }?.let { videoThumbnailUrlOf(it, large = true) })?.let { id to it }
+        }
+        val videos = turnOf(ids, round, SHOT_VIDEOS)
+        val moments = headMoments(round)
+        val total = posters.size + videos.size * moments.size
+        var problem: Exception? = null
+        var looked = 0
+        var faces = 0
+        var sure = 0
+        var reading = 0L
+        val pictures = Channel<Pair<String, Picture?>>(AHEAD) { it.second?.close() }
+        try {
+            coroutineScope {
+                val fetching = launch {
+                    suspend fun fetch(id: String, open: suspend () -> Picture?) {
+                        val picture = try {
+                            open()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            problem = e
+                            null
+                        }
+                        pictures.send(id to picture)
+                    }
+                    for ((id, link) in posters) fetch(id) { tools.open(context.web.picture(link)) }
+                    for (id in videos) {
+                        var sent = 0
+                        try {
+                            tools.opened(id, { context.link(id) }) { url ->
+                                for (moment in moments) {
+                                    fetch(id) { tools.frame(url, moment) }
+                                    sent++
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            problem = e
+                        }
+                        repeat(moments.size - sent) { pictures.send(id to null) }
+                    }
+                    pictures.close()
+                }
+                for ((id, picture) in pictures) {
+                    looked++
+                    if (picture != null) {
+                        val started = clock.elapsedNow()
+                        val found = try {
+                            picture.using { it.optionsIn(id, read, book, person.id) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            problem = e
+                            emptyList()
+                        }
+                        reading += (clock.elapsedNow() - started).inWholeMilliseconds
+                        for (option in found) {
+                            faces++
+                            if (option.level == FaceMatch.STRICT) sure++
+                            onFound(option)
+                        }
+                    }
+                    onProgress(looked, total)
+                    if (book != null && sure >= ENOUGH_SURE) {
+                        fetching.cancel()
+                        break
+                    }
+                }
+            }
+        } finally {
+            // 没来得及认的图关掉
+            pictures.cancel()
+        }
+        val how = if (read == null) "no model" else if (book == null) "grouped" else "sample"
+        PikoLog.i(TAG, "Head shots: $how, model ${loading}ms, pictures $looked/$total, faces $faces, sure $sure, reading ${reading}ms, all ${clock.elapsedNow().inWholeMilliseconds}ms")
+        if (faces == 0) problem?.let { throw it }
+    }
+
+    /**
+     * 用 [bytes] 当 [person] 的大头照：手机上马上换（图先存在手机上），再传上去、告诉电脑。
+     * 没传上去、没告诉成就换回原来的，把原因抛出去。
+     */
+    suspend fun useHead(person: String, bytes: ByteArray) = withContext(Dispatchers.Default) {
+        require(bytes.size in HEAD_BYTES)
+        val hash = gcidOf(bytes)
+        val before = saved.value.chosen[person]
+        try {
+            context.kept.writeStream(headKey(hash)) { it.write(bytes) }
+            context.kept.pathOf(headKey(hash))?.let { path -> localState.update { it + (hash to path) } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 存不下就等网盘的缩略图
+            PikoLog.w(TAG, "Portrait not kept on the phone: ${e::class.simpleName}")
+        }
+        saved.change { it.copy(chosen = it.chosen + (person to hash)) }
+        context.scope.launch { onMade() }
+        try {
+            put(HEADS_FOLDER, "$person-${hash.take(8).lowercase()}.jpg", bytes, hash)
+            context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.LOOK, person = person, video = hash))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            saved.change { if (before == null) it.copy(chosen = it.chosen - person) else it.copy(chosen = it.chosen + (person to before)) }
+            context.scope.launch { onMade() }
+            throw e
+        }
+    }
+
+    /** 传到 `/_片库/封面`，再告诉电脑一声。 */
+    private suspend fun upload(key: String, bytes: ByteArray) {
+        val hash = gcidOf(bytes)
+        put(if (key.startsWith("p")) HEADS_FOLDER else key.take(2), "$key.jpg", bytes, hash)
+        saved.change { if (key.startsWith("p")) it.copy(heads = it.heads + (key to hash)) else it.copy(posters = it.posters + (key to hash)) }
+        context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.PICTURE, person = key, video = hash))
+    }
+
+    /** 传到 `/_片库/封面/<[folder]>`；已经有一样的就不传。 */
+    private suspend fun put(folder: String, file: String, bytes: ByteArray, hash: String) {
+        val drive = context.drive()
+        val gate = context.gate()
+        val covers = context.shelf.folder(COVERS_FOLDER) ?: throw ViewOnlyException("网盘里要有且只有一个“$LIBRARY_FOLDER/$COVERS_FOLDER”文件夹")
+        val there = drive.listFiles(covers).firstOrNull { it.isFolder && !it.trashed && it.name == folder }?.id
+            ?: PikPakImportCloud(drive, gate).mkdir(covers, folder)
+        if (drive.listFiles(there).none { !it.trashed && it.name == file && it.hash.uppercase() == hash }) {
+            gate.permittingUpload(there, file, bytes.size.toLong(), hash) { context.repository().uploadBytes(there, file, bytes).getOrThrow() }
+        }
+    }
+
+    private companion object {
+        const val PICTURE_RETRY = 5L * 24 * 3600
+        const val SAVED_VERSION = 2
+        const val TAG = "ViewerWork"
+        const val HEAD_VIDEOS = 3
+        const val SHOT_POSTERS = 8
+        const val SHOT_VIDEOS = 3
+
+        /** 和样脸比时，很像的找到这么多张就不再往下看。 */
+        const val ENOUGH_SURE = 10
+
+        /** 认脸的时候先取好几张图。 */
+        const val AHEAD = 2
+    }
+}
+
+const val COVERS_FOLDER = "封面"
+const val HEADS_FOLDER = "头像"
+
+/** PikPak 的文件指纹，大写。 */
+internal suspend fun gcidOf(bytes: ByteArray): String =
+    io.github.nihildigit.pikpak.PikPakHash.fromSource(kotlinx.io.Buffer().apply { write(bytes) }, bytes.size.toLong()).uppercase()
+
+/** 重新获取头像时脸是怎么挑的。 */
+enum class ShotCheck {
+    /** 和电脑写的样脸比过，只给本人的。 */
+    SAMPLE,
+
+    /** 没有样脸，给的是出现在最多片子里的那张脸。 */
+    MOST_SEEN,
+
+    /** 分不出谁是本人，都给了，可能有别人。 */
+    UNSURE,
+
+    /** 手机上没有认脸模型，都给了，可能有别人。 */
+    NO_MODEL,
+}
+
+/** 换上手机刚做好、电脑还没写进索引的海报和大头照。索引里已经有的不换；自己挑的（[chosen]）总是换。 */
+internal fun PeopleIndex.decorated(made: Map<String, String>, heads: Map<String, String>, chosen: Map<String, String> = emptyMap()): PeopleIndex {
+    if (made.isEmpty() && heads.isEmpty() && chosen.isEmpty()) return this
+    val shown = people.map { person ->
+        val head = chosen[person.id] ?: heads[person.id].takeIf { person.avatarHash.isBlank() }
+        if (head == null) person else person.changed(avatarHash = head)
+    }
+    return changed(people = shown, posters = made + posters)
+}

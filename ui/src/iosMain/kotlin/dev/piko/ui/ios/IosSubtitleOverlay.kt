@@ -21,14 +21,43 @@ import platform.darwin.dispatch_get_main_queue
 import kotlin.math.roundToLong
 import kotlin.time.TimeSource
 
+/** 字幕画在哪里。 */
+internal interface SubtitleSurface {
+    /** 画面之上、按钮之下。 */
+    val panel: UIView?
+
+    /** 系统播放器上另放一个「字幕」按钮的地方；自绘的有自己的菜单，为 null。 */
+    val buttonPanel: UIView?
+
+    /** 下面被按钮挡住多高。 */
+    val coveredBottom: Double
+
+    /** 画面在 [panel] 里的位置：左、上、宽、高。 */
+    fun video(): DoubleArray
+}
+
+internal class SystemSubtitleSurface(private val controller: AVPlayerViewController) : SubtitleSurface {
+    override val panel: UIView? get() = controller.contentOverlayView
+    override val buttonPanel: UIView? get() = controller.view
+    override val coveredBottom: Double get() = 0.0
+    override fun video(): DoubleArray = controller.videoBounds.useContents { doubleArrayOf(origin.x, origin.y, size.width, size.height) }
+}
+
+internal class OwnSubtitleSurface(private val screen: IosPlayerScreen) : SubtitleSurface {
+    override val panel: UIView? get() = screen.overlay
+    override val buttonPanel: UIView? get() = null
+    override val coveredBottom: Double get() = screen.coveredBottom
+    override fun video(): DoubleArray = doubleArrayOf(screen.videoX, screen.videoY, screen.videoWidth, screen.videoHeight)
+}
+
 /**
- * 系统播放器上的外挂字幕：文字画在 `contentOverlayView`（画面之上、系统控件之下），按播放位置换句。
+ * 播放画面上的外挂字幕，按播放位置换句。
  *
- * 系统的字幕菜单只列内封字幕，所以另放一个「字幕」按钮，刚打开几秒与暂停时出现，用来换一条或关掉。
+ * 系统播放器的字幕菜单只列内封字幕，所以另放一个「字幕」按钮，刚打开几秒与暂停时出现，用来换一条或关掉。
  * 只在主线程用；不用自动布局，每次刷新按画面位置重新摆，转屏和画面比例变化都跟得上。
  */
 internal class IosSubtitleOverlay(
-    private val controller: AVPlayerViewController,
+    private val surface: SubtitleSurface,
     private val player: AVPlayer,
     stylePrefs: SubtitleStylePrefs,
     /** 开始画外挂字幕时叫一次，让系统别再画内封的。 */
@@ -36,7 +65,7 @@ internal class IosSubtitleOverlay(
 ) {
     private class Track(val title: String, val cues: SubtitleCueTrack)
 
-    private val style = stylePrefs.sanitize()
+    private var style = stylePrefs.sanitize()
     private val label = UILabel(frame = CGRectMake(0.0, 0.0, 0.0, 0.0))
     private val button = UIButton.buttonWithType(UIButtonTypeSystem)
     private val tracks = ArrayList<Track>()
@@ -52,12 +81,56 @@ internal class IosSubtitleOverlay(
     /** 现在画着的那句。 */
     val currentText: String? get() = shownText
 
+    val titles: List<String> get() = tracks.map { it.title }
+
+    /** 没画为 -1。 */
+    val selectedIndex: Int get() = tracks.indexOfFirst { it === selected }
+
+    /** 正数是字幕晚出来。 */
+    var delayMs: Int = 0
+        set(value) {
+            field = value
+            refresh()
+        }
+
     init {
         label.numberOfLines = 0
         label.textAlignment = NSTextAlignmentCenter
         label.textColor = UIColor.whiteColor
         label.hidden = true
         label.userInteractionEnabled = false
+        paint()
+        surface.panel?.addSubview(label)
+        surface.buttonPanel?.let { panel ->
+            button.setTitle(tr("字幕", "Subtitles", "字幕", "자막", "字幕"), forState = UIControlStateNormal)
+            button.setTitleColor(UIColor.whiteColor, forState = UIControlStateNormal)
+            button.backgroundColor = UIColor.blackColor.colorWithAlphaComponent(0.45)
+            button.layer.cornerRadius = 8.0
+            button.showsMenuAsPrimaryAction = true
+            button.hidden = true
+            panel.addSubview(button)
+        }
+        timeObserver = player.addPeriodicTimeObserverForInterval(
+            interval = CMTimeMakeWithSeconds(TICK_SECONDS, 600),
+            queue = dispatch_get_main_queue(),
+        ) { _ -> refresh() }
+    }
+
+    fun restyle(prefs: SubtitleStylePrefs) {
+        if (disposed) return
+        style = prefs.sanitize()
+        paint()
+        refresh()
+    }
+
+    /** 人选的；-1 是不画。 */
+    fun choose(index: Int) {
+        if (disposed) return
+        chosen = true
+        select(tracks.getOrNull(index))
+    }
+
+    private fun paint() {
         if (style.showBackground) {
             val rgb = style.backgroundColorRgb
             label.backgroundColor = UIColor(
@@ -66,27 +139,17 @@ internal class IosSubtitleOverlay(
                 blue = (rgb and 0xFF) / 255.0,
                 alpha = style.backgroundOpacity.coerceIn(10, 100) / 100.0,
             )
+            label.layer.shadowOpacity = 0f
             label.layer.cornerRadius = 6.0
             label.layer.masksToBounds = true
         } else {
+            label.backgroundColor = UIColor.clearColor
             label.layer.shadowColor = UIColor.blackColor.CGColor
             label.layer.shadowOpacity = 1f
             label.layer.shadowRadius = 2.0
             label.layer.shadowOffset = CGSizeMake(0.0, 0.0)
             label.layer.masksToBounds = false
         }
-        button.setTitle(tr("字幕", "Subtitles", "字幕", "자막", "字幕"), forState = UIControlStateNormal)
-        button.setTitleColor(UIColor.whiteColor, forState = UIControlStateNormal)
-        button.backgroundColor = UIColor.blackColor.colorWithAlphaComponent(0.45)
-        button.layer.cornerRadius = 8.0
-        button.showsMenuAsPrimaryAction = true
-        button.hidden = true
-        controller.contentOverlayView?.addSubview(label)
-        controller.view.addSubview(button)
-        timeObserver = player.addPeriodicTimeObserverForInterval(
-            interval = CMTimeMakeWithSeconds(TICK_SECONDS, 600),
-            queue = dispatch_get_main_queue(),
-        ) { _ -> refresh() }
     }
 
     /** 加一条；还没有人选过时，第一条自动显示。 */
@@ -102,7 +165,7 @@ internal class IosSubtitleOverlay(
     fun refresh() {
         if (disposed) return
         val seconds = CMTimeGetSeconds(player.currentTime())
-        val text = if (seconds.isFinite() && seconds >= 0.0) selected?.cues?.textAt((seconds * 1_000.0).roundToLong()) else null
+        val text = if (seconds.isFinite() && seconds >= 0.0) selected?.cues?.textAt((seconds * 1_000.0).roundToLong() - delayMs) else null
         if (text != shownText) {
             shownText = text
             label.text = text
@@ -151,10 +214,10 @@ internal class IosSubtitleOverlay(
 
     /** 画面区域；还不知道时用整个叠层。 */
     private fun videoFrame(): DoubleArray {
-        val video = controller.videoBounds.useContents { doubleArrayOf(origin.x, origin.y, size.width, size.height) }
+        val video = surface.video()
         if (video[2] > 1.0 && video[3] > 1.0) return video
-        val overlay = controller.contentOverlayView ?: return doubleArrayOf(0.0, 0.0, 0.0, 0.0)
-        return overlay.bounds.useContents { doubleArrayOf(0.0, 0.0, size.width, size.height) }
+        val panel = surface.panel ?: return doubleArrayOf(0.0, 0.0, 0.0, 0.0)
+        return panel.bounds.useContents { doubleArrayOf(0.0, 0.0, size.width, size.height) }
     }
 
     private fun placeLabel() {
@@ -169,10 +232,14 @@ internal class IosSubtitleOverlay(
         val labelHeight = fitted[1] + padding
         val margin = height * 0.04
         val travel = (height - labelHeight - margin * 2).coerceAtLeast(0.0)
+        // 按钮出来时字幕让到它上面
+        val covered = surface.coveredBottom
+        val bottom = surface.panel?.bounds?.useContents { size.height } ?: (y + height)
+        val lowest = if (covered > 0.0) bottom - covered - labelHeight - 4.0 else Double.MAX_VALUE
         label.setFrame(
             CGRectMake(
                 x + (width - labelWidth) / 2,
-                y + margin + travel * (style.position.coerceIn(0, 100) / 100.0),
+                minOf(y + margin + travel * (style.position.coerceIn(0, 100) / 100.0), lowest),
                 labelWidth,
                 labelHeight,
             ),
@@ -180,13 +247,14 @@ internal class IosSubtitleOverlay(
     }
 
     private fun placeButton() {
+        val panel = surface.buttonPanel ?: return
         val paused = player.rate == 0f
         val recent = buttonSince.elapsedNow().inWholeMilliseconds < BUTTON_VISIBLE_MS
         val visible = tracks.isNotEmpty() && (paused || recent)
         if (button.hidden == visible) button.hidden = !visible
         if (!visible) return
-        val (width, height) = controller.view.bounds.useContents { size.width to size.height }
-        val inset = controller.view.safeAreaInsets.useContents { right }
+        val (width, height) = panel.bounds.useContents { size.width to size.height }
+        val inset = panel.safeAreaInsets.useContents { right }
         button.setFrame(CGRectMake(width - inset - BUTTON_WIDTH - 12.0, height * 0.5 - BUTTON_HEIGHT * 1.8, BUTTON_WIDTH, BUTTON_HEIGHT))
     }
 

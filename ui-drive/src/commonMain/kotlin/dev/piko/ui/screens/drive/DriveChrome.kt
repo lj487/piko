@@ -108,6 +108,7 @@ import dev.piko.shared.state.DriveScreenState
 import dev.piko.shared.state.DuplicateFinderState
 import dev.piko.shared.state.DuplicateKind
 import dev.piko.shared.upload.isUploading
+import dev.piko.shared.viewer.SearchTerms
 import dev.piko.ui.components.ActionGroup
 import dev.piko.ui.components.AdaptiveBar
 import dev.piko.ui.components.BarItem
@@ -116,6 +117,7 @@ import dev.piko.ui.components.PaletteItem
 import dev.piko.ui.components.PendingBadge
 import dev.piko.ui.components.PinnedPriority
 import dev.piko.ui.components.PrimaryActionFab
+import dev.piko.ui.components.SearchHistoryRow
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.TooltipIconButton
 import dev.piko.ui.components.iconBarItem
@@ -467,6 +469,9 @@ internal fun DriveCompactHeader(
                     iconBarItem(Icons.Outlined.Search, tr("搜索", "Search", "検索", "검색", "搜尋"), state::openSearch, priority = 30, shortcut = shortcuts.label("F"), key = "search"),
                 ),
             )
+        }
+        if (isSearchOpen && !state.isSelectionMode && state.searchQuery.isEmpty()) {
+            SearchHistoryRow(SearchTerms.files, Modifier.padding(horizontal = 16.dp), state::updateSearchQuery)
         }
         val hasMobileCommands = commands.paste || commands.findDuplicates || commands.canonicalNaming ||
             commands.gallery || galleryActive || (commands.feed && hasFeedEntry)

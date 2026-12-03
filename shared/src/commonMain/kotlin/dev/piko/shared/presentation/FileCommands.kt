@@ -38,7 +38,7 @@ class FileCommands(
 
     /** 新文件写入可与星标、目录改名及无关文件处理并行；目标整树的处置需要先结束。 */
     fun receivingAvailability(folder: String): ActionAvailability {
-        if (ViewerMode.active) return ActionAvailability.Blocked(ViewerMode.REFUSED)
+        if (ViewerMode.locked) return ActionAvailability.Blocked(ViewerMode.REFUSED)
         if (!acceptsActions() || account == null || repository.currentAccount != account) return ActionAvailability.Blocked(tr("当前工作区已结束", "This workspace has ended", "このワークスペースは終了しました", "현재 작업 공간이 종료되었습니다", "目前的工作區已結束"))
         if (!isDriveFolderId(folder)) return ActionAvailability.Blocked(tr("请选择网盘中的目标文件夹", "Choose a destination folder in the drive", "ドライブ内の保存先フォルダーを選択してください", "드라이브에서 대상 폴더를 선택해 주세요", "請選擇雲端硬碟中的目標資料夾"))
         if (receiving?.exclusiveRoots(account)?.any { contains(it, folder) } == true)
@@ -55,7 +55,7 @@ class FileCommands(
 
     fun availability(command: FileWriteCommand): ActionAvailability {
         fun blocked(reason: String) = ActionAvailability.Blocked(reason)
-        if (ViewerMode.active && command !is FileWriteCommand.Trash) return blocked(ViewerMode.REFUSED)
+        if (ViewerMode.locked && command !is FileWriteCommand.Trash) return blocked(ViewerMode.REFUSED)
         if (!acceptsActions() || account == null || repository.currentAccount != account) return blocked(tr("当前浏览会话已结束，请重新打开", "This browsing session ended. Open it again", "閲覧セッションが終了しました。開き直してください", "탐색 세션이 종료되었습니다. 다시 열어 주세요", "目前的瀏覽工作階段已結束，請重新開啟"))
         if (command.ids.any {
                 dev.piko.shared.data.LocalLocation.isLocal(it) || it.isBlank() || VaultEntry.isVaulted(it) || ArchiveEntryId.isEntry(it) ||
@@ -110,7 +110,7 @@ class FileCommands(
     }
 
     fun manifestAvailability(folders: Set<String>): ActionAvailability {
-        if (ViewerMode.active) return ActionAvailability.Blocked(ViewerMode.REFUSED)
+        if (ViewerMode.locked) return ActionAvailability.Blocked(ViewerMode.REFUSED)
         if (!acceptsActions() || account == null || repository.currentAccount != account) return ActionAvailability.Blocked(tr("当前工作区已结束", "This workspace has ended", "このワークスペースは終了しました", "현재 작업 공간이 종료되었습니다", "目前的工作區已結束"))
         if (repository.changes.state.value.undo.values.any { undo -> folders.any { it in undo.activeManifestFolders } || undo.activeFileIds.any { id -> folders.any { contains(id, it) } } }) return ActionAvailability.Blocked(tr("相关归档清单正在撤销，请待完成后重试", "The archive manifest is being reverted. Try again when finished", "アーカイブ一覧を元に戻しています。完了後にお試しください", "보관 목록을 되돌리는 중입니다. 완료 후 다시 시도해 주세요", "相關歸檔清單正在復原，請待完成後重試"))
         vault?.activeTargets?.let { targets ->
@@ -120,7 +120,7 @@ class FileCommands(
     }
 
     fun vaultAvailability(targets: dev.piko.shared.state.VaultWorkTargets): ActionAvailability {
-        if (ViewerMode.active) return ActionAvailability.Blocked(ViewerMode.REFUSED)
+        if (ViewerMode.locked) return ActionAvailability.Blocked(ViewerMode.REFUSED)
         val files = filesAvailability(targets.roots + targets.files)
         if (files is ActionAvailability.Blocked) return files
         val manifests = manifestAvailability(targets.manifests)
@@ -129,7 +129,7 @@ class FileCommands(
     }
 
     fun undoAvailability(change: DriveChangeJournal.Change): ActionAvailability {
-        if (ViewerMode.active) return ActionAvailability.Blocked(ViewerMode.REFUSED)
+        if (ViewerMode.locked) return ActionAvailability.Blocked(ViewerMode.REFUSED)
         val manifests = change.affectedManifestFolders()
         if (manifests.any { it in repository.vault.editingFolders }) return ActionAvailability.Blocked(editingReason())
         if (session.mutations.active.value.values.any { overlaps(change.affectedFileIds(), it.ids) })

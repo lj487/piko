@@ -3,6 +3,7 @@
 package dev.piko.ui.ios
 
 import dev.piko.shared.log.PikoLog
+import dev.piko.ui.components.TopTap
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
@@ -59,6 +60,12 @@ object IosHostBridge {
             delegate.setOrientationMode(orientationMode)
         }
     }
+
+    /** 转完了屏，或回到了界面。 */
+    fun turned() = IosLayers.turned()
+
+    /** 点了状态栏。 */
+    fun topTapped() = TopTap.tap()
 
     fun detachDelegate(delegate: IosSystemUiDelegate) {
         if (this.delegate === delegate) {

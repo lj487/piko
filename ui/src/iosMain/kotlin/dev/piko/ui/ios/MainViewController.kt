@@ -12,6 +12,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.PikoLocale
 import dev.piko.shared.log.LogLevel
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.viewer.player.OwnPlayer
+import dev.piko.shared.viewer.player.PlayerGuard
 import dev.piko.shared.memory.MemoryTrim
 import dev.piko.shared.network.createIosAuxiliaryHttpClient
 import dev.piko.shared.storage.SandboxPaths
@@ -61,6 +63,17 @@ fun MainViewController(): UIViewController = ComposeUIViewController {
     )
 }
 
+/** 系统在后台叫醒时，界面还没建：先把服务建起来。 */
+internal fun iosViewerData(): dev.piko.shared.viewer.ViewerData? {
+    IosProcess.services
+    return dev.piko.shared.viewer.ViewerMode.data
+}
+
+/** 等登录恢复好。 */
+internal suspend fun iosSignedIn() {
+    IosProcess.services.clientManager.currentClient.first { it != null }
+}
+
 /** UIKit entrypoints run on the main thread; service ownership outlives every controller. */
 private object IosProcess {
     init { PikoLocale.bindSystemLocale(NSLocale.currentLocale.localeIdentifier) }
@@ -98,8 +111,13 @@ private object IosProcess {
 
     val services = createIosServices(directories, appScope, keychainService)
     val platform = IosPikoPlatform(directories)
-    // 原版 1.6.0 用的系统播放器。之后换上的自绘播放器在真机上打开视频会闪退，看片版不用它
+    // 默认用系统播放器；自绘的（PlayerScreen.swift）在“我的”里打开，异常退出过就自动不用
     private val playerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    init {
+        OwnPlayer.guard = PlayerGuard(IosPlayerMarks)
+    }
+
     val videoPlayer: VideoPlayerHost = iosVideoPlayerHost(services, playerScope, platform = platform)
 }
 
@@ -162,6 +180,7 @@ private fun IosRoot(
         appearance = appearance,
         videoPlayer = videoPlayer,
     )
+    KeepLayersInPlace()
 }
 
 private const val DEFAULT_KEYCHAIN_SERVICE = "dev.piko.pikpak.ios"

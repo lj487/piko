@@ -3,16 +3,19 @@ package dev.piko.shared.viewer
 import dev.piko.shared.data.PikoCacheStore
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 /** 人物墙要显示的东西。[index] 为 null 是还没有任何能显示的。 */
 class PeopleState(
+    /** 显示用的：网盘里的索引，加上电脑还没读到的手动改动。 */
     val index: PeopleIndex? = null,
     /** 这一份索引的文件名；按文件夹列的为空串。 */
     val fileName: String = "",
@@ -20,6 +23,8 @@ class PeopleState(
     val checkedAt: Long = 0,
     val refreshing: Boolean = false,
     val problem: LoadProblem? = null,
+    /** 网盘里的索引原样。 */
+    internal val plain: PeopleIndex? = index,
 )
 
 /**
@@ -38,45 +43,92 @@ class PeopleStore(
 ) {
     private val states = MutableStateFlow(PeopleState())
     private val covers = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** 改显示的东西时拿着，很快放开；去网盘取的时候不拿，不然删了一个视频要等索引下完才不列。 */
     private val turn = Mutex()
+
+    /** 一次只取一份。 */
+    private val loading = Mutex()
     private var account: String? = null
     private var coversFor: PeopleIndex? = null
+    private var pending: List<PeopleEdit> = emptyList()
+    private var gone: Set<String> = emptySet()
+    private var grow: (PeopleIndex) -> PeopleIndex = { it }
+    private val checkedVideos = mutableMapOf<String, Long>()
+
+    private fun shown(plain: PeopleIndex?, fileName: String, checkedAt: Long, refreshing: Boolean = false, problem: LoadProblem? = null) =
+        PeopleState(plain?.let(grow)?.with(pending)?.without(gone), fileName, checkedAt, refreshing, problem, plain)
+
+    /** 索引写成以后新来的视频：照着加上去再显示。 */
+    suspend fun grow(how: (PeopleIndex) -> PeopleIndex) = turn.withLock {
+        grow = how
+        states.value = states.value.run { shown(plain, fileName, checkedAt, refreshing, problem) }
+    }
+
+    /** 电脑还没读到的改动变了：照着重新显示。 */
+    suspend fun edited(edits: List<PeopleEdit>) = turn.withLock {
+        if (edits == pending) return@withLock
+        pending = edits
+        states.value = states.value.run { shown(plain, fileName, checkedAt, refreshing, problem) }
+    }
+
+    /** 已经移到“_待删除”的视频：不再列。 */
+    suspend fun dropped(ids: Set<String>) = turn.withLock {
+        if (ids == gone) return@withLock
+        gone = ids
+        states.value = states.value.run { shown(plain, fileName, checkedAt, refreshing, problem) }
+    }
 
     val state: StateFlow<PeopleState> = states.asStateFlow()
+
+    /** 读到的那份加上手机补的（新视频、移走的、头像海报），不算还没交给电脑的改动：手机写回网盘用。 */
+    suspend fun grown(): PeopleIndex? = turn.withLock { states.value.plain?.takeIf { !it.fromFolders }?.let(grow) }
+
+    /** 读到的那份索引的原文；按文件夹列的、还没有的为 null。 */
+    suspend fun baseText(): String? = account?.let { cache.read(indexKey(it)) }?.substringAfter('\n', "")?.ifEmpty { null }
 
     /** 没有头像的人物先用最新一个视频的画面：视频文件 ID → 缩略图地址。 */
     val coverLinks: StateFlow<Map<String, String>> = covers.asStateFlow()
 
     /** 打开人物页时叫一次。[force] 是用户要求刷新；不然十分钟内核对过就不再去。 */
-    suspend fun open(account: String, force: Boolean = false) = turn.withLock {
-        if (account != this.account) {
-            this.account = account
-            states.value = cached(account) ?: PeopleState()
-            covers.value = cache.read(coversKey(account))?.let(::parseCovers).orEmpty()
-            coversFor = null
-        }
-        val before = states.value
-        if (!force && before.index != null && now() - before.checkedAt < FRESH) return@withLock
-        states.value = PeopleState(before.index, before.fileName, before.checkedAt, refreshing = true, problem = null)
+    suspend fun open(account: String, force: Boolean = false) = loading.withLock {
+        val before = begin(account, force) ?: return@withLock
         try {
             val loaded = load(if (before.index?.fromFolders == false) before.fileName else "")
             // 已经有索引时，不让“网盘里暂时没有”或“读不懂”把它换成文件夹
             val keep = loaded == null || (loaded.raw == null && before.index != null && !before.index.fromFolders)
-            states.value = if (keep) {
-                PeopleState(before.index, before.fileName, now(), problem = loaded?.problem)
-            } else {
-                PeopleState(loaded.index, loaded.fileName, now(), problem = loaded.problem)
+            turn.withLock {
+                states.value = if (keep) {
+                    shown(before.plain, before.fileName, now(), problem = loaded?.problem)
+                } else {
+                    shown(loaded.index, loaded.fileName, now(), problem = loaded.problem)
+                }
             }
             if (!keep && loaded.raw != null) save(account, loaded.fileName, loaded.raw)
             loaded?.problem?.takeIf { it != LoadProblem.NO_INDEX }?.let(onProblem)
         } catch (e: CancellationException) {
-            states.value = before
+            withContext(NonCancellable) { turn.withLock { states.value = shown(before.plain, before.fileName, before.checkedAt, problem = before.problem) } }
             throw e
         } catch (e: Exception) {
             val problem = problemOf(e)
             onProblem(problem)
-            states.value = PeopleState(before.index, before.fileName, before.checkedAt, problem = problem)
+            turn.withLock { states.value = shown(before.plain, before.fileName, before.checkedAt, problem = problem) }
         }
+    }
+
+    /** 换账号、先给手机上存着的；刚核对过不用再去的为 null。 */
+    private suspend fun begin(account: String, force: Boolean): PeopleState? = turn.withLock {
+        if (account != this.account) {
+            this.account = account
+            grow = { it }
+            states.value = cached(account) ?: PeopleState()
+            covers.value = cache.read(coversKey(account))?.let(::parseCovers).orEmpty()
+            coversFor = null
+            checkedVideos.clear()
+        }
+        val known = states.value
+        if (!force && known.index != null && now() - known.checkedAt < FRESH) return@withLock null
+        states.value = shown(known.plain, known.fileName, known.checkedAt, refreshing = true)
+        known
     }
 
     /** 给没有头像的人物找画面。认识的不再问，一次索引只做一遍；问不到就先没有画面。 */
@@ -84,13 +136,26 @@ class PeopleStore(
         val index = states.value.index ?: return
         val owner = account ?: return
         if (coversFor === index || index.fromFolders) return
-        val wanted = index.people.filter { it.avatarHash.isBlank() && index.posters[it.videoIds.first()] == null }.map { it.videoIds.first() }.distinct()
+        // 索引里写着指纹的，封面地址直接拼得出来，不用问
+        val wanted = index.people.filter { it.avatarHash.isBlank() && it.videoIds.first().let { id -> index.posters[id] == null && index.files[id] == null } }
+            .map { it.videoIds.first() }.distinct()
         val known = covers.value
         val missing = wanted.filter { it !in known }
         try {
-            val found = missing.chunked(COVER_BATCH).flatMap { files(it) }.filter { it.thumbnailLink.isNotBlank() }.associate { it.id to it.thumbnailLink }
+            val found = mutableMapOf<String, String>()
+            var failed: Exception? = null
+            for (batch in missing.chunked(COVER_BATCH)) {
+                try {
+                    files(batch).filter { it.thumbnailLink.isNotBlank() }.associateTo(found) { it.id to it.thumbnailLink }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed = e                          // 这一批没问到，别的批照样用
+                }
+            }
             if (owner != account) return
-            coversFor = index
+            if (failed == null) coversFor = index else onProblem(problemOf(failed))
+            if (failed != null && found.isEmpty()) return
             if (missing.isEmpty() && known.size == wanted.size) return
             val now = wanted.mapNotNull { id -> (found[id] ?: known[id])?.let { id to it } }.toMap()
             covers.value = now
@@ -102,12 +167,28 @@ class PeopleStore(
         }
     }
 
-    /** 手机上存着的这个人的视频，没有为 null。 */
+    /** 手机上存着的这个人的视频，没有为 null。已经不归这个人的不列。 */
     suspend fun savedVideos(person: Person): List<FileStat>? =
         cache.read(videosKey(person))?.let { text -> runCatching { Json.decodeFromString(FILES, text) }.getOrNull() }
+            ?.filter { person.folderId != null || it.id in person.videoIds }
+
+    /** 不问网盘就能摆出来的：索引里写着的，没有就用手机上存着的。都没有为 null。 */
+    suspend fun knownVideos(person: Person): List<FileStat>? {
+        val index = states.value.index
+        val listed = if (person.folderId != null) emptyList() else person.videoIds.mapNotNull { index?.file(it) }
+        return listed.ifEmpty { null } ?: savedVideos(person)
+    }
+
+    /** 索引里都写着、刚去核对过的，不用再问。 */
+    fun needsCheck(person: Person): Boolean {
+        val index = states.value.index
+        val listed = person.folderId == null && person.videoIds.all { index?.files?.containsKey(it) == true }
+        return !listed || now() - (checkedVideos[person.id] ?: 0) >= FRESH
+    }
 
     suspend fun freshVideos(person: Person): List<FileStat> {
         val files = videos(person)
+        checkedVideos[person.id] = now()
         try {
             cache.write(videosKey(person), Json.encodeToString(FILES, files))
         } catch (e: CancellationException) {
@@ -124,7 +205,7 @@ class PeopleStore(
         val text = cache.read(indexKey(account)) ?: return null
         val fileName = text.substringBefore('\n')
         val index = parsePeopleIndex(text.substringAfter('\n', "")) ?: return null
-        return PeopleState(index, fileName)
+        return shown(index, fileName, 0)
     }
 
     private suspend fun save(account: String, fileName: String, raw: String) {

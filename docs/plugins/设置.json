@@ -1,0 +1,8 @@
+{
+  "_说明": "以 _ 开头的键是注释。没写的照默认。",
+  "unsortedDays": 30,
+  "unsortedFolders": ["", "/_导入中", "/My Pack", "/My Telegram"],
+  "recentItems": 60,
+  "warmEveryDays": 7,
+  "warmRecheckHours": 12
+}

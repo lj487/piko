@@ -43,7 +43,7 @@ class FakePikPak {
     class Node(
         val id: String,
         var parentId: String,
-        val name: String,
+        @Volatile var name: String,
         val isFolder: Boolean,
         val size: Long,
         val modified: String,
@@ -52,6 +52,8 @@ class FakePikPak {
         /** 列表与详情里的 params：时长、分辨率（duration、width、height）、来源（url）。 */
         @Volatile var params: Map<String, String> = emptyMap(),
         @Volatile var thumbnail: String = "",
+        /** 内容的指纹；空的按 id 编一个。 */
+        @Volatile var hash: String = "",
     )
 
     class Task(
@@ -109,10 +111,15 @@ class FakePikPak {
     fun addFile(name: String, size: Long, parentId: String = "", modified: String = "2026-09-18T21:30:00.000+08:00", trashed: Boolean = false, starred: Boolean = false): Node =
         add(Node(newId(), parentId, name, false, size, modified, trashed, starred))
 
+    fun children(parentId: String): List<Node> = synchronized(nodes) { nodes.values.filter { it.parentId == parentId && !it.trashed } }
+
     fun node(name: String): Node = synchronized(nodes) { nodes.values.first { it.name == name } }
 
     // 带内容的文件（归档清单），直链指向 /blob/<id>，由同一个拦截器作答：没有单独注入 CDN 客户端时，SDK 下载也走它
     private val blobs = ConcurrentHashMap<String, ByteArray>()
+
+    /** 传上来的文件的正文，按名字（假网盘收不到真的上传内容）。 */
+    val uploadContents = ConcurrentHashMap<String, ByteArray>()
 
     fun addBlob(name: String, bytes: ByteArray, parentId: String = ""): Node =
         addFile(name, bytes.size.toLong(), parentId).also { blobs[it.id] = bytes }
@@ -198,19 +205,58 @@ class FakePikPak {
 
     private fun add(node: Node) = synchronized(nodes) { nodes[node.id] = node; node }
 
+    /** 提交过的离线下载：(地址, 存到哪个文件夹)。 */
+    val offline = CopyOnWriteArrayList<Pair<String, String>>()
+    private val offlineTasks = CopyOnWriteArrayList<String>()
+
+    /** 最后提交的那个下好了，内容是 [result]。 */
+    fun finishOffline(result: Node) {
+        val id = offlineTasks.last()
+        val old = tasks.first { it.id == id }
+        tasks.remove(old)
+        tasks += Task(id, result.name, "PHASE_TYPE_COMPLETE", 100, old.size, old.created, fileId = result.id)
+    }
+
+    /** 全部没进回收站的东西的路径。 */
+    fun paths(): Set<String> = synchronized(nodes) {
+        fun path(node: Node): String = (nodes[node.parentId]?.let(::path) ?: "") + "/" + node.name
+        nodes.values.filter { !it.trashed }.map(::path).toSet()
+    }
+
     private fun createFile(body: String): String {
         val json = Json.parseToJsonElement(body).jsonObject
+        if (json["upload_type"]?.jsonPrimitive?.content == "UPLOAD_TYPE_URL") {
+            val url = json["url"]?.jsonObject?.get("url")?.jsonPrimitive?.content.orEmpty()
+            offline += url to json["parent_id"]?.jsonPrimitive?.content.orEmpty()
+            val id = addTask("task", "PHASE_TYPE_RUNNING", 0, 0, url = url)
+            offlineTasks += id
+            return buildJsonObject { put("upload_type", "UPLOAD_TYPE_URL"); put("task", taskJson(tasks.first { it.id == id })) }.toString()
+        }
         val name = json["name"]?.jsonPrimitive?.content.orEmpty()
         val parentId = json["parent_id"]?.jsonPrimitive?.content.orEmpty()
         val isFolder = json["kind"]?.jsonPrimitive?.content == "drive#folder"
-        val node = if (isFolder) addFolder(name, parentId) else addFile(name, 0, parentId)
+        // 大小照请求记（真网盘也是）；正文假网盘收不到，场景可以按名字先给（uploadContents）
+        val size = json["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+        val node = if (isFolder) {
+            addFolder(name, parentId)
+        } else {
+            addFile(name, size, parentId).also { node ->
+                node.hash = json["hash"]?.jsonPrimitive?.content.orEmpty()
+                uploadContents[name]?.let { blobs[node.id] = it }
+            }
+        }
         return buildJsonObject {
             if (!isFolder) put("upload_type", "UPLOAD_TYPE_RESUMABLE")
             put("file", buildJsonObject { putNode(node) })
         }.toString()
     }
 
+    /** 收到几次移动。 */
+    @Volatile
+    var moves = 0
+
     private fun batch(op: String, body: String): String {
+        if (op == "batchMove") moves++
         val json = Json.parseToJsonElement(body).jsonObject
         val ids = json["ids"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
         val moveTo = json["to"]?.jsonObject?.get("parent_id")?.jsonPrimitive?.content.orEmpty()
@@ -225,7 +271,7 @@ class FakePikPak {
                 }
             }
         }
-        return "{}"
+        return buildJsonObject { put("ids", buildJsonArray { ids.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }) }.toString()
     }
 
     private fun okhttp3.Request.bodyText(): String {
@@ -288,6 +334,16 @@ class FakePikPak {
                 // 用 4xx：5xx 会被 SDK 退避重试三次，也会被当成网络波动
                 if (listFails) 400 to """{"error_code":3,"error":"invalid_argument","error_description":"服务暂时不可用"}"""
                 else 200 to listFiles(url.queryParameter("parent_id").orEmpty(), url.queryParameter("filters").orEmpty())
+            }
+            path.endsWith("/drive/v1/files:batchGet") && method == "GET" -> {
+                val ids = url.queryParameterValues("ids").toSet()
+                200 to buildJsonObject {
+                    put("files", buildJsonArray { synchronized(nodes) { nodes.values.filter { it.id in ids } }.forEach { add(buildJsonObject { putNode(it) }) } })
+                }.toString()
+            }
+            path.contains("/drive/v1/files/") && method == "PATCH" -> {
+                synchronized(nodes) { nodes[path.substringAfterLast('/')] }?.name = Json.parseToJsonElement(request.bodyText()).jsonObject["name"]!!.jsonPrimitive.content
+                200 to "{}"
             }
             path.contains("/drive/v1/files/") && method == "GET" -> synchronized(nodes) { nodes[path.substringAfterLast('/')] }
                 ?.let { 200 to buildJsonObject { putNode(it, detail = true) }.toString() }
@@ -359,12 +415,14 @@ class FakePikPak {
         val listed = synchronized(nodes) {
             when {
                 compact.contains("\"trashed\":{\"eq\":true}") -> nodes.values.filter { it.trashed }
+                parentId == "*" -> nodes.values.toList()
                 compact.contains("STAR") -> nodes.values.filter { it.starred && !it.trashed }
                 else -> nodes.values.filter { it.parentId == parentId && !it.trashed }
             }
         }
         return buildJsonObject {
             put("next_page_token", "")
+            put("sync_time", "2026-12-01T12:00:00.000+08:00")
             put("files", buildJsonArray { listed.forEach { add(buildJsonObject { putNode(it) }) } })
         }.toString()
     }
@@ -452,7 +510,7 @@ class FakePikPak {
         put("parent_id", node.parentId)
         put("name", node.name)
         put("size", node.size.toString())
-        put("hash", if (node.isFolder) "" else "GCID${node.id}")
+        put("hash", if (node.isFolder) "" else node.hash.ifEmpty { "GCID${node.id}" })
         put("trashed", node.trashed)
         put("phase", "PHASE_TYPE_COMPLETE")
         put("file_extension", if (node.isFolder) "" else "." + node.name.substringAfterLast('.', ""))

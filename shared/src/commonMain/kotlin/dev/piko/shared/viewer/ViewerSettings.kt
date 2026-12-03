@@ -26,7 +26,32 @@ data class ViewerChoices(
     val favourites: Set<String> = emptySet(),
     /** 放完一个接着放下一个。 */
     val playNext: Boolean = true,
+    /** 系统能直接放的就让系统自己从网盘取，不在应用里转手，省电、不烫；卡住了自动改回去。 */
+    val directPlay: Boolean = true,
+    /** 新视频在手机上认脸。 */
+    val faces: Boolean = true,
+    /** 用自带的播放界面；关掉用系统的。 */
+    val ownPlayer: Boolean = true,
+    /** 拖进度时出预览小图，只在 Wi‑Fi 上。 */
+    val scrubPreview: Boolean = true,
+    /** 默认清晰度：画面高不超过多少，0 是原画。没有那么小的转码就放原画。 */
+    val quality: Int = 0,
+    /** 应用不在前台时，导入整理好了、要人选、查重移好了，在通知栏说一声。 */
+    val notify: Boolean = false,
+    /** 后台保活：离开应用、锁屏以后放没有声音的音频，不让系统挂起。耗电。 */
+    val keepAlive: Boolean = false,
+    /** 改网盘放开到哪一步。 */
+    val writes: ViewerWrites = ViewerWrites.VIEW,
+    /** 重新获取头像：要多像本人。 */
+    val faceMatch: FaceMatch = FaceMatch.NORMAL,
+    /** 重新获取头像：要多正的脸。 */
+    val faceAngle: FaceAngle = FaceAngle.SLIGHT,
+    /** 回到应用时看剪贴板里有没有新复制的磁力链接，有就问要不要下载。 */
+    val clipboard: Boolean = true,
 )
+
+/** 默认清晰度可以选的。 */
+val QUALITIES = listOf(0, 1080, 720, 480)
 
 /** 存在应用私有目录的一个文件里，不上传、不同步。按账号分开。 */
 class ViewerSettings(private val store: PikoCacheStore, private val scope: CoroutineScope) {
@@ -75,6 +100,17 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("peopleSort", choices.peopleSort.name)
     put("videoSort", choices.videoSort.name)
     put("playNext", choices.playNext)
+    put("directPlay", choices.directPlay)
+    put("faces", choices.faces)
+    put("player", if (choices.ownPlayer) "own" else "system")
+    put("scrubPreview", choices.scrubPreview)
+    put("quality", choices.quality)
+    put("notify", choices.notify)
+    put("keepAlive", choices.keepAlive)
+    put("writes", choices.writes.name)
+    put("faceMatch", choices.faceMatch.name)
+    put("faceAngle", choices.faceAngle.name)
+    put("clipboard", choices.clipboard)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -87,5 +123,21 @@ internal fun parseChoices(text: String): ViewerChoices? {
         videoSort = VideoSort.entries.firstOrNull { it.name == word("videoSort") } ?: defaults.videoSort,
         favourites = (root["favourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),
         playNext = word("playNext").toBooleanStrictOrNull() ?: defaults.playNext,
+        directPlay = word("directPlay").toBooleanStrictOrNull() ?: defaults.directPlay,
+        faces = word("faces").toBooleanStrictOrNull() ?: defaults.faces,
+        // 1.1 以前的 ownPlayer 是试用时的开关，不看它
+        ownPlayer = when (word("player")) {
+            "own" -> true
+            "system" -> false
+            else -> defaults.ownPlayer
+        },
+        scrubPreview = word("scrubPreview").toBooleanStrictOrNull() ?: defaults.scrubPreview,
+        quality = word("quality").toIntOrNull()?.takeIf { it in QUALITIES } ?: defaults.quality,
+        notify = word("notify").toBooleanStrictOrNull() ?: defaults.notify,
+        keepAlive = word("keepAlive").toBooleanStrictOrNull() ?: defaults.keepAlive,
+        writes = ViewerWrites.entries.firstOrNull { it.name == word("writes") } ?: defaults.writes,
+        faceMatch = FaceMatch.entries.firstOrNull { it.name == word("faceMatch") } ?: defaults.faceMatch,
+        faceAngle = FaceAngle.entries.firstOrNull { it.name == word("faceAngle") } ?: defaults.faceAngle,
+        clipboard = word("clipboard").toBooleanStrictOrNull() ?: defaults.clipboard,
     )
 }

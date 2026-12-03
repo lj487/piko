@@ -12,6 +12,7 @@ import dev.piko.shared.download.PikoDownloadCoordinator
 import dev.piko.shared.download.createIosDownloadStorage
 import dev.piko.shared.media.IosClipCache
 import dev.piko.shared.media.PikoMediaRepository
+import dev.piko.shared.auth.IosKeychainVault
 import dev.piko.shared.network.createIosAuxiliaryHttpClient
 import dev.piko.shared.network.createIosGatedClients
 import dev.piko.shared.preferences.createIosPreferences
@@ -23,6 +24,8 @@ import dev.piko.shared.upload.createIosUploadSources
 import dev.piko.shared.viewer.ViewOnlyGate
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.faces.AccelerateMath
+import dev.piko.shared.viewer.faces.faceKit
 import dev.piko.ui.PikoServices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -123,6 +126,14 @@ fun createIosServices(
         client = { services.clientManager.currentClient.value },
         repository = { services.driveRepository },
         lock = IosViewerLock,
+        web = IosViewerWeb(),
+        tools = IosPictureTools { services.mediaRepository },
+        secrets = IosViewerSecrets(IosKeychainVault("dev.piko.viewer")),
+        faces = faceKit(SandboxPaths.resolveDirectory(directories.caches, "viewer-faces"), IosViewerWeb(), AccelerateMath),
+        files = IosViewerFiles,
+        scripts = dev.piko.shared.viewer.plugins.JscScriptEngine,
+        notices = IosViewerNotices,
+        canKeepAlive = true,
     )
     ViewerMode.data = viewer
     appScope.launch {

@@ -503,6 +503,11 @@ internal class DriveTreeIndex(
 
     fun realChildren(folderId: String): FolderChildren = children(folderId, realOnly = true)
 
+    /** 看片版的目录，见 [SqliteTreeStore.realNodes]。 */
+    internal fun realNodes(wanted: (name: String, folder: Boolean) -> Boolean): List<FileStat> = withPikoLock(lock) {
+        if (closed) emptyList() else disk?.realNodes(wanted) ?: state.value.entries.values.filter { wanted(it.name, it.isFolder) }
+    }
+
     internal fun directSpaceFiles(folderId: String, includeVaulted: Boolean): List<SqliteTreeStore.RawSpaceFile>? =
         withPikoLock(lock) { disk?.directSpaceFiles(folderId, includeVaulted) }
 

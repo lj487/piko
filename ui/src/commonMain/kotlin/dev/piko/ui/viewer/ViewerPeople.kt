@@ -1,5 +1,6 @@
 package dev.piko.ui.viewer
 
+import dev.piko.shared.viewer.plugins.PluginHooks
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,10 +10,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SortByAlpha
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,6 +30,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
@@ -33,6 +42,7 @@ import dev.piko.shared.viewer.PeopleSort
 import dev.piko.shared.viewer.PeopleState
 import dev.piko.shared.viewer.Person
 import dev.piko.shared.viewer.PersonKind
+import dev.piko.shared.viewer.SearchTerms
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.arrangePeople
 import dev.piko.ui.LocalPikoServices
@@ -41,10 +51,13 @@ import dev.piko.ui.components.PikoEmptyState
 import dev.piko.ui.components.PikoScaffold
 import dev.piko.ui.components.PikoTopBar
 import dev.piko.ui.components.RefreshBox
+import dev.piko.ui.components.SearchHistoryRow
 import dev.piko.ui.screens.drive.rememberFolderPoster
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.imageThumbnailUrlOf
+import io.github.nihildigit.pikpak.videoThumbnailUrlOf
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** 人物墙：应用打开就是这一页。每个人一张竖版海报，收藏的在最前。 */
@@ -53,11 +66,22 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     val client by LocalPikoServices.current.clientManager.currentClient.collectAsStateWithLifecycle()
     val state by data.people.state.collectAsStateWithLifecycle()
     val covers by data.people.coverLinks.collectAsStateWithLifecycle()
+    // 刚换的大头照，网盘还没生成缩略图时用手机上存的那份
+    val localHeadsFlow = remember(data) { data.work?.pictures?.localHeads ?: kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap()) }
+    val localHeads by localHeadsFlow.collectAsStateWithLifecycle()
     val choices by data.settings.flow.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf<PersonKind?>(null) }
     val scope = rememberCoroutineScope()
     val grid = rememberLazyGridState()
+    val focus = LocalFocusManager.current
+    var typing by remember { mutableStateOf(false) }
+    // 点那一排时输入框可能先失去焦点：晚一点再收，免得点不着
+    var recalling by remember { mutableStateOf(false) }
+    LaunchedEffect(typing) {
+        if (!typing) delay(400)
+        recalling = typing
+    }
     LaunchedEffect(client?.account) { data.refreshPeople() }
     ScrollToTop(scrollToTop, grid)
     val refresh: () -> Unit = { scope.launch { data.refreshPeople(force = true) } }
@@ -78,9 +102,11 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
             else -> RefreshBox(isRefreshing = state.refreshing, onRefresh = refresh, modifier = Modifier.padding(padding)) {
                 val kinds = remember(index) { PersonKind.entries.filter { it in index.kinds } }
                 val shownKind = kind?.takeIf { it in kinds }
-                val shown = remember(index, query, shownKind, choices.peopleSort, choices.favourites) {
+                val arranged = remember(index, query, shownKind, choices.peopleSort, choices.favourites) {
                     arrangePeople(index.people, query, shownKind, choices.peopleSort, choices.favourites)
                 }
+                // 插件可以再筛、再排（见 plugins/Plugins.kt）
+                val shown = withPlugins(data, PluginHooks.PEOPLE, arranged) { sortPeople(it, choices.favourites) }
                 PosterGrid(PaddingValues(), grid) {
                     item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -89,8 +115,24 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                                 onValueChange = { query = it },
                                 singleLine = true,
                                 label = { Text(tr("找人物", "Find a person", "人物を検索", "인물 찾기", "找人物")) },
-                                modifier = Modifier.fillMaxWidth(),
+                                trailingIcon = if (query.isEmpty()) {
+                                    null
+                                } else {
+                                    {
+                                        IconButton(onClick = {
+                                            SearchTerms.people.add(query)
+                                            query = ""
+                                        }) { Icon(Icons.Outlined.Close, contentDescription = tr("清除", "Clear", "消去", "지우기", "清除")) }
+                                    }
+                                },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                                modifier = Modifier.fillMaxWidth().onFocusChanged {
+                                    if (typing && !it.isFocused) SearchTerms.people.add(query)
+                                    typing = it.isFocused
+                                },
                             )
+                            if ((typing || recalling) && query.isEmpty()) SearchHistoryRow(SearchTerms.people) { query = it }
                             ChipRow {
                                 SortChip(peopleSorts(), choices.peopleSort) { sort -> data.settings.change { it.copy(peopleSort = sort) } }
                                 if (kinds.isNotEmpty()) {
@@ -103,12 +145,15 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                         }
                     }
                     items(shown, key = { it.id }) { person ->
-                        val card = remember(person, covers, index) { personCard(person, index, covers) }
+                        val card = remember(person, covers, index, localHeads) { personCard(person, index, covers, localHeads) }
                         Poster(
                             file = if (person.folderId != null) rememberFolderPoster(card) else card,
                             starred = person.id in choices.favourites,
                             onLongClick = { data.settings.toggleFavourite(person.id) },
-                        ) { onOpenPerson(person) }
+                        ) {
+                            SearchTerms.people.add(query)
+                            onOpenPerson(person)
+                        }
                     }
                 }
             }
@@ -116,15 +161,19 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     }
 }
 
-/** 头像；没有就用最新一个视频的海报或画面。 */
-internal fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>): FileStat {
+/** 头像；没有就用第一个视频的海报或画面，地址按指纹拼，不用问网盘。 */
+internal fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>, localHeads: Map<String, String> = emptyMap()): FileStat {
     val latest = person.videoIds.firstOrNull()
     val picture = person.avatarHash.ifBlank { index.posters[latest].orEmpty() }
     return FileStat(
         kind = FileKind.FOLDER,
         id = person.folderId ?: person.id,
         name = if (person.videoIds.isEmpty()) person.name else "${person.name}（${person.videoIds.size}）",
-        thumbnailLink = if (picture.isNotBlank()) imageThumbnailUrlOf(picture, large = true) else covers[latest].orEmpty(),
+        thumbnailLink = when {
+            person.avatarHash.isNotBlank() && localHeads[person.avatarHash.uppercase()] != null -> localHeads.getValue(person.avatarHash.uppercase())
+            picture.isNotBlank() -> imageThumbnailUrlOf(picture, large = true)
+            else -> index.files[latest]?.hash?.takeIf { it.isNotBlank() }?.let { videoThumbnailUrlOf(it, large = true) } ?: covers[latest].orEmpty()
+        },
     )
 }
 

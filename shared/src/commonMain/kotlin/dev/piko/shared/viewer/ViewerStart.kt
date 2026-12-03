@@ -16,6 +16,10 @@ fun startViewerData(
     kept: PikoCacheStore,
     scope: CoroutineScope,
     lock: ViewerLock? = null,
+    web: ViewerWeb? = null,
+    secrets: ViewerSecrets? = null,
+    files: ViewerFiles? = null,
+    scripts: dev.piko.shared.viewer.plugins.ScriptEngine? = null,
 ): ViewerData {
     check(ViewerMode.active) { "看片版没有装闸门" }
     val viewer = ViewerData(
@@ -25,6 +29,10 @@ fun startViewerData(
         client = { clientManager.currentClient.value },
         repository = repository,
         lock = lock,
+        web = web,
+        secrets = secrets,
+        files = files,
+        scripts = scripts,
     )
     ViewerMode.data = viewer
     scope.launch {

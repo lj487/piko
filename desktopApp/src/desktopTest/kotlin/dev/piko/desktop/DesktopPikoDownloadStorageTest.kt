@@ -146,9 +146,9 @@ class DesktopPikoDownloadStorageTest {
             val localAppData = tempRoot.resolve("Local").absolutePath
             val overrideDir = tempRoot.resolve("custom-cache")
 
-            // Windows 默认安装版走 LocalAppData\PikoCache\download-cache
+            // Windows 默认安装版走 LocalAppData\PikoViewerCache\download-cache（看片版和原版分开）
             assertEquals(
-                tempRoot.resolve("Local/PikoCache/download-cache").toPath().toAbsolutePath().normalize(),
+                tempRoot.resolve("Local/PikoViewerCache/download-cache").toPath().toAbsolutePath().normalize(),
                 PikoHome.resolveDownloadCacheRoot(
                     isDefault = true,
                     root = homeRoot,

@@ -112,8 +112,9 @@ internal fun AboutSection(snackbarHostState: SnackbarHostState, modifier: Modifi
                     else -> scope.launch { updater.check() }
                 }
             },
-            onOpenRepository = { platform.openUrl(REPOSITORY_URL) },
-            onOpenChannel = { platform.openUrl(CHANNEL_URL) },
+            // 看片版的问题不去找原作者：源码指向这个修改版，不给原作者的频道
+            onOpenRepository = { platform.openUrl(if (dev.piko.shared.viewer.ViewerMode.active) VIEWER_REPOSITORY_URL else REPOSITORY_URL) },
+            onOpenChannel = if (dev.piko.shared.viewer.ViewerMode.active) null else ({ platform.openUrl(CHANNEL_URL) }),
         )
     }
 
@@ -179,6 +180,9 @@ internal fun AboutSection(snackbarHostState: SnackbarHostState, modifier: Modifi
 
 private const val REPOSITORY_URL = "https://github.com/NihilDigit/piko"
 
+/** 看片版的源码：AGPL 要给的就是这一份。 */
+internal const val VIEWER_REPOSITORY_URL = "https://github.com/lj487/piko"
+
 // 更新与公告发在这个频道里，应用内不另做公告栏
 private const val CHANNEL_URL = "https://t.me/piko_dev"
 
@@ -201,7 +205,8 @@ private fun AboutCard(
     updateStatus: UpdateStatus?,
     onUpdateClick: () -> Unit,
     onOpenRepository: () -> Unit,
-    onOpenChannel: () -> Unit,
+    /** 没有频道时为 null，不显示这个按钮。 */
+    onOpenChannel: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
     SettingsCard {
@@ -324,17 +329,19 @@ private fun AboutCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                 }
-                FilledTonalButton(
-                    onClick = onOpenChannel,
-                    modifier = Modifier.weight(1f),
-                    colors = linkButtonColors,
-                    border = linkButtonBorder,
-                ) {
-                    Icon(Icons.Outlined.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(Res.string.text_telegram_channel), maxLines = 1)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                if (onOpenChannel != null) {
+                    FilledTonalButton(
+                        onClick = onOpenChannel,
+                        modifier = Modifier.weight(1f),
+                        colors = linkButtonColors,
+                        border = linkButtonBorder,
+                    ) {
+                        Icon(Icons.Outlined.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(Res.string.text_telegram_channel), maxLines = 1)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                    }
                 }
             }
         }

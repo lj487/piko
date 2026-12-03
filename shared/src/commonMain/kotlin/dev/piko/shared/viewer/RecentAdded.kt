@@ -1,6 +1,6 @@
 package dev.piko.shared.viewer
 
-import dev.piko.shared.viewer.imports.IMPORT_ROOT
+import dev.piko.shared.viewer.plugins.ViewerTuning
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.videoThumbnailUrlOf
@@ -16,11 +16,8 @@ import kotlin.time.Instant
  * 自己另建的文件夹不算（用户没选“全盘都列”）。
  */
 
-/** 没整理的新视频会在这几处（含子文件夹）；根目录是空串，只算直接放在根目录的。 */
-private val INBOXES = listOf("", IMPORT_ROOT, "/My Pack", "/My Telegram")
-
-/** 最近添加里列多少天以内的没整理视频。 */
-const val UNSORTED_DAYS = 30
+/** 没整理的新视频会在这几处（含子文件夹）；根目录是空串，只算直接放在根目录的。设置文件能改（plugins/ViewerConfig.kt）。 */
+private val INBOXES: List<String> get() = ViewerTuning.config.unsortedFolders
 
 /** 没整理的视频：在 [INBOXES] 里、[from]（`2026-11-03`）那天以后加的；片库里已经有同名的不算（重复下的、换高清的中转）。新的在前。 */
 fun CatalogView.unsorted(from: String): List<CatalogRow> {

@@ -1,5 +1,8 @@
 package dev.piko.ui.viewer
 
+import dev.piko.shared.viewer.plugins.PluginHooks
+import dev.piko.shared.viewer.plugins.RecentItem
+import dev.piko.shared.viewer.plugins.ViewerTuning
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,7 +46,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private const val ROW_ITEMS = 30
-private const val ADDED_ITEMS = 60
 private val NO_ROWS = kotlinx.coroutines.flow.MutableStateFlow<List<CatalogRow>>(emptyList())
 
 /** 最近：接着看、看过的（这台手机上的记录）、最近添加（索引里的）。 */
@@ -69,7 +71,16 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     val loose = remember(unsorted) { unsorted.associate { it.id to it.toFile() } }
     val resume = remember(history) { history.filter { it.resumable }.take(ROW_ITEMS) }
     val seen = remember(history, resume) { history.filter { it !in resume }.take(ROW_ITEMS) }
-    val added = remember(index, unsorted) { recentAdded(index, unsorted, ADDED_ITEMS) }
+    val listed = remember(index, unsorted) { recentAdded(index, unsorted, ViewerTuning.config.recentItems) }
+    // 插件可以再筛、再排（见 plugins/Plugins.kt）
+    val added = withPlugins(data, PluginHooks.RECENT, listed) { ids ->
+        recentAdded(
+            ids.map { id ->
+                val file = loose[id] ?: index?.file(id)
+                RecentItem(id, file?.name.orEmpty(), data.work?.unsortedPath(id).orEmpty(), file?.createdTime.orEmpty(), file?.sizeBytes ?: 0L, id in loose)
+            },
+        )?.map { it.id }
+    }
     val wanted = remember(resume, seen, added, loose) { (resume.map { it.fileId } + seen.map { it.fileId } + added).distinct().filter { it !in loose } }
     LaunchedEffect(client?.account, wanted, attempt) {
         // 索引里写着的直接摆，不用问

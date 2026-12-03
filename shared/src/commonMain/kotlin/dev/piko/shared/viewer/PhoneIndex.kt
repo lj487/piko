@@ -4,6 +4,7 @@ import dev.piko.shared.log.PikoLog
 import dev.piko.shared.viewer.imports.ImportFolders
 import dev.piko.shared.viewer.imports.PikPakImportCloud
 import dev.piko.shared.viewer.imports.sha1
+import dev.piko.shared.viewer.plugins.ViewerTuning
 import io.github.nihildigit.pikpak.listFiles
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,11 +44,13 @@ private const val OLD_PHONE_INDEX = "/$PENDING_DELETE_FOLDER/$LIBRARY_FOLDER"
 internal data class PhonePublished(val at: Long = 0, val ids: List<String> = emptyList(), val digest: String = "")
 
 /** 这次该不该写：离上次手机写够六小时；网盘上最新的是手机自己写的，或者电脑的已经一天多没更新。 */
-internal fun shouldWritePhoneIndex(now: Long, baseAt: Long, lastAt: Long, ours: Boolean): Boolean =
-    now - lastAt >= PHONE_INDEX_EVERY && (ours || now - baseAt >= PHONE_INDEX_STALE)
+internal fun shouldWritePhoneIndex(now: Long, baseAt: Long, lastAt: Long, ours: Boolean): Boolean {
+    // 几小时一次、电脑的多旧才写，设置文件能改（plugins/ViewerConfig.kt）
+    val config = ViewerTuning.config
+    return now - lastAt >= config.phoneIndexEveryHours * HOUR_MS && (ours || now - baseAt >= config.phoneIndexStaleHours * HOUR_MS)
+}
 
-internal const val PHONE_INDEX_EVERY = 6L * 3600 * 1000
-internal const val PHONE_INDEX_STALE = 24L * 3600 * 1000
+private const val HOUR_MS = 3600L * 1000
 
 /** 索引原文是不是手机写的。 */
 internal fun isPhoneIndex(text: String): Boolean =

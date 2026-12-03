@@ -1,5 +1,7 @@
 package dev.piko.shared.viewer
 
+import dev.piko.shared.viewer.plugins.PLUGIN_NAME
+import dev.piko.shared.viewer.plugins.PLUGIN_MAX
 import dev.piko.shared.log.PikoLog
 import io.github.nihildigit.pikpak.PikPakDomain
 import io.github.nihildigit.pikpak.PikPakException
@@ -162,6 +164,12 @@ class ViewOnlyGate {
     suspend fun <T> permittingIndex(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
         require(parentId.isNotBlank() && PHONE_INDEX_NAME.matches(name) && size in 1..PHONE_INDEX_MAX)
         return uploadPermit("index", parentId, name, size, hash, block)
+    }
+
+    /** [block] 里只许往 [parentId]（`/_片库/插件`）传一个插件文件（`名字.js`、`名字.json`，1 MB 以内，名字、大小、指纹都对得上）。 */
+    suspend fun <T> permittingPlugin(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && PLUGIN_NAME.matches(name) && size in 1..PLUGIN_MAX)
+        return uploadPermit("plugin", parentId, name, size, hash, block)
     }
 
     private suspend fun <T> uploadPermit(what: String, parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {

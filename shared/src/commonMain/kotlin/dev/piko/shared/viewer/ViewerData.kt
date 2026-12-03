@@ -63,6 +63,8 @@ class ViewerData(
     private val moveAway: suspend (List<String>) -> Result<Unit> = { repository().trash(it) },
     faces: FaceKit? = null,
     files: ViewerFiles? = null,
+    /** 跑插件脚本的引擎；没有就只认设置文件。 */
+    scripts: dev.piko.shared.viewer.plugins.ScriptEngine? = null,
     /** 发通知；没有就不给开关。 */
     val notices: ViewerNotices? = null,
     /** 入口能不能后台保活。 */
@@ -85,7 +87,7 @@ class ViewerData(
     )
 
     /** 电脑不在时手机自己做的事。 */
-    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, files, onMoved = ::movedAway, onProblem = { problem -> problems.note(problem.code) }, tell = { title, body -> if (settings.flow.value.notify) notices?.say(title, body) }) }
+    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, files, scripts = scripts, onMoved = ::movedAway, onProblem = { problem -> problems.note(problem.code) }, tell = { title, body -> if (settings.flow.value.notify) notices?.say(title, body) }) }
 
     /** 在这台手机上移走、索引还没更新的视频。 */
     val gone = GoneVideos(kept, now)

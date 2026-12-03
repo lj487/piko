@@ -1,5 +1,9 @@
 package dev.piko.ui.viewer
 
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.PlayCircleOutline
+import dev.piko.shared.viewer.PluginPlan
+import dev.piko.shared.viewer.plugins.PluginKind
 import kotlinx.datetime.toLocalDateTime
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
@@ -457,6 +461,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             onCheckedChange = { wanted -> data.settings.change { it.copy(clipboard = wanted) } },
         )
         WarmRow(work)
+        PluginRows(work)
         SettingsNavigationRow(
             icon = Icons.Outlined.ContentCopy,
             title = tr("查重", "Duplicates", "重複", "중복", "查重"),
@@ -557,4 +562,74 @@ private fun WarmRow(work: ViewerWork) {
 private fun dayOf(millis: Long): String {
     val date = kotlin.time.Instant.fromEpochMilliseconds(millis).toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault()).date
     return "${(date.month.ordinal + 1).toString().padStart(2, '0')}-${date.day.toString().padStart(2, '0')}"
+}
+
+
+/** 「我的 → 整理」里的插件：一行进插件页，开着的插件的按钮一个一行。 */
+@Composable
+private fun PluginRows(work: ViewerWork) {
+    val services = LocalPikoServices.current
+    val state by work.plugins.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf<String?>(null) }
+    var plan by remember { mutableStateOf<PluginPlan?>(null) }
+    val running = state.plugins.count { it.kind == PluginKind.SCRIPT && it.enabled && it.problem == null }
+    val settings = state.plugins.count { it.kind == PluginKind.SETTINGS }
+    val broken = state.plugins.count { it.problem != null }
+    SettingsNavigationRow(
+        icon = Icons.Outlined.Extension,
+        title = tr("插件", "Plugins", "プラグイン", "플러그인", "外掛"),
+        supporting = if (state.plugins.isEmpty()) {
+            tr("网盘 /_片库/插件 里的设置和脚本，小调整不用装新版", "Settings and scripts in /_片库/插件; small changes without a new build", "ドライブの設定とスクリプト", "드라이브의 설정과 스크립트", "網盤 /_片库/插件 裡的設定和腳本，小調整不用裝新版")
+        } else {
+            tr("设置 $settings 个，脚本开着 $running 个${if (broken > 0) "，$broken 个有问题" else ""}", "$settings settings, $running scripts on${if (broken > 0) ", $broken with problems" else ""}", "設定 $settings・スクリプト $running", "설정 $settings, 스크립트 $running", "設定 $settings 個，腳本開著 $running 個${if (broken > 0) "，$broken 個有問題" else ""}")
+        },
+        onClick = { open = true },
+        trailingIcon = null,
+    )
+    for (action in state.actions) {
+        SettingsNavigationRow(
+            icon = Icons.Outlined.PlayCircleOutline,
+            title = action.title,
+            supporting = if (asking == action.id) tr("正在问插件…", "Asking the plugin…", "プラグインに確認中…", "플러그인에 묻는 중…", "正在問外掛…") else action.description.ifBlank { action.plugin },
+            onClick = {
+                if (asking != null) return@SettingsNavigationRow
+                asking = action.id
+                scope.launch {
+                    try {
+                        val got = work.planAction(action)
+                        when {
+                            got == null -> services.postAppNotice(tr("插件没回话，原因见插件页", "The plugin did not answer; see the plugins page", "プラグインが応答しません", "플러그인이 응답하지 않습니다", "外掛沒回話，原因見外掛頁"))
+                            got.total == 0 -> services.postAppNotice(tr("没有要做的", "Nothing to do", "することはありません", "할 일이 없습니다", "沒有要做的") + got.skipped.firstOrNull()?.let { "：$it" }.orEmpty())
+                            else -> plan = got
+                        }
+                    } finally {
+                        asking = null
+                    }
+                }
+            },
+            trailingIcon = null,
+        )
+    }
+    if (open) PluginsPanel(work) { open = false }
+    plan?.let { shown ->
+        PlanDialog(
+            shown,
+            onConfirm = {
+                plan = null
+                work.detached {
+                    val done = work.applyPlan(shown)
+                    services.postAppNotice(
+                        if (done.failed == 0) {
+                            tr("做好了 ${done.done} 个", "${done.done} done", "${done.done} 件完了", "${done.done}개 완료", "做好了 ${done.done} 個")
+                        } else {
+                            tr("做了 ${done.done} 个，${done.failed} 个没做成：${done.reason.orEmpty()}", "${done.done} done, ${done.failed} failed: ${done.reason.orEmpty()}", "${done.done} 件完了、${done.failed} 件失敗", "${done.done}개 완료, ${done.failed}개 실패", "做了 ${done.done} 個，${done.failed} 個沒做成：${done.reason.orEmpty()}")
+                        },
+                    )
+                }
+            },
+            onDismiss = { plan = null },
+        )
+    }
 }

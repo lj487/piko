@@ -456,6 +456,25 @@ class ViewOnlyGateTest {
     }
 
     @Test
+    fun `a plugin file is allowed only into the plugin folder with its exact name and size`() = runBlocking {
+        val gate = ViewOnlyGate()
+        fun body(file: String = "sort.js", size: String = "120", parent: String = "plugins") =
+            """{"kind":"drive#file","name":"$file","size":"$size","hash":"H","upload_type":"UPLOAD_TYPE_RESUMABLE","parent_id":"$parent","body":{"duration":""},"objProvider":{"provider":"UPLOAD_TYPE_UNKNOWN"}}"""
+        gate.permittingPlugin("plugins", "sort.js", 120, "H") {
+            assertTrue(gate.ask("POST", drive, "/drive/v1/files", body()))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(file = "sort.json")))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(parent = "lib")))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(size = "121")))
+        }
+        assertFalse(gate.ask("POST", drive, "/drive/v1/files", body()), "做完就不放了")
+        for (bad in listOf("sort.exe", "a/b.js", "..\\x.js", "x".repeat(81) + ".js")) {
+            assertFailsWith<IllegalArgumentException>(bad) { gate.permittingPlugin("plugins", bad, 1, "H") {} }
+        }
+        assertFailsWith<IllegalArgumentException> { gate.permittingPlugin("plugins", "big.js", 2_000_000, "H") {} }
+        Unit
+    }
+
+    @Test
     fun `the files page is locked unless everything is open`() {
         val before = ViewerMode.gate
         try {

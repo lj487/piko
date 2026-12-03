@@ -4,6 +4,21 @@ import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.viewer.faces.FaceKit
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.viewer.imports.ImportFolders
+import dev.piko.shared.viewer.imports.stemOf
+import dev.piko.shared.viewer.plugins.ClassifyItem
+import dev.piko.shared.viewer.plugins.PLUGIN_FOLDER
+import dev.piko.shared.viewer.plugins.pluginProblem
+import dev.piko.shared.viewer.plugins.readPluginFile
+import dev.piko.shared.viewer.plugins.PluginAction
+import dev.piko.shared.viewer.plugins.PluginHooks
+import dev.piko.shared.viewer.plugins.PluginKind
+import dev.piko.shared.viewer.plugins.pluginKind
+import dev.piko.shared.viewer.plugins.PluginSource
+import dev.piko.shared.viewer.plugins.ScriptEngine
+import dev.piko.shared.viewer.plugins.ViewerPlugins
+import dev.piko.shared.viewer.plugins.ViewerTuning
+import io.github.nihildigit.pikpak.FileStat
 import dev.piko.shared.viewer.imports.ImportJobs
 import dev.piko.shared.viewer.imports.PickedLinks
 import dev.piko.shared.viewer.imports.readPickedLinks
@@ -66,6 +81,8 @@ class ViewerWork(
     faceKit: FaceKit? = null,
     wantsFaces: () -> Boolean = { true },
     files: ViewerFiles? = null,
+    /** 跑插件脚本的引擎；没有就只认设置文件。 */
+    scripts: ScriptEngine? = null,
     /** 查重移走了这些视频。 */
     onMoved: suspend (List<String>) -> Unit = {},
     onProblem: (LoadProblem) -> Unit,
@@ -85,6 +102,12 @@ class ViewerWork(
     }
     val imports = ImportJobs(kept, now, cloud = { context.importCloud() }, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) })
     val faces = FaceWork(context, faceKit, files, wantsFaces, { fresh }, { refresh() })
+
+    /** 网盘 /_片库/插件 里的设置和脚本（见 plugins/Plugins.kt）。 */
+    val plugins = ViewerPlugins(kept, scripts, context.scope, object : PluginSource {
+        override suspend fun list() = context.shelf.files(PLUGIN_FOLDER).orEmpty()
+        override suspend fun read(file: FileStat) = context.shelf.read(file)
+    }, now)
 
     /** 唤醒长期没看的视频（见 WarmWork.kt）。 */
     val warm = WarmWork(kept, now, { context.owner?.let { catalog.view(it).videos.map { row -> row.first.id } } }, PikPakWarmProbe(context::drive))
@@ -112,6 +135,7 @@ class ViewerWork(
             val upgraded = pictures.open(account)
             faces.open(account, again = upgraded)
             warm.open(account)
+            plugins.open(account)
             phoneIndex.open(account)
         }
     }
@@ -167,6 +191,7 @@ class ViewerWork(
     /** 看有没有新来的视频，先用已经知道的显示，再去查不知道的。出错只记一笔：没有它人物照样能看。 */
     suspend fun refresh(atOnce: Boolean = false) {
         val owner = context.owner ?: return
+        plugins.refresh()
         try {
             val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
             // 刚放好文件的要马上看到，不用刚列过的目录
@@ -210,8 +235,16 @@ class ViewerWork(
     /** 最近添加里还没整理进片库的视频（见 RecentAdded.kt），每次对目录时更新。 */
     val unsorted: StateFlow<List<CatalogRow>> = unsortedRows.asStateFlow()
 
+    @kotlin.concurrent.Volatile
+    private var unsortedPaths: Map<String, String> = emptyMap()
+
+    /** 没整理的视频在哪个文件夹；不知道为空串。 */
+    fun unsortedPath(id: String): String = unsortedPaths[id].orEmpty()
+
     private suspend fun show(index: PeopleIndex, view: CatalogView, rules: ImportRules?) {
-        unsortedRows.value = view.unsorted(daysAgo(context.now(), UNSORTED_DAYS))
+        val loose = view.unsorted(daysAgo(context.now(), ViewerTuning.config.unsortedDays))
+        unsortedPaths = loose.associate { it.id to view.pathOf(it.parent).orEmpty() }
+        unsortedRows.value = loose
         val codes = mutableMapOf<String, List<String>>()
         if (rules != null) {
             for (code in context.infoIn(view, rules).values.mapNotNull { it?.code }) {
@@ -219,11 +252,79 @@ class ViewerWork(
             }
         }
         val known = loadCasts()
-        fresh = freshVideos(index, view, rules, { codes[it] }, { row -> known[row.hash]?.cast?.map { it.name }?.ifEmpty { null } })
+        fresh = freshVideos(index, view, rules, { codes[it] }, { row -> known[row.hash]?.cast?.map { it.name }?.ifEmpty { null } }, assigned = classified(index, view, rules))
         val dress = pictures.dressing(index, view)
         val found = fresh
         val recognised = view.videos.mapNotNull { (row, _) -> faces.recognised(row.hash).takeIf { it.isNotEmpty() }?.let { row to it } }
         context.people.grow { plain -> dress(plain.present(view).growing(found).recognised(recognised)) }
+    }
+
+    /** 插件说的新视频归给谁；没有插件管这个为空。 */
+    private suspend fun classified(index: PeopleIndex, view: CatalogView, rules: ImportRules?): Map<String, List<String>> {
+        if (!plugins.has(PluginHooks.CLASSIFY)) return emptyMap()
+        val known = index.people.flatMapTo(HashSet()) { it.videoIds }.also { it += index.recent }
+        val items = view.videos.asSequence().filter { (row, _) -> row.id !in known }.take(CLASSIFY_MOST).map { (row, path) ->
+            ClassifyItem(row.id, row.name, path, row.created, row.size, rules?.javName(stemOf(row.name))?.code.orEmpty())
+        }.toList()
+        return plugins.classify(items)
+    }
+
+    // ---- 插件的按钮 ----
+
+    /** 点了插件的按钮：给它网盘目录，拿回单子并核对。插件没回话为 null。 */
+    suspend fun planAction(action: PluginAction): PluginPlan? {
+        val owner = context.owner ?: return null
+        val view = catalog.view(owner, fresh = 0)
+        val rules = context.rules()?.let(context::bookOf)
+        val reply = plugins.run(action, pluginSnapshot(view, rules)) ?: return null
+        return pluginPlan(action, reply, view)
+    }
+
+    /** 人确认了：照单子做，做完马上对一下目录。 */
+    suspend fun applyPlan(plan: PluginPlan): PluginDone {
+        val done = applyPluginPlan(context, plan)
+        PikoLog.i("ViewerPlugins", "Action ${plan.action.id}: ${done.done} done, ${done.failed} failed")
+        refresh(atOnce = true)
+        return done
+    }
+
+    /** 从手机的“文件”里挑插件文件（.js、.json，可以多选）传到 /_片库/插件；同名的旧文件移到待删除。返回说给人听的话；没挑为 null。 */
+    suspend fun importPlugins(): String? {
+        val picker = picker ?: return null
+        val picked = picker.pick()
+        if (picked.isEmpty()) return null
+        try {
+            val cloud = context.importCloud() ?: return "没登录"
+            val folders = ImportFolders(cloud)
+            val folder = folders.ensure("/$LIBRARY_FOLDER/$PLUGIN_FOLDER")
+            val done = mutableListOf<String>()
+            val wrong = mutableListOf<String>()
+            for (path in picked) {
+                val name = kotlinx.io.files.Path(path).name
+                val bytes = runCatching { readPluginFile(path) }.getOrNull()
+                val why = pluginProblem(name, bytes)
+                if (why != null || bytes == null) {
+                    wrong += "$name（${why ?: "读不出来"}）"
+                    continue
+                }
+                val old = cloud.list(folder).filter { !it.isFolder && it.name == name }.map { it.id }
+                if (old.isNotEmpty()) cloud.move(old, folders.ensure(PLUGIN_PENDING))
+                context.gate().permittingPlugin(folder, name, bytes.size.toLong(), gcidOf(bytes)) { context.repository().uploadBytes(folder, name, bytes).getOrThrow() }
+                done += name
+            }
+            plugins.refresh(force = true)
+            PikoLog.i("ViewerPlugins", "Imported ${done.size}, refused ${wrong.size}")
+            return listOfNotNull(
+                if (done.isEmpty()) null else "导入了 ${done.size} 个：${done.joinToString("、")}" + if (done.any { pluginKind(it) == PluginKind.SCRIPT }) "；脚本要在列表里打开才跑" else "",
+                if (wrong.isEmpty()) null else "没导入：${wrong.joinToString("、")}",
+            ).joinToString("\n")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return context.reason(e)
+        } finally {
+            picker.drop(picked)
+        }
     }
 
     private suspend fun loadCasts(): Map<String, SavedCast> = castLock.withLock {
@@ -261,6 +362,8 @@ class ViewerWork(
         private const val TPDB_KEY = "tpdb"
         private const val CASTS = "tpdb-casts.json"
         private const val LOOKUPS = 10
+        /** 一次最多给插件归类多少个新视频。 */
+        private const val CLASSIFY_MOST = 3000
         private const val TPDB_RETRY = 30L * 24 * 3600 * 1000
         private val JSON = Json { ignoreUnknownKeys = true }
         private val CAST_TABLE = MapSerializer(String.serializer(), SavedCast.serializer())

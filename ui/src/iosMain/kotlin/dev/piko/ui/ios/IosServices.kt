@@ -131,6 +131,7 @@ fun createIosServices(
         secrets = IosViewerSecrets(IosKeychainVault("dev.piko.viewer")),
         faces = faceKit(SandboxPaths.resolveDirectory(directories.caches, "viewer-faces"), IosViewerWeb(), AccelerateMath),
         files = IosViewerFiles,
+        scripts = dev.piko.shared.viewer.plugins.JscScriptEngine,
         notices = IosViewerNotices,
         canKeepAlive = true,
     )

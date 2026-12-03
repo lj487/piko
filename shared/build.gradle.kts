@@ -87,6 +87,8 @@ kotlin {
         }
         getByName("desktopMain").dependencies {
             implementation(libs.sqlite.jdbc)
+            // 电脑上测看片版插件的脚本引擎（iPhone 上用系统的 JavaScriptCore）
+            implementation(libs.rhino)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

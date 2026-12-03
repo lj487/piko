@@ -118,6 +118,9 @@ class FakePikPak {
     // 带内容的文件（归档清单），直链指向 /blob/<id>，由同一个拦截器作答：没有单独注入 CDN 客户端时，SDK 下载也走它
     private val blobs = ConcurrentHashMap<String, ByteArray>()
 
+    /** 传上来的文件的正文，按名字（假网盘收不到真的上传内容）。 */
+    val uploadContents = ConcurrentHashMap<String, ByteArray>()
+
     fun addBlob(name: String, bytes: ByteArray, parentId: String = ""): Node =
         addFile(name, bytes.size.toLong(), parentId).also { blobs[it.id] = bytes }
 
@@ -232,7 +235,16 @@ class FakePikPak {
         val name = json["name"]?.jsonPrimitive?.content.orEmpty()
         val parentId = json["parent_id"]?.jsonPrimitive?.content.orEmpty()
         val isFolder = json["kind"]?.jsonPrimitive?.content == "drive#folder"
-        val node = if (isFolder) addFolder(name, parentId) else addFile(name, 0, parentId).also { it.hash = json["hash"]?.jsonPrimitive?.content.orEmpty() }
+        // 大小照请求记（真网盘也是）；正文假网盘收不到，场景可以按名字先给（uploadContents）
+        val size = json["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+        val node = if (isFolder) {
+            addFolder(name, parentId)
+        } else {
+            addFile(name, size, parentId).also { node ->
+                node.hash = json["hash"]?.jsonPrimitive?.content.orEmpty()
+                uploadContents[name]?.let { blobs[node.id] = it }
+            }
+        }
         return buildJsonObject {
             if (!isFolder) put("upload_type", "UPLOAD_TYPE_RESUMABLE")
             put("file", buildJsonObject { putNode(node) })

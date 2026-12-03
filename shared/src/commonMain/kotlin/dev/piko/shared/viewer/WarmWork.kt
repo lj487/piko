@@ -2,6 +2,7 @@ package dev.piko.shared.viewer
 
 import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.viewer.plugins.ViewerTuning
 import io.github.nihildigit.pikpak.ApiRequestPriority
 import io.github.nihildigit.pikpak.FileReactivatingException
 import io.github.nihildigit.pikpak.PikPakClient
@@ -166,14 +167,15 @@ class WarmWork internal constructor(
     /** 充电连 Wi-Fi 时：有一轮没查完就接着查；上一轮查完满一周就再来一轮。 */
     suspend fun periodic(go: () -> Boolean) {
         val record = saved.value
-        if (record.started == 0L && record.finished > 0 && now() - record.finished < EVERY) return
+        if (record.started == 0L && record.finished > 0 && now() - record.finished < ViewerTuning.config.warmEveryDays * DAY) return
         all(go)
     }
 
-    /** 打开人物页：这个人的视频先查，[RECHECK] 以内查过的不再查。别的人物页正在查就不另开。 */
+    /** 打开人物页：这个人的视频先查，设置的小时数以内查过的不再查。别的人物页正在查就不另开。 */
     suspend fun soon(ids: List<String>) {
         val at = now()
-        val todo = seenLock.withLock { ids.distinct().filter { id -> seen[id]?.let { at - it < RECHECK } != true } }.take(SOON_MOST)
+        val recheck = ViewerTuning.config.warmRecheckHours * HOUR
+        val todo = seenLock.withLock { ids.distinct().filter { id -> seen[id]?.let { at - it < recheck } != true } }.take(ViewerTuning.config.warmPersonMost)
         if (todo.isEmpty() || !person.tryLock()) return
         try {
             var cold = 0
@@ -199,8 +201,7 @@ class WarmWork internal constructor(
         const val TAG = "ViewerWarm"
         const val BATCH = 100
         const val PARALLEL = 4
-        const val SOON_MOST = 300
-        const val RECHECK = 12 * 3600_000L
-        const val EVERY = 7 * 24 * 3600_000L
+        const val HOUR = 3600_000L
+        const val DAY = 24 * HOUR
     }
 }

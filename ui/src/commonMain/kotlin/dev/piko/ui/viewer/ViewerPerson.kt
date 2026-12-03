@@ -1,5 +1,6 @@
 package dev.piko.ui.viewer
 
+import dev.piko.shared.viewer.plugins.PluginHooks
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -188,9 +189,10 @@ fun ViewerPersonScreen(
         }
         // 只按打开这一页时看过没有来筛，免得放着放着列表自己变
         val finished = remember(personId, onlyUnwatched) { history.filter { it.finished }.mapTo(mutableSetOf()) { it.fileId } }
-        val shown = remember(all, choices.videoSort, onlyUnwatched, onlySubtitled, index, finished) {
+        val arranged = remember(all, choices.videoSort, onlyUnwatched, onlySubtitled, index, finished) {
             arrangeVideos(all, choices.videoSort, onlyUnwatched, onlySubtitled, index?.subtitled) { it in finished }
         }
+        val shown = withPlugins(data, PluginHooks.VIDEOS, arranged) { list -> person?.let { personVideos(it, list) } }
         val play: (FileStat) -> Unit = { file ->
             data.history.playingFrom(personId, shown.map { it.id })
             onPlay(file, shown)
@@ -260,6 +262,7 @@ internal suspend fun playlistOf(data: ViewerData, file: FileStat, person: String
         data.failed(e)
         emptyList()
     }
-    val sorted = arrangeVideos(videos, data.settings.flow.value.videoSort)
+    val arranged = arrangeVideos(videos, data.settings.flow.value.videoSort)
+    val sorted = data.work?.plugins?.takeIf { it.has(PluginHooks.VIDEOS) }?.personVideos(owner, arranged) ?: arranged
     return if (sorted.any { it.id == file.id }) owner.id to sorted else "" to listOf(file)
 }

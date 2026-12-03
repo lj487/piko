@@ -37,6 +37,8 @@ fun freshVideos(
     rules: ImportRules?,
     actorsOf: (String) -> List<String>?,
     performersOf: (CatalogRow) -> List<String>?,
+    /** 插件说的：视频 id → 人名（见 plugins/Plugins.kt 的 classify）。写了的照它，没写的照原来的规则。 */
+    assigned: Map<String, List<String>> = emptyMap(),
 ): List<FreshVideo> {
     val known = index.people.flatMapTo(HashSet()) { it.videoIds }.also { it += index.recent }
     val from = dayBefore(index.updated) ?: return emptyList()
@@ -49,10 +51,11 @@ fun freshVideos(
         val recent = row.created.take(10) >= from
         val owner = personOfFolder(path)
         val root = "/" + path.split('/')[1]
+        val plugin = assigned[row.id]
         // 旧的只要归不到已有的人就不用算番号：大多是没有人物、本来就不在索引里的
-        if (!recent && owner == null && root != JAV_ROOT && root != STUDIO_ROOT) return@mapNotNull null
+        if (plugin == null && !recent && owner == null && root != JAV_ROOT && root != STUDIO_ROOT) return@mapNotNull null
         val code = if (root == JAV_ROOT) rules?.javName(stemOf(row.name))?.code else null
-        val found = (listOfNotNull(owner) + code?.let(actorsOf).orEmpty() + (if (root == STUDIO_ROOT) performersOf(row).orEmpty() else emptyList())).distinct().filter { it !in hidden }
+        val found = (plugin ?: (listOfNotNull(owner) + code?.let(actorsOf).orEmpty() + (if (root == STUDIO_ROOT) performersOf(row).orEmpty() else emptyList()))).distinct().filter { it !in hidden }
         // 电脑不开时挪进来的旧视频也算：只归到已有的人，去掉了、并走了的人不会被它认回来，没人物的旧视频照旧不算
         val people = if (recent) found else found.filter { personIdOf(it) in ids || it in names }
         if (!recent && people.isEmpty()) return@mapNotNull null

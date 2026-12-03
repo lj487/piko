@@ -1,5 +1,6 @@
 package dev.piko.ui.viewer
 
+import dev.piko.shared.viewer.plugins.PluginHooks
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -101,9 +102,11 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
             else -> RefreshBox(isRefreshing = state.refreshing, onRefresh = refresh, modifier = Modifier.padding(padding)) {
                 val kinds = remember(index) { PersonKind.entries.filter { it in index.kinds } }
                 val shownKind = kind?.takeIf { it in kinds }
-                val shown = remember(index, query, shownKind, choices.peopleSort, choices.favourites) {
+                val arranged = remember(index, query, shownKind, choices.peopleSort, choices.favourites) {
                     arrangePeople(index.people, query, shownKind, choices.peopleSort, choices.favourites)
                 }
+                // 插件可以再筛、再排（见 plugins/Plugins.kt）
+                val shown = withPlugins(data, PluginHooks.PEOPLE, arranged) { sortPeople(it, choices.favourites) }
                 PosterGrid(PaddingValues(), grid) {
                     item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

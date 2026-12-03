@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULES = ["shared", "ui", "ui-core", "ui-drive", "ui-player", "ui-settings"]
-SCENARIOS = ["edit", "import", "faces", "alike", "portrait"]
+SCENARIOS = ["edit", "import", "faces", "alike", "portrait", "plugins"]
 GRADLE = str(ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew"))
 
 

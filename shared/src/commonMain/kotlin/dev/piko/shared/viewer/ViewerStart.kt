@@ -20,6 +20,8 @@ fun startViewerData(
     secrets: ViewerSecrets? = null,
     files: ViewerFiles? = null,
     scripts: dev.piko.shared.viewer.plugins.ScriptEngine? = null,
+    tools: PictureTools? = null,
+    faces: dev.piko.shared.viewer.faces.FaceKit? = null,
 ): ViewerData {
     check(ViewerMode.active) { "看片版没有装闸门" }
     val viewer = ViewerData(
@@ -33,6 +35,8 @@ fun startViewerData(
         secrets = secrets,
         files = files,
         scripts = scripts,
+        tools = tools,
+        faces = faces,
     )
     ViewerMode.data = viewer
     scope.launch {

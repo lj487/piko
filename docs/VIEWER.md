@@ -143,8 +143,10 @@
 - **共用**：闸门客户端 `JvmGatedClients.kt`，数据装配 `ViewerStart.kt`；观看记录、连续播放写在共用的 `PlayerScreenState`，
   按人物页顺序接着放和逐部找字幕在 `ViewerPlaylist.kt`。没有开屏验证、车载。都不更新、不收链接。
   1.6.0 起两边也给查资料的网络（`JvmViewerParts.kt` 的 `JvmViewerWeb`，同样过闸门）、密钥保管（`VaultViewerSecrets`；
-  电视用 `AndroidViewerSecrets`）和插件脚本（`RhinoScriptEngine`，解释执行，安卓上也能跑）。没给取画面、认脸（iOS 用系统的
-  AVFoundation、Vision），所以新视频的海报、大头照、认脸、按画面查重这几样在两边不做，其余（新视频进人物、唤醒、写回人物索引）照常。
+  电视用 `AndroidViewerSecrets`）和插件脚本（`RhinoScriptEngine`，解释执行，安卓上也能跑）。
+  Windows 还给了取画面和找脸（`desktopApp/.../viewer/DesktopPictureTools.kt`），所以新视频海报、大头照、认脸、按画面查重和 iOS 一样做：
+  画面用随包 FFmpeg 经 `media/VideoFrames.kt` 从网盘按偏移读（和播放同一条路，过闸门），脸用认脸模型里的找脸网络（`FaceReader.find`），
+  模型没下好时海报只按亮暗挑；只在插着电、没有全屏游戏或演示时在后台做（`DesktopPower`）。电视没有这些，那几样不做。
 - **Windows**：名字 PikoViewer，数据在 `~/.piko-viewer`（免安装版在程序目录的 `data`），和原版互不影响。播放器和字幕是原版的 mpv。
 - **电视**（`ui/.../ui/viewer/tv/`、`TvPlayerControls.kt`）：包名 `dev.piko.viewer`，安卓 8 以上，只用遥控器。打开就是人物海报；
   播放时左右快进退、确认键暂停、上下键出控制条，能切字幕、音轨、画质（含原画）、倍速和列表。扫码或账号密码登录。界面里没有删除。

@@ -34,6 +34,9 @@ import dev.piko.shared.viewer.ViewOnlyGate
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.startViewerData
 import dev.piko.shared.viewer.JvmViewerWeb
+import dev.piko.shared.viewer.faces.PlainMath
+import dev.piko.shared.viewer.faces.faceKit
+import dev.piko.desktop.viewer.DesktopPictureTools
 import dev.piko.shared.viewer.VaultViewerSecrets
 import dev.piko.shared.viewer.plugins.RhinoScriptEngine
 import androidx.compose.runtime.Composable
@@ -1004,16 +1007,23 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
             }
         },
     )
+    val viewerWeb = JvmViewerWeb(OkHttp, checkNotNull(ViewerMode.gate))
     startViewerData(
         clientManager = clientManager,
         repository = { services.driveRepository },
         cache = FilePikoCacheStore(PikoHome.root.resolve("cache/viewer").toString()),
         kept = FilePikoCacheStore(PikoHome.root.resolve("viewer").toString()),
         scope = appScope,
-        web = JvmViewerWeb(OkHttp, checkNotNull(ViewerMode.gate)),
+        web = viewerWeb,
         secrets = VaultViewerSecrets(desktopPreferenceSecrets()),
         files = DesktopViewerFiles,
         scripts = RhinoScriptEngine(limitMillis = 30_000),
+        tools = DesktopPictureTools(
+            open = { fileId -> services.mediaRepository.openRandomAccess(fileId).getOrThrow() },
+            faceReader = { ViewerMode.data?.work?.faceReader() },
+            scope = appScope,
+        ),
+        faces = faceKit(PikoHome.root.resolve("cache/viewer-faces").toString(), viewerWeb, PlainMath),
     )
     return services
 }

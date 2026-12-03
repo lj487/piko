@@ -140,6 +140,9 @@ class ViewerWork(
         }
     }
 
+    /** 认脸的模型（读进内存约 130 MB）；没下好为 null。给没有系统找脸的入口挑画面用，用完放手。 */
+    suspend fun faceReader(): dev.piko.shared.viewer.faces.FaceReader? = faces.reader()
+
     /** 网盘里最新的一份整理规则；还没有为 null。 */
     suspend fun rules(): RuleData? = context.rules()
 

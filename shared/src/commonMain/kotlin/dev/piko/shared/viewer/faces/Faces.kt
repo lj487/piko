@@ -227,10 +227,15 @@ object FaceSteps {
 class FaceReader(private val find: Net, private val face: Net, private val math: FaceMath) {
     class Read(val face: SeenFace, val vector: FloatArray)
 
-    fun read(image: Pixels, smallest: Double = 48.0, front: Double = 0.25, most: Int = 4): List<Read> {
+    /** 只找脸，不算特征：坐标是原图的像素。没有系统找脸的入口（Windows）拿它挑海报、大头照。 */
+    fun find(image: Pixels, smallest: Double = 48.0, front: Double = 0.25, most: Int = 4): List<SeenFace> {
         val (w, h, scale) = FaceSteps.fit(image.width, image.height)
-        val seen = FaceSteps.decode(find.run(listOf(FaceSteps.canvas(image.resized(w, h))), math).single(), scale)
+        return FaceSteps.decode(find.run(listOf(FaceSteps.canvas(image.resized(w, h))), math).single(), scale)
             .filter { it.pixels >= smallest && it.front >= front }.sortedByDescending { it.pixels }.take(most)
+    }
+
+    fun read(image: Pixels, smallest: Double = 48.0, front: Double = 0.25, most: Int = 4): List<Read> {
+        val seen = find(image, smallest, front, most)
         if (seen.isEmpty()) return emptyList()
         val ready = seen.mapNotNull { f -> FaceSteps.align(image, f.points)?.let { f to it } }
         if (ready.isEmpty()) return emptyList()

@@ -69,6 +69,28 @@ internal fun runSelfTest(name: String): Int {
                 report("selected=$selected")
                 selected
             }
+            // 看片版取画面：从 PIKO_SELFTEST_PATH 指的本机视频中间取一张、存成 JPEG，走的是发布版裁剪后的真代码和随包 FFmpeg
+            "viewer-frames" -> {
+                val file = File(System.getenv(SELF_TEST_PATH_ENV).orEmpty())
+                val frame = java.io.RandomAccessFile(file, "r").use { input ->
+                    val source = object : dev.piko.shared.media.RandomAccessMediaSource {
+                        override val size: Long = input.length()
+                        override suspend fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+                            input.seek(position)
+                            return input.read(buffer, offset, length)
+                        }
+                        override fun close() = Unit
+                    }
+                    dev.piko.desktop.media.grabFrame(dev.piko.desktop.media.Ffmpeg.bundled(), source, 0.5, 1920, kotlinx.coroutines.Job())
+                }
+                val jpeg = frame?.let { f ->
+                    dev.piko.desktop.viewer.DesktopPicture(dev.piko.desktop.viewer.skiaImageOf(f.width, f.height, f.rgb)) { emptyList() }.let { picture ->
+                        try { picture.jpeg(dev.piko.shared.viewer.PixelBox(0, 0, picture.width, picture.height), 720) } finally { picture.close() }
+                    }
+                }
+                report("frame=${frame?.width}x${frame?.height} jpeg=${jpeg?.size} resting=${dev.piko.desktop.viewer.DesktopPower.resting()}")
+                jpeg != null && jpeg.size > 100
+            }
             // 开窗放 PIKO_SELFTEST_PATH 指的本机视频，见 playbackSelfTest。PIKO_SELFTEST_HOLD 为放通之后窗口再留的秒数
             "play" -> playbackSelfTest(
                 file = File(System.getenv(SELF_TEST_PATH_ENV).orEmpty()),

@@ -20,11 +20,13 @@ import io.github.nihildigit.pikpak.getTasks
 import io.github.nihildigit.pikpak.listFiles
 import io.github.nihildigit.pikpak.rename
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
@@ -79,7 +81,7 @@ internal fun cloudItem(file: FileStat): CloudItem {
 class ImportJobs(
     private val store: PikoCacheStore,
     private val now: () -> Long,
-    private val cloud: () -> ImportCloud?,
+    private val cloud: (String) -> ImportCloud?,
     /** 规则；网盘里还没有为 null。 */
     private val rules: suspend () -> RuleData?,
     /** 新下的视频和库里的哪些像是同一个。 */
@@ -114,11 +116,11 @@ class ImportJobs(
         ticking.withLock {
             turn.withLock {
                 if (account == this.account) return
-                val text = store.read(key(account))
+                val saved = readJobs(account)
                 this.account = account
                 jobs.clear()
                 copies.clear()
-                jobs += text?.let { runCatching { JSON.decodeFromString(LIST, it) }.getOrNull() }.orEmpty()
+                jobs += saved
                 jobs.forEach { copies[it.id] = copyOf(it) }
                 publish()
             }
@@ -127,26 +129,33 @@ class ImportJobs(
 
     /** 提交离线链接。已经提交过、没失败的不再提交。 */
     suspend fun submit(links: List<String>): Submitted = adding.withLock {
-        val drive = cloud() ?: throw ImportProblem("没有登录")
-        val known = turn.withLock { jobs.filter { it.state != JobState.FAILED }.mapTo(mutableSetOf()) { importLinkKey(it.magnet) } }
+        val (owner, drive, known) = turn.withLock {
+            val owner = account
+            val drive = cloud(owner) ?: throw ImportProblem("没有登录")
+            Triple(owner, drive, jobs.filter { it.state != JobState.FAILED }.mapTo(mutableSetOf()) { importLinkKey(it.magnet) })
+        }
         val fresh = links.filter { known.add(importLinkKey(it)) }
         if (fresh.isNotEmpty()) {
             if (rules() == null) throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
             val folder = ImportFolders(drive).find(IMPORT_ROOT)?.ifEmpty { null } ?: throw ImportProblem("网盘根目录要有 $IMPORT_ROOT 文件夹")
             for (link in fresh) {
                 val made = drive.add(link, folder)
-                val time = now()
-                val key = importLinkKey(link)
-                val suffix = if (key == link) "-${jobs.size}" else key.takeLast(8)
-                val job = ImportJob(time.toString(36) + suffix, link, time / 1000, name = made.name.ifEmpty { importLinkName(link) }, taskId = made.taskId, fileId = made.fileId)
-                if (made.taskId.isEmpty()) job.state = JobState.ORGANIZING
-                turn.withLock {
-                    jobs.add(0, job)
-                    save(job)
-                }
+                withContext(NonCancellable) { recordSubmission(owner, link, made) }
             }
         }
         Submitted(fresh.size, links.size - fresh.size)
+    }
+
+    private suspend fun recordSubmission(owner: String, link: String, made: AddedTask) = turn.withLock {
+        val current = owner == account
+        val records = if (current) jobs else readJobs(owner).toMutableList()
+        val time = now()
+        val key = importLinkKey(link)
+        val suffix = if (key == link) "-${records.size}" else key.takeLast(8)
+        val job = ImportJob(time.toString(36) + suffix, link, time / 1000, name = made.name.ifEmpty { importLinkName(link) }, taskId = made.taskId, fileId = made.fileId)
+        if (made.taskId.isEmpty()) job.state = JobState.ORGANIZING
+        records.add(0, job)
+        if (current) save(job) else writeJobs(owner, records)
     }
 
     /** 看一遍进度，下好的整理。出错的隔一会儿再试，不往外抛（除了取消）。 */
@@ -161,7 +170,7 @@ class ImportJobs(
     }
 
     private suspend fun round() {
-        val drive = cloud() ?: return
+        val drive = turn.withLock { cloud(account) } ?: return
         val loading = turn.withLock { jobs.filter { it.state == JobState.DOWNLOADING } }
         if (loading.isNotEmpty()) {
             val states = try {
@@ -269,8 +278,14 @@ class ImportJobs(
     private suspend fun save(vararg changed: ImportJob) {
         changed.forEach { copies[it.id] = copyOf(it) }
         publish()
-        if (account.isEmpty()) return
-        store.write(key(account), JSON.encodeToString(LIST, shown.value.take(KEPT)))
+        writeJobs(account, shown.value)
+    }
+
+    private suspend fun readJobs(owner: String): List<ImportJob> =
+        store.read(key(owner))?.let { runCatching { JSON.decodeFromString(LIST, it) }.getOrNull() }.orEmpty()
+
+    private suspend fun writeJobs(owner: String, records: List<ImportJob>) {
+        if (owner.isNotEmpty()) store.write(key(owner), JSON.encodeToString(LIST, records.take(KEPT)))
     }
 
     private fun publish() {

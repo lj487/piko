@@ -36,7 +36,8 @@ internal class WorkContext(
 
     fun gate(): ViewOnlyGate = ViewerMode.gate ?: throw ViewOnlyException()
     fun drive(): PikPakClient = client() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
-    fun importCloud(): ImportCloud? = client()?.let { PikPakImportCloud(it, gate()) }
+    fun importCloud(account: String? = null): ImportCloud? =
+        client()?.takeIf { account == null || it.account == account }?.let { PikPakImportCloud(it, gate()) }
     fun reason(e: Exception): String = (e as? ImportProblem)?.message ?: (e as? ViewOnlyException)?.errorDescription ?: problemOf(e).label
 
     /** 说给人听，也记一笔。 */

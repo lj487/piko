@@ -143,7 +143,7 @@ internal fun WorkHost(
     LaunchedEffect(wrong) {
         wrong?.let {
             services.postAppNotice(it)
-            ViewerInbox.clear()
+            ViewerInbox.dismissProblem(it)
         }
     }
 }

@@ -56,6 +56,10 @@ object ViewerInbox {
         wrong.value = message
     }
 
+    fun dismissProblem(message: String) {
+        wrong.compareAndSet(message, null)
+    }
+
     fun clear() {
         links.value = emptyList()
         wrong.value = null

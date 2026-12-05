@@ -109,7 +109,7 @@ class ViewerWork(
         onMoved(moved)
         tell("查重移好了", "移走了 ${moved.size} 个，在 /_待删除/重复")
     }
-    val imports = ImportJobs(kept, now, cloud = { context.importCloud() }, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) })
+    val imports = ImportJobs(kept, now, cloud = context::importCloud, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) })
     val faces = FaceWork(context, faceKit, files, wantsFaces, { fresh }, { refresh() })
 
     /** 网盘 /_片库/插件 里的设置和脚本（见 plugins/Plugins.kt）。 */

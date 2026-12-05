@@ -4,6 +4,8 @@ import dev.piko.shared.viewer.imports.importLinkKey
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ClipboardInboxTest {
@@ -25,6 +27,16 @@ class ClipboardInboxTest {
         assertTrue(ViewerInbox.waiting.value.isEmpty())
         // 没有磁力的文字不问
         assertEquals(0, ViewerInbox.offerCopied("一段普通的文字", emptySet()))
+    }
+
+    @Test
+    fun `reporting a bad torrent leaves valid links waiting for confirmation`() {
+        val link = magnet(3)
+        ViewerInbox.offer(link)
+        ViewerInbox.offerTorrent(byteArrayOf(0))
+        ViewerInbox.dismissProblem(assertNotNull(ViewerInbox.problem.value))
+        assertNull(ViewerInbox.problem.value)
+        assertEquals(listOf(link), ViewerInbox.waiting.value)
     }
 
     @Test

@@ -5,13 +5,16 @@ import dev.piko.shared.viewer.imports.Answer
 import dev.piko.shared.viewer.imports.FakeCloud
 import dev.piko.shared.viewer.imports.IMPORT_RULES_FIXTURE_FOR_TESTS
 import dev.piko.shared.viewer.imports.IMPORT_ROOT
+import dev.piko.shared.viewer.imports.ImportCloud
 import dev.piko.shared.viewer.imports.ImportJobs
 import dev.piko.shared.viewer.imports.ImportProblem
 import dev.piko.shared.viewer.imports.JobState
 import dev.piko.shared.viewer.imports.RuleData
 import dev.piko.shared.viewer.imports.TaskState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -107,6 +110,37 @@ class WorkTest {
         again.open("me")
         assertEquals(2, again.flow.value.size)
         assertEquals(1, w.placed)
+    }
+
+    @Test
+    fun `a delayed submission stays with the account that started it`() = runBlocking {
+        withTimeout(5_000) {
+            val started = CompletableDeferred<Unit>()
+            val respond = CompletableDeferred<Unit>()
+            val first = World(table)
+            val second = World(table)
+            val slow = object : ImportCloud by first.cloud {
+                override suspend fun add(magnet: String, folderId: String) =
+                    first.cloud.add(magnet, folderId).also {
+                        started.complete(Unit)
+                        respond.await()
+                    }
+            }
+            val jobs = ImportJobs(first.memory, { first.now }, { owner -> if (owner == "A") slow else second.cloud }, { table })
+            jobs.open("B")
+            jobs.submit(listOf(magnet(2)))
+            jobs.open("A")
+            val submitting = launch { jobs.submit(listOf(magnet(1))) }
+            started.await()
+            jobs.open("B")
+            respond.complete(Unit)
+            submitting.join()
+            assertEquals(listOf(magnet(2)), jobs.flow.value.map { it.magnet })
+            jobs.open("A")
+            assertEquals(listOf(magnet(1)), jobs.flow.value.map { it.magnet })
+            assertEquals(1, first.cloud.calls.count { it.startsWith("add ") })
+            assertEquals(1, second.cloud.calls.count { it.startsWith("add ") })
+        }
     }
 
     @Test

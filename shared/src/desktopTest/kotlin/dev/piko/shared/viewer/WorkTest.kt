@@ -144,6 +144,31 @@ class WorkTest {
     }
 
     @Test
+    fun `retrying a partially submitted batch does not resubmit its successful link`() = runBlocking {
+        val w = World(table)
+        val second = magnet(2)
+        var failSecond = true
+        val cloud = object : ImportCloud by w.cloud {
+            override suspend fun add(magnet: String, folderId: String) =
+                if (magnet == second && failSecond) throw ImportProblem("test upload failed")
+                else w.cloud.add(magnet, folderId)
+        }
+        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table })
+        jobs.open("me")
+        val batch = listOf(magnet(1), magnet(2))
+        val first = jobs.submit(batch)
+        assertEquals(1, first.added)
+        assertEquals(listOf(magnet(2)), first.failed.map { it.link })
+        assertEquals(listOf(magnet(1)), jobs.flow.value.map { it.magnet })
+        failSecond = false
+        val retry = jobs.submit(batch)
+        assertEquals(1, retry.added)
+        assertEquals(1, retry.repeated)
+        assertTrue(retry.failed.isEmpty())
+        assertEquals(2, w.cloud.calls.count { it.startsWith("add ") })
+    }
+
+    @Test
     fun `nothing is submitted without the rules or the folder`() = runBlocking {
         val w = World(null)
         w.restart()

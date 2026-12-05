@@ -134,7 +134,13 @@ internal fun WorkHost(
             confirmButton = {
                 PikoDialogConfirm(tr("导入", "Import", "取り込む", "가져오기", "匯入"), onClick = {
                     ViewerInbox.clear()
-                    work.detached { services.postAppNotice(submit(work, incoming).second) }
+                    work.detached {
+                        val (failed, notice) = submit(work, incoming)
+                        if (services.clientManager.currentClient.value?.account == account && failed.isNotEmpty()) {
+                            ViewerInbox.offer(failed.joinToString("\n"))
+                        }
+                        services.postAppNotice(notice)
+                    }
                 })
             },
             dismissButton = { TextButton(onClick = { ViewerInbox.clear() }) { Text(tr("取消", "Cancel", "キャンセル", "취소", "取消")) } },
@@ -149,9 +155,20 @@ internal fun WorkHost(
 }
 
 /** 交没交成，说给人听的话。 */
-private suspend fun submit(work: ViewerWork, links: List<String>): Pair<Boolean, String> = try {
+private suspend fun submit(work: ViewerWork, links: List<String>): Pair<List<String>, String> = try {
     val done = work.imports.submit(links)
-    true to if (done.repeated == 0) {
+    val failedCount = done.failed.size
+    done.failed.map { it.link } to if (failedCount > 0) {
+        val summary = tr("已提交 ${done.added} 个，重复 ${done.repeated} 个，失败 $failedCount 个", "${done.added} submitted, ${done.repeated} already known, $failedCount failed", "${done.added} 件送信、重複 ${done.repeated} 件、失敗 $failedCount 件", "${done.added}개 제출, ${done.repeated}개 중복, ${failedCount}개 실패", "已提交 ${done.added} 個，重複 ${done.repeated} 個，失敗 $failedCount 個")
+        val reason = done.failed.firstNotNullOfOrNull {
+            when (val error = it.error) {
+                is ImportProblem -> error.message
+                is dev.piko.shared.viewer.ViewOnlyException -> error.errorDescription
+                else -> null
+            }
+        }
+        listOfNotNull(summary, reason).joinToString("\n")
+    } else if (done.repeated == 0) {
         tr("已提交 ${done.added} 个", "${done.added} submitted", "${done.added} 件を送信", "${done.added}개 제출", "已提交 ${done.added} 個")
     } else {
         tr("已提交 ${done.added} 个，${done.repeated} 个以前交过", "${done.added} submitted, ${done.repeated} known", "${done.added} 件を送信、${done.repeated} 件は送信済み", "${done.added}개 제출, ${done.repeated}개는 이미 제출", "已提交 ${done.added} 個，${done.repeated} 個以前交過")
@@ -159,11 +176,11 @@ private suspend fun submit(work: ViewerWork, links: List<String>): Pair<Boolean,
 } catch (e: CancellationException) {
     throw e
 } catch (e: ImportProblem) {
-    false to e.message.orEmpty()
+    links to e.message.orEmpty()
 } catch (e: dev.piko.shared.viewer.ViewOnlyException) {
-    false to (e.errorDescription ?: tr("没提交成", "Not submitted", "送信できませんでした", "제출하지 못했습니다", "沒提交成"))
+    links to (e.errorDescription ?: tr("没提交成", "Not submitted", "送信できませんでした", "제출하지 못했습니다", "沒提交成"))
 } catch (_: Exception) {
-    false to tr("没提交成，稍后再试", "Not submitted. Try again later", "送信できませんでした", "제출하지 못했습니다", "沒提交成，稍後再試")
+    links to tr("没提交成，稍后再试", "Not submitted. Try again later", "送信できませんでした", "제출하지 못했습니다", "沒提交成，稍後再試")
 }
 
 /** 挑完文件说给人听的话。 */
@@ -261,9 +278,11 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
                     val sending = links
                     text = ""
                     work.detached {
-                        val (ok, said) = submit(work, sending)
-                        // 没交成的放回去，不用再粘一遍
-                        if (!ok && text.isBlank()) text = sending.joinToString("\n")
+                        val (failed, said) = submit(work, sending)
+                        if (failed.isNotEmpty()) {
+                            val current = findImportLinks(text).mapTo(HashSet(), ::importLinkKey)
+                            text = (listOf(text) + failed.filter { current.add(importLinkKey(it)) }).filter { it.isNotBlank() }.joinToString("\n")
+                        }
                         services.postAppNotice(said)
                     }
                 },

@@ -109,7 +109,15 @@ class ImportJobs(
     val flow: StateFlow<List<ImportJob>> = shown.asStateFlow()
     val waiting: Boolean get() = shown.value.any { it.state == JobState.DOWNLOADING || it.state == JobState.ORGANIZING }
 
-    class Submitted(val added: Int, val repeated: Int)
+    enum class SubmissionStatus { ADDED, REPEATED, FAILED }
+
+    class LinkSubmission(val link: String, val status: SubmissionStatus, val error: Exception? = null)
+
+    class Submitted(val outcomes: List<LinkSubmission>) {
+        val added = outcomes.count { it.status == SubmissionStatus.ADDED }
+        val repeated = outcomes.count { it.status == SubmissionStatus.REPEATED }
+        val failed = outcomes.filter { it.status == SubmissionStatus.FAILED }
+    }
 
     suspend fun open(account: String) {
         if (account == this.account) return
@@ -134,16 +142,24 @@ class ImportJobs(
             val drive = cloud(owner) ?: throw ImportProblem("没有登录")
             Triple(owner, drive, jobs.filter { it.state != JobState.FAILED }.mapTo(mutableSetOf()) { importLinkKey(it.magnet) })
         }
-        val fresh = links.filter { known.add(importLinkKey(it)) }
-        if (fresh.isNotEmpty()) {
+        val candidates = links.map { link -> link to known.add(importLinkKey(link)) }
+        val folder = if (candidates.any { it.second }) {
             if (rules() == null) throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
-            val folder = ImportFolders(drive).find(IMPORT_ROOT)?.ifEmpty { null } ?: throw ImportProblem("网盘根目录要有 $IMPORT_ROOT 文件夹")
-            for (link in fresh) {
-                val made = drive.add(link, folder)
-                withContext(NonCancellable) { recordSubmission(owner, link, made) }
+            ImportFolders(drive).find(IMPORT_ROOT)?.ifEmpty { null } ?: throw ImportProblem("网盘根目录要有 $IMPORT_ROOT 文件夹")
+        } else ""
+        val outcomes = candidates.map { (link, fresh) ->
+            if (!fresh) return@map LinkSubmission(link, SubmissionStatus.REPEATED)
+            val made = try {
+                drive.add(link, folder)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@map LinkSubmission(link, SubmissionStatus.FAILED, e)
             }
+            withContext(NonCancellable) { recordSubmission(owner, link, made) }
+            LinkSubmission(link, SubmissionStatus.ADDED)
         }
-        Submitted(fresh.size, links.size - fresh.size)
+        Submitted(outcomes)
     }
 
     private suspend fun recordSubmission(owner: String, link: String, made: AddedTask) = turn.withLock {

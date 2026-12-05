@@ -102,13 +102,34 @@ extension PikoApp {
             return
         }
         guard url.isFileURL, url.pathExtension.lowercased() == "torrent" else { return }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        if let data = try? Data(contentsOf: url) {
-            IosOpenBridge.shared.openTorrent(data: data)
-        } else {
-            IosOpenBridge.shared.openFailed()
+        let limit = Int(IosOpenBridge.shared.torrentSizeLimit)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let result = Result { try readTorrent(url, limit: limit) }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(.some(let data)): IosOpenBridge.shared.openTorrent(data: data)
+                case .success(.none): IosOpenBridge.shared.openTooLarge()
+                case .failure: IosOpenBridge.shared.openFailed()
+                }
+            }
         }
+    }
+
+    private nonisolated static func readTorrent(_ url: URL, limit: Int) throws -> Data? {
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > limit {
+            return nil
+        }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var data = Data()
+        while data.count <= limit {
+            let count = min(64 * 1024, limit + 1 - data.count)
+            guard let chunk = try file.read(upToCount: count), !chunk.isEmpty else { return data }
+            data.append(chunk)
+        }
+        return nil
     }
 }
 

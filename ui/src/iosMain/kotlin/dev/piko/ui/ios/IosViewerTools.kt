@@ -330,12 +330,20 @@ internal class IosPictureTools(private val media: () -> MediaService?) : Picture
 
 /** 从别的应用打开的磁力、ED2K 链接和种子，由 `PikoApp.swift` 调用。 */
 object IosOpenBridge {
+    val torrentSizeLimit: Int get() = MAX_TORRENT
+
     fun openLink(text: String) = ViewerInbox.offer(text)
 
     fun openTorrent(data: NSData) {
-        val size = data.length.toInt()
-        if (size in 1..MAX_TORRENT) ViewerInbox.offerTorrent(data.bytesOf(size)) else ViewerInbox.fail(if (size > 0) "种子文件太大" else "种子文件是空的")
+        val size = data.length
+        when {
+            size > MAX_TORRENT.toULong() -> openTooLarge()
+            size == 0UL -> ViewerInbox.fail("种子文件是空的")
+            else -> ViewerInbox.offerTorrent(data.bytesOf(size.toInt()))
+        }
     }
+
+    fun openTooLarge() = ViewerInbox.fail("种子文件太大")
 
     /** 系统交来的种子文件打不开。 */
     fun openFailed() = ViewerInbox.fail("打开的种子读不出来：到“导入整理”里点“选种子文件”再选一次")

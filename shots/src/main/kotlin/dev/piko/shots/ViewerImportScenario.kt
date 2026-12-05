@@ -94,7 +94,7 @@ internal fun verifyViewerImport() {
                 check(app.pumpUntil { app.hasText("导入整理") }) { app.texts() }
                 shot("1-me")
                 app.click("导入整理")
-                check(app.pumpUntil { app.hasText("粘贴磁力链接，可以好几条") }) { app.texts() }
+                check(app.pumpUntil { app.hasText("粘贴磁力或 ED2K 链接") }) { app.texts() }
                 app.setText("", "看这个 $MAGNET")
                 check(app.pumpUntil { app.hasText("提交 1 个") }) { app.texts() }
                 shot("2-import")
@@ -105,7 +105,7 @@ internal fun verifyViewerImport() {
                 shot("3-downloading")
 
                 // 选种子文件：可以多选，读出来放进框里，点了提交才交
-                app.semanticsClick("选种子文件（可以多选）")
+                app.semanticsClick("选择种子或链接文本")
                 check(app.pumpUntil { app.hasText("提交 2 个") }) { app.texts() }
                 shot("3b-picked")
                 check(server.offline.size == 1) { "选了文件就提交了" }
@@ -131,8 +131,8 @@ internal fun verifyViewerImport() {
 
                 // 查重
                 app.settle(1_000)
-                if (app.hasText("粘贴磁力链接，可以好几条")) app.click(androidx.compose.ui.geometry.Offset(200f, 20f))
-                check(app.pumpUntil { app.hasText("查重") && !app.hasText("粘贴磁力链接，可以好几条") }) { app.texts() }
+                if (app.hasText("粘贴磁力或 ED2K 链接")) app.click(androidx.compose.ui.geometry.Offset(200f, 20f))
+                check(app.pumpUntil { app.hasText("查重") && !app.hasText("粘贴磁力或 ED2K 链接") }) { app.texts() }
                 app.click("查重")
                 check(app.pumpUntil(15_000) { app.texts().any { it.startsWith("把一样的 1 个移到待删除") } }) { app.texts() }
                 shot("6-duplicates")

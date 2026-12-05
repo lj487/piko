@@ -1244,7 +1244,8 @@ private class PlayerSession(
     private fun playbackFailed(current: Showing, message: String) {
         IosPlaying.on = false
         current.player.pause()
-        if (current.own != null) current.own.unplayable(message) else presentPlaybackError(message)
+        val own = current.own
+        if (own != null) own.unplayable(message) else presentPlaybackError(message)
     }
 
     private fun connectionTimeoutText(): String =

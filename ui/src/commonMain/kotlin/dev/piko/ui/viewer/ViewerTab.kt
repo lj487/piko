@@ -433,7 +433,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
     val pictures by work.pictures.state.collectAsStateWithLifecycle()
     var importing by remember { mutableStateOf(false) }
     var keying by remember { mutableStateOf(false) }
-    val active = jobs.count { it.state != JobState.DONE && it.state != JobState.FAILED }
+    val active = jobs.count { it.state == JobState.DOWNLOADING || it.state == JobState.ORGANIZING || it.state == JobState.ASKING }
     SettingsGroup(tr("整理", "Sorting", "整理", "정리", "整理")) {
         SettingsNavigationRow(
             icon = Icons.Outlined.CloudDownload,
@@ -441,7 +441,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             supporting = if (active > 0) {
                 tr("$active 个没做完", "$active in progress", "$active 件進行中", "$active 개 진행 중", "$active 個沒做完")
             } else {
-                tr("磁力链接和种子，下好以后自动去广告、改名、归类", "Magnet links and torrents; sorted when done", "マグネットとトレント。完了後に整理", "마그넷과 토렌트. 완료 후 정리", "磁力連結和種子，下好以後自動去廣告、改名、歸類")
+                tr("磁力、ED2K 和种子，下载完成后自动整理", "Magnet, ED2K and torrents. Sorts completed downloads", "マグネット、ED2K、トレント。ダウンロード完了後に整理", "마그넷, ED2K, 토렌트. 다운로드 완료 후 정리", "磁力、ED2K 和種子，下載完成後自動整理")
             },
             onClick = { importing = true },
             trailingIcon = null,

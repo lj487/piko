@@ -166,6 +166,27 @@ internal fun verifyViewerImport() {
                 check(app.pumpUntil { !app.hasText("导入 1 个下载？") })
                 check(server.offline.size == 1) { "没点导入也提交了" }
 
+                app.click("导入整理")
+                check(app.pumpUntil { app.hasText("粘贴磁力或 ED2K 链接") }) { app.texts() }
+                val ed2k = "ed2k://|file|clip.mkv|123456|0123456789abcdef0123456789abcdef|/"
+                app.setText("", ed2k)
+                check(app.pumpUntil { app.hasText("提交 1 个") }) { app.texts() }
+                app.semanticsClick("提交 1 个")
+                check(app.pumpUntil { app.hasText("下载中 0%") && server.offline.size == 2 }) { app.texts() }
+                check(server.offline.last() == (ed2k to importing.id))
+                app.click("下载中 0%")
+                check(app.pumpUntil { app.hasText("停止导入") }) { app.texts() }
+                app.semanticsClick("停止导入")
+                check(app.pumpUntil { app.hasText("已停止") && !app.hasText("下载中 0%") }) { app.texts() }
+                check("/日本番号/QXZA/QXZA-557-C.mp4" in server.paths())
+                app.click("已停止")
+                check(app.pumpUntil { app.hasText("从列表去掉") }) { app.texts() }
+                app.semanticsClick("从列表去掉")
+                check(app.pumpUntil { !app.hasText("已停止") }) { app.texts() }
+                app.key("Esc")
+                if (app.hasText("粘贴磁力或 ED2K 链接")) app.click(androidx.compose.ui.geometry.Offset(200f, 20f))
+                check(app.pumpUntil { app.hasText("磁力、ED2K 和种子，下载完成后自动整理") }) { app.texts() }
+
                 // 最近添加：没通过 Piko 加的（My Pack 里的）也列，标“未整理”
                 app.click("最近")
                 check(app.pumpUntil(15_000) { app.hasText("未整理") }) { app.texts() }

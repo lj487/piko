@@ -327,6 +327,15 @@ class FakePikPak {
                 if (tasksDelayMs > 0) Thread.sleep(tasksDelayMs)
                 200 to listTasks(url.queryParameter("filters").orEmpty())
             }
+            path.endsWith("/drive/v1/tasks") && method == "DELETE" -> {
+                val ids = url.queryParameterValues("task_ids")
+                if (ids.size != 1 || url.queryParameter("delete_files") != "false") {
+                    400 to """{"error_code":3,"error":"invalid_argument"}"""
+                } else {
+                    tasks.removeIf { it.id == ids.single() }
+                    200 to "{}"
+                }
+            }
             path.contains("/drive/v1/tasks/") -> tasks.firstOrNull { it.id == path.substringAfterLast('/') }
                 ?.let { 200 to taskJson(it).toString() } ?: (404 to """{"error_code":4,"error":"task_not_found"}""")
             path.endsWith("/drive/v1/files") && method == "GET" -> {

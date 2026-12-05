@@ -226,6 +226,27 @@ class CatalogTest {
     }
 
     @Test
+    fun `TPDB adds performers alongside folder people without changing its existing assignments`() {
+        val catalog = view(base + listOf(
+            file("older", "older.mp4", "kink", size = 1_000_000, hash = "F1", created = "2026-10-01T01:00:00"),
+            file("known", "known.mp4", "kink", size = 1_000_000, hash = "F2"),
+            file("other", "other.mp4", "private", size = 1_000_000, hash = "F3"),
+        ))
+        val folders = PeopleIndex(listOf(Person("amy", "Amy", folderId = "amy")))
+        val folderResult = folders.growingWestern(catalog, { if (it.id == "older") listOf("Cy") else null })
+        assertEquals("amy", folderResult.person("amy")?.folderId)
+        assertEquals(listOf("older"), folderResult.person(personIdOf("Cy"))?.videoIds)
+
+        val existing = PeopleIndex(listOf(Person("saved", "Deferred", videoIds = listOf("known"))), recent = listOf("older"))
+        assertEquals(listOf("older"), catalog.westernWithoutCast(existing).map { it.first.id }.toList())
+        val updated = existing.growingWestern(catalog, { listOf("Cy") })
+        assertEquals("saved", updated.withVideo("known")?.id)
+        assertEquals(listOf("older"), updated.recent)
+        assertEquals(listOf("older"), updated.person(personIdOf("Cy"))?.videoIds)
+        assertNull(existing.growingWestern(catalog, { listOf("Cy") }, setOf("older")).person(personIdOf("Cy")))
+    }
+
+    @Test
     fun `videos no longer in the library are not listed, nor people left without any`() {
         val stale = PeopleIndex(
             listOf(Person("p1", "Amy", "", listOf("a1", "t1"), kinds = setOf(PersonKind.PERSON)), Person("p2", "Gone", "", listOf("t1", "lost"), kinds = setOf(PersonKind.PERSON))),
@@ -363,6 +384,20 @@ class CatalogTest {
         assertTrue("bad name" !in web.asked.single() && "SECRET" !in web.asked.single())
         assertEquals(emptyMap(), Tpdb(web) { null }.byHash(listOf(h1)))
         assertFalse(Tpdb(web) { "" }.ready)
+    }
+
+    @Test
+    fun `TPDB errors and invalid results are different from a successful miss`() = runBlocking {
+        val responses = mutableListOf(
+            """{"errors":[{"message":"Unauthenticated"}],"data":null}""",
+            """{"data":{"findScenesBySceneFingerprints":[null]}}""",
+            """{"data":{"findScenesBySceneFingerprints":[[]]}}""",
+        )
+        val tpdb = Tpdb(Web(responses)) { "SECRET" }
+        val hashes = listOf("0000000000000001")
+        assertFailsWith<TpdbFailure> { tpdb.byHash(hashes) }
+        assertFailsWith<TpdbFailure> { tpdb.byHash(hashes) }
+        assertTrue(tpdb.byHash(hashes).isEmpty())
     }
 
     @Test

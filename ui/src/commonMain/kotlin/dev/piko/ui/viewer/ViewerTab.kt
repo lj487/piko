@@ -76,7 +76,6 @@ fun ViewerTab(
     onOpenPane: (Screen) -> Unit,
 ) {
     val data = ViewerMode.data ?: return
-    data.work?.let { WorkHost(it, data.settings) }
     // 回到应用就对一下目录：在 PikPak 那边新加的、导入好的马上显示
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, data) {
@@ -449,13 +448,13 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
         )
         SettingsSwitchRow(
             icon = Icons.Outlined.ContentPaste,
-            title = tr("识别复制的磁力", "Detect copied magnet links", "コピーしたマグネットを検出", "복사한 마그넷 감지", "識別複製的磁力"),
+            title = tr("自动识别下载链接", "Detect download links", "ダウンロードリンクを検出", "다운로드 링크 감지", "自動識別下載連結"),
             supporting = tr(
-                "复制磁力后回到应用会问要不要下载；不想每次点“允许粘贴”：设置 → Piko → 从其他 App 粘贴 → 允许",
-                "Asks to download copied magnet links when you come back. To stop iPhone asking to paste, allow pasting for Piko in Settings",
-                "コピーしたマグネットを戻ったときに確認します。設定で Piko のペーストを許可すると毎回の確認がなくなります",
-                "복사한 마그넷을 앱으로 돌아오면 묻습니다. 설정에서 Piko 붙여넣기를 허용하면 매번 묻지 않습니다",
-                "複製磁力後回到應用會問要不要下載；不想每次點「允許貼上」：設定 → Piko → 從其他 App 貼上 → 允許",
+                "应用在前台且视频未播放时，识别剪贴板里的磁力和 ED2K，提交前先确认",
+                "Checks copied magnet and ED2K links in the foreground while video isn't playing, then asks before submitting",
+                "前面で動画を再生していないときにマグネットと ED2K を検出し、送信前に確認します",
+                "앱이 전면에 있고 동영상을 재생하지 않을 때 마그넷과 ED2K를 감지하고 제출 전에 확인합니다",
+                "應用在前台且影片未播放時，識別剪貼簿裡的磁力和 ED2K，提交前先確認",
             ),
             checked = choices.clipboard,
             onCheckedChange = { wanted -> data.settings.change { it.copy(clipboard = wanted) } },

@@ -15,11 +15,12 @@ fun interface ScriptEngine {
 
 /** 一个独立的 JavaScript 环境。同一时间只有一个调用（见 Plugins.kt）。 */
 fun interface ScriptRunner {
-    /** 执行 [code]，结果是字符串就给字符串，别的给 null。出了没接住的错可以抛出来。 */
-    fun eval(code: String): String?
+    /** 执行 [code]，超出 [limitMillis] 由引擎终止并抛出 [ScriptTimeout]。非字符串结果为 null。 */
+    fun eval(code: String, limitMillis: Long): String?
 }
 
 class ScriptError(message: String) : Exception(message)
+class ScriptTimeout : Exception()
 
 /** 每个环境先放进去的：载入插件、问有没有某个函数、调用并把结果或错误包成 JSON。插件只用写普通的全局函数。 */
 internal const val SCRIPT_PRELUDE = """

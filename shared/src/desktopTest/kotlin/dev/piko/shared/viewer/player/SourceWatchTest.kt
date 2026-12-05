@@ -52,4 +52,25 @@ class SourceWatchTest {
         assertFalse(watch.see(5_000, black = true))
         assertTrue(watch.see(9_000, black = true))
     }
+
+    @Test
+    fun `connection timeout restarts when data arrives or playback no longer waits`() {
+        val watch = ConnectionWatch()
+        assertFalse(watch.see(0, connecting = true, bytes = 0))
+        assertFalse(watch.see(14_000, connecting = true, bytes = 512))
+        assertFalse(watch.see(28_999, connecting = true, bytes = 512))
+        assertTrue(watch.see(29_000, connecting = true, bytes = 512))
+        assertFalse(watch.see(40_000, connecting = false, bytes = 512))
+        assertFalse(watch.see(41_000, connecting = true, bytes = 512))
+    }
+
+    @Test
+    fun `automatic recovery respects quality cap and does not repeat candidates`() {
+        val variants = listOf(Transcode("480p", 480), Transcode("1080p", 1080), Transcode("720p", 720), Transcode("720p", 720), Transcode("unknown", 0))
+        assertEquals(listOf("720p", "480p"), recoveryTranscodes(variants, 720, emptySet(), 3))
+        assertEquals(listOf("480p"), recoveryTranscodes(variants, 720, setOf("720p"), 1))
+        assertEquals(listOf("1080p", "720p"), recoveryTranscodes(variants, 0, emptySet(), 2))
+        assertEquals(emptyList(), recoveryTranscodes(variants, 240, emptySet(), 2))
+        assertEquals(emptyList(), recoveryTranscodes(variants, 0, emptySet(), 0))
+    }
 }

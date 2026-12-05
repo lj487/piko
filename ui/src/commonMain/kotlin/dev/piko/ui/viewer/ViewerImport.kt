@@ -33,17 +33,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.viewer.ViewerInbox
 import dev.piko.shared.viewer.ViewerSettings
 import dev.piko.shared.viewer.ViewerWork
+import dev.piko.shared.viewer.ViewerWrites
 import dev.piko.shared.viewer.imports.Answer
 import dev.piko.shared.viewer.imports.CloudItem
 import dev.piko.shared.viewer.imports.ImportJob
@@ -51,10 +51,11 @@ import dev.piko.shared.viewer.imports.ImportOrganizer
 import dev.piko.shared.viewer.imports.ImportProblem
 import dev.piko.shared.viewer.imports.JobState
 import dev.piko.shared.viewer.imports.PickedLinks
-import dev.piko.shared.viewer.imports.findMagnets
-import dev.piko.shared.viewer.imports.magnetHash
-import dev.piko.shared.viewer.imports.magnetName
+import dev.piko.shared.viewer.imports.findImportLinks
+import dev.piko.shared.viewer.imports.importLinkKey
+import dev.piko.shared.viewer.imports.importLinkName
 import dev.piko.ui.LocalPikoServices
+import dev.piko.ui.ClipboardLinkDetection
 import dev.piko.ui.components.PikoDialog
 import dev.piko.ui.components.PikoDialogConfirm
 import dev.piko.ui.components.PikoSheet
@@ -64,26 +65,45 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val TICK = 30_000L
+private const val CLIPBOARD_TICK = 1_000L
 private const val SHOWN = 6
 
-/** 应用开着时，下载的进度和整理隔一会儿看一次；要问的弹出来；别处送来的、复制了的磁力问一句再提交。 */
+/** 下载整理的进度、需确认的导入，以及前台剪贴板检测。 */
 @Composable
-internal fun WorkHost(work: ViewerWork, settings: ViewerSettings) {
+internal fun WorkHost(
+    work: ViewerWork,
+    settings: ViewerSettings,
+    account: String,
+    onShareLink: (String) -> Unit,
+    videoPlaying: () -> Boolean,
+) {
     val services = LocalPikoServices.current
     val platform = LocalPikoPlatform.current
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
     val incoming by ViewerInbox.waiting.collectAsStateWithLifecycle()
     val wrong by ViewerInbox.problem.collectAsStateWithLifecycle()
     val choices by settings.flow.collectAsStateWithLifecycle()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    // 回到应用时看剪贴板：换过内容、里面有没问过也没交过的磁力，就问要不要下载
-    LaunchedEffect(lifecycle, platform, choices.clipboard) {
-        if (!choices.clipboard) return@LaunchedEffect
-        lifecycle.currentStateFlow.collect { state ->
-            if (state != Lifecycle.State.RESUMED) return@collect
-            val text = platform.changedClipboardText() ?: return@collect
-            val known = work.imports.flow.value.mapTo(HashSet()) { magnetHash(it.magnet).ifEmpty { it.magnet } }
-            ViewerInbox.offerCopied(text, known)
+    val workspaceClipboard by services.preferences.autoDetectClipboardLinksFlow.collectAsStateWithLifecycle(initialValue = false)
+    val detectShares = workspaceClipboard && choices.writes == ViewerWrites.ALL
+    val isVideoPlaying by rememberUpdatedState(videoPlaying)
+    val offerShareLink by rememberUpdatedState(onShareLink)
+    // 原生播放器盖住主界面时，仍按 App 是否在前台和视频是否播放来决定。
+    LaunchedEffect(platform, work, account, choices.clipboard, detectShares) {
+        if (!choices.clipboard && !detectShares) return@LaunchedEffect
+        if (choices.clipboard) work.imports.open(account)
+        while (true) {
+            if (!isVideoPlaying()) {
+                platform.changedClipboardText()?.let { text ->
+                    if (choices.clipboard) {
+                        val known = work.imports.flow.value.mapTo(HashSet()) { importLinkKey(it.magnet) }
+                        ViewerInbox.offerCopied(text, known)
+                    }
+                    if (detectShares) {
+                        ClipboardLinkDetection.session.detect(text, sharesOnly = true)?.let(offerShareLink)
+                    }
+                }
+            }
+            delay(CLIPBOARD_TICK)
         }
     }
     LaunchedEffect(work) {
@@ -106,7 +126,7 @@ internal fun WorkHost(work: ViewerWork, settings: ViewerSettings) {
             title = { Text(tr("导入 ${incoming.size} 个下载？", "Import ${incoming.size} downloads?", "${incoming.size} 件を取り込みますか？", "${incoming.size}개를 가져올까요?", "匯入 ${incoming.size} 個下載？")) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val names = incoming.map { link -> magnetName(link).ifEmpty { magnetHash(link).take(16) } }
+                    val names = incoming.map { link -> importLinkName(link).ifEmpty { importLinkKey(link).take(24) } }
                     Text(names.take(SHOWN).joinToString("\n") + if (names.size > SHOWN) "\n…" else "", style = MaterialTheme.typography.bodySmall)
                     Text(tr("交给 PikPak 下载，手机关了也继续；下好以后打开应用会自动整理。", "PikPak downloads them, also when the phone is off. They are sorted when the app is opened.", "PikPak がダウンロードし、アプリを開くと整理します。", "PikPak이 내려받고 앱을 열면 정리합니다.", "交給 PikPak 下載，手機關了也繼續；下好以後打開應用會自動整理。"))
                 }
@@ -129,8 +149,8 @@ internal fun WorkHost(work: ViewerWork, settings: ViewerSettings) {
 }
 
 /** 交没交成，说给人听的话。 */
-private suspend fun submit(work: ViewerWork, magnets: List<String>): Pair<Boolean, String> = try {
-    val done = work.imports.submit(magnets)
+private suspend fun submit(work: ViewerWork, links: List<String>): Pair<Boolean, String> = try {
+    val done = work.imports.submit(links)
     true to if (done.repeated == 0) {
         tr("已提交 ${done.added} 个", "${done.added} submitted", "${done.added} 件を送信", "${done.added}개 제출", "已提交 ${done.added} 個")
     } else {
@@ -150,9 +170,9 @@ private suspend fun submit(work: ViewerWork, magnets: List<String>): Pair<Boolea
 private fun pickedText(got: PickedLinks): String {
     val bad = got.bad.take(3).joinToString("、") + if (got.bad.size > 3) "…" else ""
     return when {
-        got.magnets.isEmpty() -> tr("选的文件里没有种子或磁力链接：$bad", "No torrents or magnet links found: $bad", "トレントやマグネットがありません：$bad", "토렌트나 마그넷이 없습니다: $bad", "選的檔案裡沒有種子或磁力連結：$bad")
-        got.bad.isEmpty() -> tr("读出 ${got.magnets.size} 个，点提交", "${got.magnets.size} found, tap Submit", "${got.magnets.size} 件、送信をタップ", "${got.magnets.size}개, 제출을 누르세요", "讀出 ${got.magnets.size} 個，點提交")
-        else -> tr("读出 ${got.magnets.size} 个，点提交；${got.bad.size} 个读不出：$bad", "${got.magnets.size} found; ${got.bad.size} unreadable: $bad", "${got.magnets.size} 件、読めない ${got.bad.size} 件：$bad", "${got.magnets.size}개, 읽지 못함 ${got.bad.size}개: $bad", "讀出 ${got.magnets.size} 個，點提交；${got.bad.size} 個讀不出：$bad")
+        got.links.isEmpty() -> tr("选的文件里没有种子或下载链接：$bad", "No torrents or download links found: $bad", "トレントやダウンロードリンクがありません：$bad", "토렌트나 다운로드 링크가 없습니다: $bad", "選的檔案裡沒有種子或下載連結：$bad")
+        got.bad.isEmpty() -> tr("读出 ${got.links.size} 个，点提交", "${got.links.size} found, tap Submit", "${got.links.size} 件、送信をタップ", "${got.links.size}개, 제출을 누르세요", "讀出 ${got.links.size} 個，點提交")
+        else -> tr("读出 ${got.links.size} 个，${got.bad.size} 个读不出：$bad", "${got.links.size} found, ${got.bad.size} unreadable: $bad", "${got.links.size} 件、読めない ${got.bad.size} 件：$bad", "${got.links.size}개, 읽지 못함 ${got.bad.size}개: $bad", "讀出 ${got.links.size} 個，${got.bad.size} 個讀不出：$bad")
     }
 }
 
@@ -221,7 +241,7 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
     var opened by remember { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val magnets = remember(text) { findMagnets(text) }
+    val links = remember(text) { findImportLinks(text) }
     val title = tr("导入整理", "Import", "取り込み", "가져오기", "匯入整理")
     LaunchedEffect(work) { work.detached { work.imports.tick() } }
     PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
@@ -231,14 +251,14 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                label = { Text(tr("粘贴磁力链接，可以好几条", "Paste magnet links", "マグネットリンクを貼り付け", "마그넷 링크 붙여넣기", "貼上磁力連結，可以好幾條")) },
+                label = { Text(tr("粘贴磁力或 ED2K 链接", "Paste magnet or ED2K links", "マグネットまたは ED2K リンクを貼り付け", "마그넷 또는 ED2K 링크 붙여넣기", "貼上磁力或 ED2K 連結")) },
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(
-                enabled = magnets.isNotEmpty(),
+                enabled = links.isNotEmpty(),
                 onClick = {
-                    val sending = magnets
+                    val sending = links
                     text = ""
                     work.detached {
                         val (ok, said) = submit(work, sending)
@@ -248,7 +268,7 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (magnets.isEmpty()) tr("提交", "Submit", "送信", "제출", "提交") else tr("提交 ${magnets.size} 个", "Submit ${magnets.size}", "${magnets.size} 件を送信", "${magnets.size}개 제출", "提交 ${magnets.size} 個")) }
+            ) { Text(if (links.isEmpty()) tr("提交", "Submit", "送信", "제출", "提交") else tr("提交 ${links.size} 个", "Submit ${links.size}", "${links.size} 件を送信", "${links.size}개 제출", "提交 ${links.size} 個")) }
             if (work.canPickFiles) {
                 OutlinedButton(
                     enabled = !picking,
@@ -257,7 +277,7 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
                         scope.launch {
                             try {
                                 val got = work.pickLinks() ?: return@launch
-                                if (got.magnets.isNotEmpty()) text = listOf(text.trim(), got.magnets.joinToString("\n")).filter { it.isNotEmpty() }.joinToString("\n")
+                                if (got.links.isNotEmpty()) text = listOf(text.trim(), got.links.joinToString("\n")).filter { it.isNotEmpty() }.joinToString("\n")
                                 services.postAppNotice(pickedText(got))
                             } finally {
                                 picking = false
@@ -267,10 +287,10 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Outlined.FileOpen, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
-                    Text(tr("选种子文件（可以多选）", "Choose torrent files", "トレントファイルを選ぶ", "토렌트 파일 선택", "選種子檔案（可以多選）"))
+                    Text(tr("选择种子或链接文本", "Choose torrents or link text files", "トレントまたはリンクのテキストを選択", "토렌트 또는 링크 텍스트 선택", "選擇種子或連結文字檔"))
                 }
             }
-            Note(tr("复制了磁力链接，回到应用会问要不要下载；浏览器里点磁力、在“文件”里用 Piko 打开 .torrent 也可以。选文件时放着磁力链接的 txt 也认。", "Copied magnet links are offered when you come back. Tapping a magnet in the browser or opening a .torrent with Piko also works; a .txt with magnet links can be chosen too.", "コピーしたマグネットは戻ったときに確認します。.torrent やマグネット入りの .txt も選べます。", "복사한 마그넷은 앱으로 돌아오면 묻습니다. .torrent나 마그넷이 든 .txt도 고를 수 있습니다.", "複製了磁力連結，回到應用會問要不要下載；瀏覽器裡點磁力、在「檔案」裡用 Piko 打開 .torrent 也可以。選檔案時放著磁力連結的 txt 也認。"))
+            Note(tr("可以粘贴多条链接，也可以选择 .torrent 或含链接的 .txt 文件。", "Paste multiple links, or choose .torrent or .txt files containing links.", "複数のリンクを貼り付けるか、.torrent やリンク入りの .txt を選べます。", "여러 링크를 붙여넣거나 .torrent 또는 링크가 담긴 .txt를 선택하세요.", "可以貼上多條連結，也可以選擇 .torrent 或含連結的 .txt 檔案。"))
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
             items(jobs, key = { it.id }) { job -> JobRow(job) { opened = job.id } }
@@ -367,20 +387,37 @@ private fun JobDialog(job: ImportJob, onDismiss: () -> Unit, onRetry: () -> Unit
 
 @Composable
 internal fun TpdbDialog(work: ViewerWork, onDismiss: () -> Unit) {
+    val services = LocalPikoServices.current
     val key = rememberTextFieldState()
+    fun query() {
+        onDismiss()
+        services.postAppNotice(tr("正在查询 TPDB 出演者", "Looking up performers on TPDB", "TPDB で出演者を検索中", "TPDB 출연자 검색 중", "正在查詢 TPDB 出演者"))
+        work.detached { services.postAppNotice(work.queryTpdb()) }
+    }
     PikoDialog(
         onDismissRequest = onDismiss,
         title = { Text(tr("TPDB 密钥", "TPDB key", "TPDB キー", "TPDB 키", "TPDB 密鑰")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Note(tr("填了才会给新的欧美片查出演者。只存在这台手机的钥匙串里；留空保存就是去掉。", "Needed to look up performers of new Western videos. Kept in this phone's keychain only. Save it empty to remove it.", "新しい欧米作品の出演者を調べるために使います。この端末のキーチェーンにのみ保存します。", "새 서양 동영상의 출연자를 찾는 데 씁니다. 이 기기의 키체인에만 저장됩니다.", "填了才會給新的歐美片查出演者。只存在這台手機的鑰匙圈裡；留空儲存就是去掉。"))
+                Note(tr("查询「欧美片商」目录中尚未归到人物的视频。密钥存在本机钥匙串，留空保存会移除。", "Looks up unassigned videos in the Western studios folder. The key stays in this device's keychain. Save an empty key to remove it.", "欧米スタジオの未分類作品を検索します。キーはこの端末のキーチェーンに保存され、空欄で保存すると削除されます。", "서양 제작사 폴더의 미분류 동영상을 검색합니다. 키는 이 기기의 키체인에 저장되며 비워 저장하면 삭제됩니다.", "查詢「歐美片商」目錄中尚未歸到人物的影片。密鑰存在本機鑰匙圈，留空儲存會移除。"))
                 OutlinedSecureTextField(state = key, label = { Text(tr("密钥", "Key", "キー", "키", "密鑰")) }, modifier = Modifier.fillMaxWidth())
+                if (work.tpdb.ready) {
+                    TextButton(onClick = ::query) {
+                        Text(tr("用已保存的密钥查询", "Look up with saved key", "保存済みのキーで検索", "저장된 키로 검색", "用已儲存的密鑰查詢"))
+                    }
+                }
             }
         },
         confirmButton = {
             PikoDialogConfirm(tr("保存", "Save", "保存", "저장", "儲存"), onClick = {
-                work.setTpdbKey(key.text.toString())
-                onDismiss()
+                val value = key.text.toString().trim()
+                if (!work.setTpdbKey(value)) {
+                    services.postAppNotice(tr("没有保存 TPDB 密钥，请检查钥匙串", "Could not save the TPDB key to the keychain", "TPDB キーをキーチェーンに保存できませんでした", "TPDB 키를 키체인에 저장하지 못했습니다", "未能將 TPDB 密鑰儲存到鑰匙圈"))
+                } else if (value.isEmpty()) {
+                    onDismiss()
+                } else {
+                    query()
+                }
             })
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(tr("取消", "Cancel", "キャンセル", "취소", "取消")) } },

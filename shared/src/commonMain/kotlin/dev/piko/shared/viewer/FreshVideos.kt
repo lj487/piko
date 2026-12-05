@@ -46,7 +46,7 @@ fun freshVideos(
     val names = index.people.mapTo(HashSet()) { it.name }
     // 电脑去掉了的人：新视频也不再把他认回来
     val hidden = index.edits.orEmpty().filter { it.kind == EditKind.HIDE && it.state == DoneEdit.State.OK }.mapTo(HashSet()) { it.from }
-    val subs by lazy { catalog.subtitles.groupBy({ it.second }, { it.first.name.lowercase() }) }
+    val subs by lazy { catalog.subtitlesByPath() }
     return catalog.videos.filter { (row, _) -> row.id !in known }.mapNotNull { (row, path) ->
         val recent = row.created.take(10) >= from
         val owner = personOfFolder(path)
@@ -64,9 +64,7 @@ fun freshVideos(
             STUDIO_ROOT -> PersonKind.WESTERN
             else -> PersonKind.PERSON
         }
-        val prefix = stemOf(row.name).lowercase() + "."
-        val subtitled = listOf(path, "$path/字幕").any { subs[it].orEmpty().any { name -> name.startsWith(prefix) } }
-        FreshVideo(row, path, people, kind, subtitled)
+        FreshVideo(row, path, people, kind, hasSubtitles(row, path, subs))
     }
 }
 
@@ -91,11 +89,48 @@ fun unknownCodes(fresh: List<FreshVideo>, rules: ImportRules): List<String> =
 
 /** 索引加上新来的视频。没有新来的就是原来那个。 */
 fun PeopleIndex.growing(fresh: List<FreshVideo>): PeopleIndex {
-    if (fresh.isEmpty() || fromFolders) return this
+    if (fromFolders) return this
+    return addingPeopleVideos(fresh, updateRecent = true)
+}
+
+/** TPDB 只补有指纹、尚未归到人物的欧美片，文件夹模式也能拿到候选。 */
+internal fun CatalogView.westernWithoutCast(index: PeopleIndex?): Sequence<Pair<CatalogRow, String>> =
+    videos.asSequence().filter { (row, path) ->
+        (path == STUDIO_ROOT || path.startsWith("$STUDIO_ROOT/")) &&
+            row.hash.isNotBlank() && row.size > 2L * Tpdb.CHUNK && index?.withVideo(row.id) == null
+    }
+
+/** 人物索引里已有的归属优先，TPDB 补出来的人也能跟按文件夹列的人一起显示。 */
+internal fun PeopleIndex.growingWestern(
+    catalog: CatalogView,
+    performersOf: (CatalogRow) -> List<String>?,
+    assigned: Set<String> = emptySet(),
+): PeopleIndex {
+    val hidden = edits.orEmpty().filter { it.kind == EditKind.HIDE && it.state == DoneEdit.State.OK }.mapTo(HashSet()) { it.from }
+    val subtitles by lazy { catalog.subtitlesByPath() }
+    val matches = catalog.westernWithoutCast(this).mapNotNull { (row, path) ->
+        if (row.id in assigned) return@mapNotNull null
+        val names = performersOf(row).orEmpty().distinct().filter { it !in hidden }
+        if (names.isEmpty()) return@mapNotNull null
+        FreshVideo(row, path, names, PersonKind.WESTERN, hasSubtitles(row, path, subtitles))
+    }.toList()
+    return addingPeopleVideos(matches, updateRecent = false)
+}
+
+private fun CatalogView.subtitlesByPath() = subtitles.groupBy({ it.second }, { it.first.name.lowercase() })
+
+private fun hasSubtitles(row: CatalogRow, path: String, subtitles: Map<String, List<String>>): Boolean {
+    val prefix = stemOf(row.name).lowercase() + "."
+    return listOf(path, "$path/字幕").any { subtitles[it].orEmpty().any { name -> name.startsWith(prefix) } }
+}
+
+private fun PeopleIndex.addingPeopleVideos(fresh: List<FreshVideo>, updateRecent: Boolean): PeopleIndex {
+    if (fresh.isEmpty()) return this
     val added = linkedMapOf<String, MutableList<FreshVideo>>()
     for (video in fresh) video.people.forEach { added.getOrPut(it) { mutableListOf() } += video }
-    val byId = people.associateBy { it.id }
-    val byName = people.associateBy { it.name }
+    val indexed = people.filter { it.folderId == null }
+    val byId = indexed.associateBy { it.id }
+    val byName = indexed.associateBy { it.name }
     val more = mutableMapOf<String, MutableList<FreshVideo>>()
     val new = mutableListOf<Person>()
     for ((name, videos) in added) {
@@ -110,12 +145,15 @@ fun PeopleIndex.growing(fresh: List<FreshVideo>): PeopleIndex {
     val grown = people.map { person ->
         val videos = more[person.id]?.sortedByDescending { it.row.created } ?: return@map person
         // 第一个是封面，电脑挑过的不换
-        person.changed(videoIds = (person.videoIds.take(1) + videos.map { it.row.id } + person.videoIds.drop(1)).distinct(), latest = maxOf(person.latest, videos.first().row.created))
+        person.changed(
+            videoIds = (person.videoIds.take(1) + videos.map { it.row.id } + person.videoIds.drop(1)).distinct(),
+            latest = maxOf(person.latest, videos.first().row.created),
+            kinds = person.kinds + videos.map { it.kind },
+        )
     }
-    val latest = fresh.sortedByDescending { it.row.created }.map { it.row.id }
     return changed(
         people = grown + new,
-        recent = (latest + recent).distinct().take(RECENT),
+        recent = if (updateRecent) (fresh.sortedByDescending { it.row.created }.map { it.row.id } + recent).distinct().take(RECENT) else recent,
         subtitled = subtitled?.plus(fresh.filter { it.subtitled }.map { it.row.id }),
         files = files + fresh.associate { it.row.id to IndexedVideo(it.row.name, it.row.size, it.row.created, it.row.hash) },
     )

@@ -1,5 +1,7 @@
 package dev.piko.shared.viewer.imports
 
+import dev.piko.shared.state.ED2K_FILE_LINK
+import dev.piko.shared.state.normalizeEd2kUri
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -354,9 +356,24 @@ class ImportRules(val data: RuleData) {
 private val MAGNET = Regex("magnet:\\?[^$SPACES<>\"']+", RegexOption.IGNORE_CASE)
 private val BTIH = Regex("xt=urn:btih:([0-9a-z]{32,40})", RegexOption.IGNORE_CASE)
 
-/** 文字里所有磁力链接，同一个只留一次。 */
-fun findMagnets(text: String): List<String> =
-    MAGNET.findAll(text).map { it.value }.toList().distinctBy { magnetHash(it).ifEmpty { it } }
+/** 找显式写出的磁力和 ED2K 文件链接，按原文顺序去重。 */
+fun findImportLinks(text: String): List<String> =
+    (MAGNET.findAll(text) + ED2K_FILE_LINK.findAll(text))
+        .sortedBy { it.range.first }
+        .map { match -> if (match.value.startsWith("ed2k://", ignoreCase = true)) normalizeEd2kUri(match.value) else match.value }
+        .distinctBy(::importLinkKey)
+        .toList()
+
+internal fun isImportLink(link: String): Boolean =
+    link.startsWith("magnet:?", ignoreCase = true) || ED2K_FILE_LINK.matches(link)
+
+fun importLinkKey(link: String): String {
+    if (link.startsWith("ed2k://", ignoreCase = true)) {
+        val hash = link.split('|', limit = 6).getOrNull(4)
+        if (!hash.isNullOrEmpty()) return "ed2k:${hash.lowercase()}"
+    }
+    return magnetHash(link).ifEmpty { link }
+}
 
 /** 磁力里的 info hash，40 位小写；没有为空串。 */
 fun magnetHash(link: String): String {

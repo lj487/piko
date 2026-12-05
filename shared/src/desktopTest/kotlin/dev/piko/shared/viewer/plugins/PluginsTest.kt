@@ -4,9 +4,6 @@ import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.viewer.Person
 import dev.piko.shared.viewer.PersonKind
 import io.github.nihildigit.pikpak.FileStat
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -49,12 +46,11 @@ class PluginsTest {
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val folder = Folder()
     private val kept = Memory()
 
     private fun plugins(hook: Long = 2_000) =
-        ViewerPlugins(kept, RhinoScriptEngine(limitMillis = 1_500), scope, folder, { 0L }, ViewerPlugins.Limits(load = 3_000, hook = hook, run = 3_000))
+        ViewerPlugins(kept, RhinoScriptEngine(limitMillis = 1_500), folder, { 0L }, ViewerPlugins.Limits(load = 3_000, hook = hook, run = 3_000))
 
     private val people = listOf(
         Person("p1", "Amy", "", listOf("v1"), kinds = setOf(PersonKind.PERSON), latest = "2026-12-01"),
@@ -74,7 +70,7 @@ class PluginsTest {
         folder.put("bad.json", "not json")
         val plugins = plugins().apply { open("me"); refresh(force = true) }
         assertEquals(60, ViewerTuning.config.unsortedDays)
-        assertEquals(120, ViewerTuning.config.recentItems, "后面的盖前面的")
+        assertEquals(120, ViewerTuning.state.value.recentItems, "后面的盖前面的，界面能读到")
         assertEquals(listOf("", "/Downloads"), ViewerTuning.config.unsortedFolders)
         assertEquals(7, ViewerTuning.config.warmEveryDays, "超出范围的不用")
         val info = plugins.state.value.plugins.associateBy { it.name }
@@ -205,7 +201,7 @@ class PluginsTest {
     fun `without an engine only settings are used`() = runBlocking {
         folder.put("a.json", """{"recentItems": 30}""")
         folder.put("b.js", "function sortPeople(p) { return []; }")
-        val plugins = ViewerPlugins(kept, null, scope, folder, { 0L }).apply { open("me"); refresh(force = true); enable("b.js", true) }
+        val plugins = ViewerPlugins(kept, null, folder, { 0L }).apply { open("me"); refresh(force = true); enable("b.js", true) }
         assertEquals(30, ViewerTuning.config.recentItems)
         assertNull(plugins.sortPeople(people, emptySet()))
         assertEquals("这个版本跑不了脚本", plugins.state.value.plugins.first { it.name == "b.js" }.problem)

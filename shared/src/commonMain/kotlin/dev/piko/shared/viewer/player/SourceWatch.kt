@@ -41,3 +41,19 @@ class BlackWatch(private val limit: Long = 4_000) {
         return since?.let { now - it >= limit } == true
     }
 }
+
+/** 连接期间有新字节或播放阶段有进展，就从当前时刻重新计算。 */
+class ConnectionWatch(private val limit: Long = 15_000) {
+    private var lastBytes = 0L
+    private var since: Long? = null
+
+    fun see(now: Long, connecting: Boolean, bytes: Long): Boolean {
+        since = when {
+            !connecting -> null
+            bytes != lastBytes -> now
+            else -> since ?: now
+        }
+        lastBytes = bytes
+        return since?.let { now - it >= limit } == true
+    }
+}

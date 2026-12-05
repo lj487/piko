@@ -1,9 +1,6 @@
 package dev.piko.ui.ios
 
-import platform.AVFoundation.AVPlayerItem
-import platform.AVFoundation.AVPlayerItemErrorLogEvent
-import platform.AVFoundation.AVURLAsset
-import platform.AVFoundation.errorLog
+import platform.AVFoundation.*
 import platform.Foundation.NSError
 import platform.Foundation.NSURL
 import kotlin.concurrent.Volatile
@@ -36,4 +33,27 @@ internal fun NSError.brief(): String {
 internal fun AVPlayerItem.whyFailed(): String {
     val last = errorLog()?.events?.lastOrNull() as? AVPlayerItemErrorLogEvent
     return listOfNotNull(error?.brief(), last?.let { "log ${it.errorDomain} ${it.errorStatusCode}" }).joinToString("; ").ifEmpty { "?" }
+}
+
+internal enum class IosPlaybackFailure { FORMAT, UNREADABLE, AUTHORIZATION, NETWORK, UNKNOWN }
+
+internal fun AVPlayerItem.playbackFailure(): IosPlaybackFailure {
+    val last = errorLog()?.events?.lastOrNull() as? AVPlayerItemErrorLogEvent
+    val status = last?.errorStatusCode
+    if (status == 401L || status == 403L) return IosPlaybackFailure.AUTHORIZATION
+    val outer = error
+    val inner = outer?.userInfo?.get("NSUnderlyingError") as? NSError
+    for (reason in listOfNotNull(inner, outer)) {
+        if (reason.domain == "NSURLErrorDomain") return IosPlaybackFailure.NETWORK
+        if (reason.domain != AVErrorDomain) continue
+        when (reason.code) {
+            AVErrorDecodeFailed.toLong(), AVErrorDecoderNotFound.toLong(),
+            AVErrorFileFormatNotRecognized.toLong(), AVErrorFormatUnsupported.toLong(),
+            AVErrorIncompatibleAsset.toLong() -> return IosPlaybackFailure.FORMAT
+            AVErrorFailedToParse.toLong(), AVErrorFileFailedToParse.toLong() -> return IosPlaybackFailure.UNREADABLE
+            AVErrorContentIsNotAuthorized.toLong(), AVErrorContentIsProtected.toLong() -> return IosPlaybackFailure.AUTHORIZATION
+            AVErrorFailedToLoadMediaData.toLong() -> return IosPlaybackFailure.NETWORK
+        }
+    }
+    return IosPlaybackFailure.UNKNOWN
 }

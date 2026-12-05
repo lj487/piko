@@ -118,6 +118,7 @@ class Avbase(private val cache: PikoCacheStore, private val web: ViewerWeb, priv
 private fun JsonElement?.text(): String = (this as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
 
 class Performer(val name: String, val gender: String, val image: String)
+class TpdbFailure(message: String) : Exception(message)
 
 /**
  * 欧美片商的出演者：按文件指纹（oshash）查 ThePornDB。只发指纹；密钥由用户在手机上填，存在钥匙串。
@@ -139,9 +140,16 @@ class Tpdb(private val web: ViewerWeb, private val key: () -> String?) {
                 }
             }
         }
-        val answer = Json.parseToJsonElement(web.ask(URL, secret, body.toString())) as? JsonObject
-        val rows = (answer?.get("data") as? JsonObject)?.get("findScenesBySceneFingerprints") as? JsonArray ?: return emptyMap()
-        if (rows.size != wanted.size) return emptyMap()
+        val raw = web.ask(URL, secret, body.toString())
+        val answer = runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+            ?: throw TpdbFailure("TPDB 返回的内容无法读取")
+        if ((answer["errors"] as? JsonArray)?.isNotEmpty() == true) {
+            throw TpdbFailure("TPDB 返回了查询错误")
+        }
+        val rows = (answer["data"] as? JsonObject)?.get("findScenesBySceneFingerprints") as? JsonArray
+        if (rows == null || rows.size != wanted.size || rows.any { it !is JsonArray }) {
+            throw TpdbFailure("TPDB 返回的查询结果不完整")
+        }
         return wanted.zip(rows).mapNotNull { (hash, scenes) ->
             val casts = (scenes as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(::castOf) }.filter { it.isNotEmpty() }
             casts.firstOrNull()?.takeIf { casts.map { cast -> cast.map { p -> p.name.lowercase() }.toSet() }.distinct().size == 1 }?.let { hash to it }

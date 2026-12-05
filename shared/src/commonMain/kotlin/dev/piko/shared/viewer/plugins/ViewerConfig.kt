@@ -1,12 +1,13 @@
 package dev.piko.shared.viewer.plugins
 
 import dev.piko.shared.viewer.imports.IMPORT_ROOT
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
-import kotlin.concurrent.Volatile
 
 /*
  * 网盘 /_片库/插件 里的设置文件（*.json）能调的数（用户 2026-12-03：小调整不用编译、不用重装）。
@@ -36,8 +37,12 @@ data class ViewerConfig(
 
 /** 现在用的那一份，读设置文件时换。 */
 object ViewerTuning {
-    @Volatile
-    var config: ViewerConfig = ViewerConfig()
+    private val current = MutableStateFlow(ViewerConfig())
+    val state = current.asStateFlow()
+
+    var config: ViewerConfig
+        get() = current.value
+        set(value) { current.value = value }
 }
 
 /** 读一份设置文件：在 [base] 上改，返回改好的和不对的项（说给人听）。整份读不懂时只有一条。 */

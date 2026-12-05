@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /** 看片版自己的数据：人物的排法、观看记录、手机上存着的索引、诊断里没有名字。 */
@@ -332,6 +333,18 @@ class ViewerDataTest {
         assertEquals(listOf("", ""), drive.asked)
         assertFalse(store.state.value.index!!.fromFolders)
         assertNull(store.state.value.problem)
+    }
+
+    @Test
+    fun `local performer results do not go into the published index`() = runBlocking {
+        val drive = Drive().apply { answer = { loaded() } }
+        val store = store(Memory(), drive)
+        store.open("me")
+        val extra = Person("tpdb", "出演者", videoIds = listOf("west1"))
+        store.grow(local = { it.changed(people = it.people + extra) }) { it }
+        assertEquals(extra, store.state.value.index?.withVideo("west1"))
+        assertNotNull(store.grown())
+        assertNull(store.grown()?.withVideo("west1"))
     }
 
     @Test

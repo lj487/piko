@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 abstract class ScriptEngineContract {
     abstract fun engine(): ScriptEngine
 
-    private fun ScriptRunner.reply(code: String): JsonObject = Json.parseToJsonElement(assertNotNull(eval(code), code)).jsonObject
+    private fun ScriptRunner.reply(code: String): JsonObject = Json.parseToJsonElement(assertNotNull(eval(code, 5_000), code)).jsonObject
 
     private fun ScriptRunner.load(source: String) = reply("__piko_load(${jsString(source)})")
 

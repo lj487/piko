@@ -96,7 +96,9 @@ import dev.piko.ui.navigation.Screen
 import dev.piko.ui.navigation.isWorkspaceSurface
 import dev.piko.ui.viewer.ViewerDuplicatesScreen
 import dev.piko.ui.viewer.ViewerPersonScreen
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.viewer.ViewerTab
+import dev.piko.ui.viewer.WorkHost
 import dev.piko.shared.viewer.forViewer
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.LocalWindowCaption
@@ -165,6 +167,7 @@ sealed interface VideoPlayerHost {
         val closeClipFeed: () -> Unit,
         val hasActivePlayer: () -> Boolean = { false },
         val openImage: ((ImageViewerRequest) -> Unit)? = null,
+        val isVideoPlaying: () -> Boolean = hasActivePlayer,
     ) : VideoPlayerHost
 }
 
@@ -653,6 +656,15 @@ fun PikoMainScaffold(
             ImageViewer(images = images, initialIndex = initialIndex, onDismiss = onDismiss)
         },
     ) {
+        ViewerMode.data?.let { viewer ->
+            viewer.work?.let { work ->
+                WorkHost(work, viewer.settings, account, onShareLink = { link ->
+                    coroutineScope.launch { offerWorkspaceClipboardLink(link, rootSnackbar, ::openAddLinkWithConfirm) }
+                }) {
+                    topScreen is Screen.VideoPlayer || detachedHost?.isVideoPlaying?.invoke() == true
+                }
+            }
+        }
         Box(
             modifier = modifier
                 .fillMaxSize()

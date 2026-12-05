@@ -30,6 +30,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>magnet</string>
+				<string>ed2k</string>
 			</array>
 		</dict>
 	</array>

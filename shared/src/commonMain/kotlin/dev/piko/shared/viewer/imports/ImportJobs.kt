@@ -125,18 +125,20 @@ class ImportJobs(
         }
     }
 
-    /** 提交磁力。已经提交过、没失败的不再提交。 */
-    suspend fun submit(magnets: List<String>): Submitted = adding.withLock {
+    /** 提交离线链接。已经提交过、没失败的不再提交。 */
+    suspend fun submit(links: List<String>): Submitted = adding.withLock {
         val drive = cloud() ?: throw ImportProblem("没有登录")
-        val known = turn.withLock { jobs.filter { it.state != JobState.FAILED }.mapTo(mutableSetOf()) { magnetHash(it.magnet).ifEmpty { it.magnet } } }
-        val fresh = magnets.filter { known.add(magnetHash(it).ifEmpty { it }) }
+        val known = turn.withLock { jobs.filter { it.state != JobState.FAILED }.mapTo(mutableSetOf()) { importLinkKey(it.magnet) } }
+        val fresh = links.filter { known.add(importLinkKey(it)) }
         if (fresh.isNotEmpty()) {
             if (rules() == null) throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
             val folder = ImportFolders(drive).find(IMPORT_ROOT)?.ifEmpty { null } ?: throw ImportProblem("网盘根目录要有 $IMPORT_ROOT 文件夹")
-            for (magnet in fresh) {
-                val made = drive.add(magnet, folder)
+            for (link in fresh) {
+                val made = drive.add(link, folder)
                 val time = now()
-                val job = ImportJob(time.toString(36) + magnetHash(magnet).takeLast(8).ifEmpty { "-${jobs.size}" }, magnet, time / 1000, name = made.name, taskId = made.taskId, fileId = made.fileId)
+                val key = importLinkKey(link)
+                val suffix = if (key == link) "-${jobs.size}" else key.takeLast(8)
+                val job = ImportJob(time.toString(36) + suffix, link, time / 1000, name = made.name.ifEmpty { importLinkName(link) }, taskId = made.taskId, fileId = made.fileId)
                 if (made.taskId.isEmpty()) job.state = JobState.ORGANIZING
                 turn.withLock {
                     jobs.add(0, job)
@@ -144,7 +146,7 @@ class ImportJobs(
                 }
             }
         }
-        Submitted(fresh.size, magnets.size - fresh.size)
+        Submitted(fresh.size, links.size - fresh.size)
     }
 
     /** 看一遍进度，下好的整理。出错的隔一会儿再试，不往外抛（除了取消）。 */

@@ -2,7 +2,9 @@ package dev.piko.shared.viewer
 
 import dev.piko.shared.viewer.plugins.PLUGIN_NAME
 import dev.piko.shared.viewer.plugins.PLUGIN_MAX
+import dev.piko.shared.viewer.plugins.PLUGIN_STAGED_NAME
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.viewer.imports.isImportLink
 import io.github.nihildigit.pikpak.PikPakDomain
 import io.github.nihildigit.pikpak.PikPakException
 import io.ktor.client.HttpClientConfig
@@ -69,7 +71,7 @@ class ViewOnlyException(reason: String = ViewerMode.REFUSED) : PikPakException(
  * - [permittingFolder]：在“改动”里建一个改动文件夹。
  * - [permittingNewFolder]：在这个文件夹里建这个名字的文件夹。整理用。
  * - [permittingRename]：把这个文件改成这个名字。整理用。
- * - [permittingOffline]：让 PikPak 下载这个磁力，存到这个文件夹。
+ * - [permittingOffline]：让 PikPak 下载这条磁力或 ED2K 链接，存到这个文件夹。
  * - [permittingUpload]：往这个文件夹传这一张小图。海报、大头照用。
  *
  * 能对哪些文件、哪些文件夹做，由用的地方管（整理见 importMayPutInto）。永久删除、清空回收站、分享没有放行的办法。
@@ -138,19 +140,19 @@ class ViewOnlyGate {
         }, block)
     }
 
-    /** [block] 里只许让 PikPak 下载 [magnet]，存到 [parentId]。 */
-    suspend fun <T> permittingOffline(parentId: String, magnet: String, block: suspend () -> T): T {
-        require(parentId.isNotBlank() && magnet.startsWith("magnet:?", ignoreCase = true))
+    /** [block] 里只许让 PikPak 下载 [link]，存到 [parentId]。 */
+    suspend fun <T> permittingOffline(parentId: String, link: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && isImportLink(link))
         val wanted = mapOf("kind" to "drive#file", "upload_type" to "UPLOAD_TYPE_URL", "parent_id" to parentId)
         return permitting("offline", { request ->
             val json = request.json
             request.drive(POST, FILES_PATH) && json?.keys == setOf("kind", "upload_type", "parent_id", "url") &&
                 json["kind"].text() == "drive#file" && json["upload_type"].text() == "UPLOAD_TYPE_URL" && json["parent_id"].text() == parentId &&
-                (json["url"] as? JsonObject).let { it?.keys == setOf("url") && it["url"].text() == magnet }
+                (json["url"] as? JsonObject).let { it?.keys == setOf("url") && it["url"].text() == link }
         }, { request ->
             val url = request.json?.get("url") as? JsonObject
             request.where(POST, FILES_PATH) + request.fields(wanted, exact = false) +
-                listOfNotNull("url".takeIf { url?.keys != setOf("url") || url["url"].text() != magnet })
+                listOfNotNull("url".takeIf { url?.keys != setOf("url") || url["url"].text() != link })
         }, block)
     }
 
@@ -166,9 +168,9 @@ class ViewOnlyGate {
         return uploadPermit("index", parentId, name, size, hash, block)
     }
 
-    /** [block] 里只许往 [parentId]（`/_片库/插件`）传一个插件文件（`名字.js`、`名字.json`，1 MB 以内，名字、大小、指纹都对得上）。 */
+    /** [block] 里只许往 [parentId] 传指定的插件文件或替换用的临时文件。 */
     suspend fun <T> permittingPlugin(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
-        require(parentId.isNotBlank() && PLUGIN_NAME.matches(name) && size in 1..PLUGIN_MAX)
+        require(parentId.isNotBlank() && (PLUGIN_NAME.matches(name) || PLUGIN_STAGED_NAME.matches(name)) && size in 1..PLUGIN_MAX)
         return uploadPermit("plugin", parentId, name, size, hash, block)
     }
 

@@ -1,5 +1,6 @@
 package dev.piko.shared.viewer
 
+import dev.piko.shared.viewer.imports.PikPakImportCloud
 import dev.piko.shared.data.isPikoInternalFolderName
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.InMemorySessionStore
@@ -223,7 +224,11 @@ class ViewOnlyGateTest {
                         val to = Regex("\"parent_id\":\"([^\"]*)\"").find(body)?.groupValues?.get(1).orEmpty()
                         files = files.map { if (it.id in ids) it.copy(parentId = to) else it }
                     }
-                    """{"task_id":"T","ids":["x"]}"""
+                    if (path == "/drive/v1/files" && body.contains("UPLOAD_TYPE_URL")) {
+                        """{"task":{"id":"T","phase":"PHASE_TYPE_RUNNING","file_id":"v1","file_name":"clip.mkv"}}"""
+                    } else {
+                        """{"task_id":"T","ids":["x"]}"""
+                    }
                 }
             }
             respond(text, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -239,6 +244,23 @@ class ViewOnlyGateTest {
 
     private fun folder(id: String, name: String, parent: String = "") = FileStat(kind = "drive#folder", id = id, parentId = parent, name = name)
     private fun file(id: String, name: String, parent: String) = FileStat(kind = "drive#file", id = id, parentId = parent, name = name)
+
+    @Test
+    fun `ed2k offline import submits the exact URL through the SDK in view mode`() = runBlocking<Unit> {
+        val cloud = Cloud(emptyList())
+        val link = "ed2k://|file|clip.mkv|123456|0123456789abcdef0123456789abcdef|/"
+        try {
+            val result = PikPakImportCloud(cloud.client, cloud.gate).add(link, "incoming")
+            assertEquals("T", result.taskId)
+            val request = cloud.writes.single()
+            assertTrue(request.contains("\"parent_id\":\"incoming\"") && request.contains("\"url\":\"$link\""), request)
+            assertFailsWith<IllegalArgumentException> {
+                cloud.gate.permittingOffline("incoming", "ed2k://|server|localhost|4661|/") {}
+            }
+        } finally {
+            cloud.client.close()
+        }
+    }
 
     private val library = listOf(
         folder("people", "按人物"),
@@ -467,7 +489,12 @@ class ViewOnlyGateTest {
             assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(size = "121")))
         }
         assertFalse(gate.ask("POST", drive, "/drive/v1/files", body()), "做完就不放了")
-        for (bad in listOf("sort.exe", "a/b.js", "..\\x.js", "x".repeat(81) + ".js")) {
+        val staged = ".piko-plugin-upload-${"a".repeat(32)}.tmp"
+        gate.permittingPlugin("plugins", staged, 120, "H") {
+            assertTrue(gate.ask("POST", drive, "/drive/v1/files", body(file = staged)))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body()))
+        }
+        for (bad in listOf("sort.exe", "sort.tmp", "a/b.js", "..\\x.js", "x".repeat(81) + ".js")) {
             assertFailsWith<IllegalArgumentException>(bad) { gate.permittingPlugin("plugins", bad, 1, "H") {} }
         }
         assertFailsWith<IllegalArgumentException> { gate.permittingPlugin("plugins", "big.js", 2_000_000, "H") {} }

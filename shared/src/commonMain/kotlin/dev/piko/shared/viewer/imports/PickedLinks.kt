@@ -1,22 +1,23 @@
 package dev.piko.shared.viewer.imports
 
+import dev.piko.shared.data.ed2kResource
 import kotlinx.coroutines.CancellationException
 import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readByteArray
 
-/** 挑的文件里读出来的磁力链接（同一个只留一次），和读不出来的文件名（带原因）。 */
-class PickedLinks(val magnets: List<String>, val bad: List<String>)
+/** 挑的文件里读出来的下载链接，以及读不出来的文件名和原因。 */
+class PickedLinks(val links: List<String>, val bad: List<String>)
 
 private const val MAX_PICKED = 20_000_000L
 
 /**
- * 种子文件读成磁力链接；别的文件当文字，找里面的磁力链接（一个 txt 放好多条也行）。
+ * 种子文件转成磁力链接，文本文件里找磁力和 ED2K。
  * 一个读不出来不耽误别的。
  */
 fun readPickedLinks(paths: List<String>): PickedLinks {
-    val magnets = LinkedHashMap<String, String>()
+    val links = LinkedHashMap<String, String>()
     val bad = mutableListOf<String>()
     for (path in paths) {
         val file = Path(path)
@@ -28,14 +29,16 @@ fun readPickedLinks(paths: List<String>): PickedLinks {
                 continue
             }
             val bytes = SystemFileSystem.source(file).buffered().use { it.readByteArray() }
-            // 种子是 bencode 的字典，第一个字节是 d
-            val found = if (bytes.firstOrNull() == 'd'.code.toByte() || name.endsWith(".torrent", ignoreCase = true)) {
+            val torrent = name.endsWith(".torrent", ignoreCase = true) ||
+                (!name.endsWith(".txt", ignoreCase = true) && bytes.firstOrNull() == 'd'.code.toByte() &&
+                    bytes.getOrNull(1)?.toInt()?.let { it in '0'.code..'9'.code } == true)
+            val found = if (torrent) {
                 listOf(torrentToMagnet(bytes))
             } else {
-                findMagnets(bytes.decodeToString())
+                findImportLinks(bytes.decodeToString())
             }
-            if (found.isEmpty()) bad += "$name（没有磁力链接）"
-            for (link in found) magnets.getOrPut(magnetHash(link).ifEmpty { link }) { link }
+            if (found.isEmpty()) bad += "$name（没有磁力或 ED2K 链接）"
+            for (link in found) links.getOrPut(importLinkKey(link)) { link }
         } catch (e: CancellationException) {
             throw e
         } catch (e: BadTorrent) {
@@ -44,8 +47,12 @@ fun readPickedLinks(paths: List<String>): PickedLinks {
             bad += "$name（读不出来）"
         }
     }
-    return PickedLinks(magnets.values.toList(), bad)
+    return PickedLinks(links.values.toList(), bad)
 }
+
+/** 下载确认框用，本地从链接提取文件名。 */
+fun importLinkName(link: String): String =
+    if (link.startsWith("ed2k://", ignoreCase = true)) ed2kResource(link)?.resource?.name.orEmpty() else magnetName(link)
 
 private val DN = Regex("[?&]dn=([^&]*)")
 

@@ -7,17 +7,15 @@ import dev.piko.shared.viewer.Person
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -110,7 +108,6 @@ object PluginHooks {
 class ViewerPlugins internal constructor(
     kept: PikoCacheStore,
     private val engine: ScriptEngine?,
-    private val scope: CoroutineScope,
     private val source: PluginSource,
     private val now: () -> Long,
     private val limits: Limits = Limits(),
@@ -215,7 +212,17 @@ class ViewerPlugins internal constructor(
 
     private suspend fun load(file: PluginFile): Loaded {
         @OptIn(ExperimentalCoroutinesApi::class)
-        val plugin = Loaded(file.name, engine!!.open(), Dispatchers.Default.limitedParallelism(1))
+        val thread = Dispatchers.Default.limitedParallelism(1)
+        val runner = try {
+            withContext(thread) { engine!!.open() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return Loaded(file.name, ScriptRunner { _, _ -> null }, thread).apply {
+                broken = "载入出错：${e.message ?: e::class.simpleName}"
+            }
+        }
+        val plugin = Loaded(file.name, runner, thread)
         val reply = plugin.exec("__piko_load(${jsString(file.text)})", limits.load)
         if (reply != null) {
             (reply["error"] as? JsonPrimitive)?.let { plugin.broken = "载入出错：${it.content}" }
@@ -234,28 +241,23 @@ class ViewerPlugins internal constructor(
     }
 
     /** 跑一段代码，回的 JSON 对象；超时、引擎出错时这个插件停下，给 null。 */
-    private suspend fun Loaded.exec(code: String, limit: Long): JsonObject? {
-        if (broken != null) return null
-        val job = scope.async(thread) { runner.eval(code) }
+    private suspend fun Loaded.exec(code: String, limit: Long): JsonObject? = withContext(thread) {
+        if (broken != null) return@withContext null
         val text = try {
-            withTimeoutOrNull(limit) { Box(job.await()) }
+            runner.eval(code, limit)
         } catch (e: CancellationException) {
             throw e
+        } catch (_: ScriptTimeout) {
+            stop("超时（${limit / 1000.0} 秒内没做完）")
+            return@withContext null
         } catch (e: Exception) {
             stop("脚本出错：${e.message ?: e::class.simpleName}")
-            return null
+            return@withContext null
         }
-        if (text == null) {
-            job.cancel()
-            stop("超时（${limit / 1000} 秒内没做完）")
-            return null
-        }
-        val reply = text.value?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() } as? JsonObject
+        val reply = text?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() } as? JsonObject
         if (reply == null) stop("脚本没有回话")
-        return reply
+        reply
     }
-
-    private class Box(val value: String?)
 
     /** 调一个函数：回的是函数的返回值；没有这个函数、出错、超时为 null（出错、超时这个插件就停下）。 */
     private suspend fun Loaded.call(function: String, input: JsonElement, limit: Long): JsonElement? {

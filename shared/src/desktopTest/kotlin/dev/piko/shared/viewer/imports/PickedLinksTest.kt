@@ -27,7 +27,7 @@ class PickedLinksTest {
                 File(dir, "gone.torrent").path,
             ),
         )
-        assertEquals(listOf(magnetHash(fromTorrent), hash(1), hash(2)), got.magnets.map(::magnetHash))
+        assertEquals(listOf(magnetHash(fromTorrent), hash(1), hash(2)), got.links.map(::magnetHash))
         assertEquals(4, got.bad.size, got.bad.toString())
         assertTrue(got.bad.any { it.startsWith("empty.torrent") } && got.bad.any { it.startsWith("broken.torrent") } && got.bad.any { it.startsWith("notes.txt") } && got.bad.any { it.startsWith("gone.torrent") }, got.bad.toString())
     }
@@ -38,5 +38,21 @@ class PickedLinksTest {
         assertEquals("a.mp4", magnetName(torrentToMagnet(torrent)))
         assertEquals("", magnetName("magnet:?xt=urn:btih:${hash(1)}"))
         assertEquals("50%", magnetName("magnet:?dn=50%"))
+    }
+
+    @Test
+    fun `ed2k file links from the browser and text are decoded in order and deduplicated`() {
+        val md4 = "0123456789ABCDEF0123456789ABCDEF"
+        val encoded = "ed2k://%7Cfile%7Cdemo%201.mkv%7C123456%7C$md4%7C/"
+        val alias = "ed2k://|file|renamed.mkv|123456|${md4.lowercase()}|/"
+        val magnet = "magnet:?xt=urn:btih:${hash(1)}"
+        val raw = "ed2k://|file|demo%201.mkv|123456|$md4|/"
+        val content = "download $encoded\n$magnet\n$alias\ned2k://|server|localhost|4661|/"
+        val result = readPickedLinks(listOf(file("links.txt", content.encodeToByteArray())))
+        assertEquals(listOf(raw, magnet), result.links)
+        assertTrue(result.bad.isEmpty())
+        assertEquals("demo 1.mkv", importLinkName(result.links.first()))
+        assertEquals(importLinkKey(raw), importLinkKey(alias))
+        assertEquals(emptyList(), findImportLinks(md4))
     }
 }

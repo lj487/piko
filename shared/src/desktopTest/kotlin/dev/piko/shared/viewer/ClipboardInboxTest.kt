@@ -1,5 +1,6 @@
 package dev.piko.shared.viewer
 
+import dev.piko.shared.viewer.imports.importLinkKey
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -31,5 +32,17 @@ class ClipboardInboxTest {
         assertTrue(ViewerChoices().clipboard)
         assertEquals(false, parseChoices(choicesText(ViewerChoices(clipboard = false)))!!.clipboard)
         assertEquals(true, parseChoices("""{"version":1}""")!!.clipboard)
+    }
+
+    @Test
+    fun `clipboard deduplicates ed2k file links by hash`() {
+        val hash = "0123456789abcdef0123456789abcdef"
+        val known = "ed2k://|file|known.mkv|123456|${"a".repeat(32)}|/"
+        val link = "ed2k://|file|clip 1.mkv|123456|$hash|/"
+        val alias = "ed2k://%7Cfile%7Crenamed.mkv%7C123456%7C${hash.uppercase()}%7C/"
+        assertEquals(1, ViewerInbox.offerCopied("$known\n$link\n$alias", setOf(importLinkKey(known))))
+        assertEquals(listOf(link), ViewerInbox.waiting.value)
+        ViewerInbox.clear()
+        assertEquals(0, ViewerInbox.offerCopied(alias, emptySet()))
     }
 }

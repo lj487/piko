@@ -110,6 +110,7 @@ import platform.UIKit.UIAlertActionStyleDefault
 import platform.UIKit.UIAlertController
 import platform.UIKit.UIAlertControllerStyleAlert
 import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationState
 import platform.UIKit.UIDevice
 import platform.UIKit.UIDeviceBatteryLevelDidChangeNotification
 import platform.UIKit.UIDeviceBatteryState
@@ -261,6 +262,7 @@ class IosPikoPlatform(
 
     // 换没换看 changeCount（不用读内容，系统不问）；记在 NSUserDefaults 里，重开应用也不重复问同一份
     override fun changedClipboardText(): String? {
+        if (UIApplication.sharedApplication.applicationState != UIApplicationState.UIApplicationStateActive || previews.isPlayingVideo) return null
         val board = UIPasteboard.generalPasteboard
         val count = board.changeCount
         val defaults = NSUserDefaults.standardUserDefaults
@@ -369,7 +371,8 @@ class IosPikoPlatform(
 
     override val externalPlayer: ExternalVideoPlayer = IosExternalVideoPlayer()
 
-    override val videoPreview: VideoPreviewSupport = IosVideoPreviewSupport()
+    private val previews = IosVideoPreviewSupport()
+    override val videoPreview: VideoPreviewSupport get() = previews
 
     override val htmlViewer: HtmlViewerSupport = IosHtmlViewerSupport()
 

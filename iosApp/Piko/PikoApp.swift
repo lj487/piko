@@ -95,9 +95,9 @@ struct PikoApp: App {
 }
 
 extension PikoApp {
-    /// 浏览器里点的磁力链接，和在“文件”里用 Piko 打开的种子。只交给 Kotlin，提交前还会问一句。
+    /// 浏览器里的磁力、ED2K 链接，以及在“文件”打开的种子。提交前先确认。
     static func open(_ url: URL) {
-        if url.scheme?.lowercased() == "magnet" {
+        if let scheme = url.scheme?.lowercased(), scheme == "magnet" || scheme == "ed2k" {
             IosOpenBridge.shared.openLink(text: url.absoluteString)
             return
         }

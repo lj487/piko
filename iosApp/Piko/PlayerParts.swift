@@ -201,6 +201,7 @@ final class SeekBar: UIControl {
     var onMove: ((CGFloat) -> Void)?
     /// 被打断时为 nil。
     var onEnd: ((CGFloat?) -> Void)?
+    var onAdjust: ((Double) -> Void)?
 
     var value: CGFloat = 0 {
         didSet { if !isTracking { arrange() } }
@@ -219,12 +220,18 @@ final class SeekBar: UIControl {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        track.backgroundColor = UIColor.white.withAlphaComponent(0.25).cgColor
-        loaded.backgroundColor = UIColor.white.withAlphaComponent(0.35).cgColor
-        played.backgroundColor = UIColor.white.cgColor
+        track.backgroundColor = UIColor.white.withAlphaComponent(0.26).cgColor
+        loaded.backgroundColor = UIColor.white.withAlphaComponent(0.48).cgColor
+        played.backgroundColor = UIColor(red: 0.78, green: 0.73, blue: 1, alpha: 1).cgColor
         thumb.backgroundColor = UIColor.white.cgColor
+        thumb.shadowColor = UIColor.black.cgColor
+        thumb.shadowRadius = 3
+        thumb.shadowOpacity = 0.65
+        thumb.shadowOffset = CGSize(width: 0, height: 1)
         for part in [track, loaded, played, thumb] { layer.addSublayer(part) }
-        accessibilityLabel = "进度"
+        isAccessibilityElement = true
+        accessibilityLabel = "播放进度"
+        accessibilityTraits.insert(.adjustable)
         setContentHuggingPriority(.init(1), for: .horizontal)
     }
 
@@ -233,7 +240,15 @@ final class SeekBar: UIControl {
         fatalError("init(coder:) is not supported")
     }
 
-    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 40) }
+    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 36) }
+
+    override func accessibilityIncrement() {
+        if isEnabled { onAdjust?(1) }
+    }
+
+    override func accessibilityDecrement() {
+        if isEnabled { onAdjust?(-1) }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()

@@ -148,6 +148,8 @@ interface IosPlayerScreen {
     /** 手机解不了，也没有别的办法：写着原因，给一个换播放器的按钮。 */
     fun unplayable(text: String)
 
+    fun clearPlaybackFailure()
+
     // 手势认出来以后
     val durationMs: Long
     val positionMs: Long

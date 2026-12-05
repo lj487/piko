@@ -10,22 +10,29 @@ import org.mozilla.javascript.Scriptable
  */
 class RhinoScriptEngine(private val limitMillis: Long = 60_000) : ScriptEngine {
     override fun open(): ScriptRunner {
-        val factory = Limited(limitMillis)
+        val factory = Limited()
         val scope = factory.call { cx -> cx.initStandardObjects().also { cx.evaluateString(it, SCRIPT_PRELUDE, "prelude", 1, null) } } as Scriptable
-        return ScriptRunner { code ->
-            factory.call { cx ->
-                (cx as Counted).deadline = System.currentTimeMillis() + limitMillis
-                val result = cx.evaluateString(scope, code, "plugin", 1, null)
-                if (result is CharSequence) result.toString() else null
-            } as String?
+        return ScriptRunner { code, budget ->
+            try {
+                factory.call { cx ->
+                    (cx as Counted).deadline = System.nanoTime() + minOf(budget, limitMillis) * 1_000_000
+                    val result = cx.evaluateString(scope, code, "plugin", 1, null)
+                    if (result is CharSequence) result.toString() else null
+                }
+            } catch (_: BudgetExceeded) {
+                throw ScriptTimeout()
+            }
         }
     }
 
+    // Rhino 只有收到 JVM Error 才会直接退出，不执行脚本自己的 finally。
+    private class BudgetExceeded : Error()
+
     private class Counted(factory: ContextFactory) : Context(factory) {
-        var deadline = Long.MAX_VALUE
+        var deadline: Long? = null
     }
 
-    private class Limited(private val limitMillis: Long) : ContextFactory() {
+    private class Limited : ContextFactory() {
         override fun makeContext(): Context = Counted(this).apply {
             languageVersion = Context.VERSION_ES6
             @Suppress("DEPRECATION")
@@ -34,7 +41,8 @@ class RhinoScriptEngine(private val limitMillis: Long = 60_000) : ScriptEngine {
         }
 
         override fun observeInstructionCount(cx: Context, instructionCount: Int) {
-            if (System.currentTimeMillis() > (cx as Counted).deadline) throw Error("script ran longer than $limitMillis ms")
+            val deadline = (cx as Counted).deadline ?: return
+            if (System.nanoTime() - deadline >= 0) throw BudgetExceeded()
         }
     }
 }

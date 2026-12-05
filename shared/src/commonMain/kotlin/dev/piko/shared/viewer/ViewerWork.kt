@@ -8,6 +8,7 @@ import dev.piko.shared.viewer.imports.ImportFolders
 import dev.piko.shared.viewer.imports.stemOf
 import dev.piko.shared.viewer.plugins.ClassifyItem
 import dev.piko.shared.viewer.plugins.PLUGIN_FOLDER
+import dev.piko.shared.viewer.plugins.installPluginFile
 import dev.piko.shared.viewer.plugins.pluginProblem
 import dev.piko.shared.viewer.plugins.readPluginFile
 import dev.piko.shared.viewer.plugins.PluginAction
@@ -61,7 +62,14 @@ interface ViewerFiles {
 private data class SavedPerformer(val name: String, val gender: String = "", val image: String = "")
 
 @Serializable
-private data class SavedCast(val at: Long, val cast: List<SavedPerformer> = emptyList())
+private data class SavedCast(
+    val at: Long,
+    val cast: List<SavedPerformer> = emptyList(),
+    // 旧版把查询错误也当成未命中。旧的空记录再查一次。
+    val confirmedMiss: Boolean = false,
+)
+
+private data class TpdbBatch(val checked: Int = 0, val matched: Int = 0)
 
 /**
  * 电脑不在时手机自己做的事：导入整理、新视频进人物，还有分出去的查重（[DuplicateWork]）、认脸（[FaceWork]）、
@@ -91,6 +99,7 @@ class ViewerWork(
 ) {
     private val cacheStore = cache
     private val turn = Mutex()
+    private val pluginWrites = Mutex()
     private var account = ""
     val catalog = DriveCatalog.of(client, cache, RepositoryTree(repository), now)
     private val context = WorkContext(kept, scope, client, repository, people, now, web, tools, catalog, onProblem)
@@ -104,7 +113,7 @@ class ViewerWork(
     val faces = FaceWork(context, faceKit, files, wantsFaces, { fresh }, { refresh() })
 
     /** 网盘 /_片库/插件 里的设置和脚本（见 plugins/Plugins.kt）。 */
-    val plugins = ViewerPlugins(kept, scripts, context.scope, object : PluginSource {
+    val plugins = ViewerPlugins(kept, scripts, object : PluginSource {
         override suspend fun list() = context.shelf.files(PLUGIN_FOLDER).orEmpty()
         override suspend fun read(file: FileStat) = context.shelf.read(file)
     }, now)
@@ -117,10 +126,37 @@ class ViewerWork(
     @Volatile
     private var fresh: List<FreshVideo> = emptyList()
     private val castLock = Mutex()
+    private val tpdbTurn = Mutex()
     private var casts: Map<String, SavedCast>? = null
 
-    fun setTpdbKey(value: String) {
-        secrets?.write(TPDB_KEY, value.trim())
+    fun setTpdbKey(value: String): Boolean {
+        val vault = secrets ?: return false
+        val key = value.trim()
+        vault.write(TPDB_KEY, key)
+        return vault.read(TPDB_KEY).orEmpty() == key
+    }
+
+    suspend fun queryTpdb(): String {
+        if (!tpdb.ready) return "请先保存 TPDB 密钥"
+        val owner = context.owner ?: return "请先登录网盘"
+        return try {
+            context.people.open(owner)
+            val index = indexedPeople()
+            val view = catalog.view(owner, fresh = 0)
+            val result = askTpdb(view, index, retryMisses = true)
+            if (owner == context.owner) show(index, view, peopleRules(index))
+            when {
+                result.checked == 0 -> "没有符合查询条件的欧美片"
+                result.matched == 0 -> "TPDB 查了 ${result.checked} 个视频，未匹配到出演者"
+                else -> "TPDB 查了 ${result.checked} 个视频，${result.matched} 个匹配到出演者"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TpdbFailure) {
+            e.message ?: "TPDB 查询失败"
+        } catch (e: Exception) {
+            "TPDB 查询失败：${context.reason(e)}"
+        }
     }
 
     suspend fun open(account: String) {
@@ -159,14 +195,14 @@ class ViewerWork(
     /** 有没有手机的“文件”选择器。 */
     val canPickFiles: Boolean get() = picker != null
 
-    /** 从手机的“文件”里挑种子，或者放着磁力链接的文字文件，可以多选，读成磁力链接。没挑为 null。 */
+    /** 从手机的“文件”多选种子或链接文本。没挑为 null。 */
     suspend fun pickLinks(): PickedLinks? {
         val picker = picker ?: return null
         val picked = picker.pick()
         if (picked.isEmpty()) return null
         return try {
             withContext(Dispatchers.Default) { readPickedLinks(picked) }.also {
-                PikoLog.i("ViewerWork", "Picked ${picked.size} files: ${it.magnets.size} magnets, ${it.bad.size} unreadable")
+                PikoLog.i("ViewerWork", "Picked ${picked.size} files: ${it.links.size} links, ${it.bad.size} unreadable")
             }
         } finally {
             picker.drop(picked)
@@ -193,24 +229,50 @@ class ViewerWork(
         val owner = context.owner ?: return
         plugins.refresh()
         try {
-            val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
+            val index = indexedPeople()
+            if (index == null && !tpdb.ready) return
             // 刚放好文件的要马上看到，不用刚列过的目录
             val view = if (atOnce) catalog.view(owner, fresh = 0) else catalog.view(owner)
-            val rules = context.rules()?.let(context::bookOf)
+            val rules = peopleRules(index)
             show(index, view, rules)
-            if (rules == null) return
-            var learned = false
-            for (code in unknownCodes(fresh, rules).filter { avbase.known(it) == null }.take(LOOKUPS)) {
-                val work = avbase.work(code) ?: break
-                learned = learned || work.found
+            var learned = try {
+                askTpdb(view, index).matched > 0
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                context.note(e)
+                false
             }
-            learned = askTpdb() || learned
+            if (rules != null) {
+                for (code in unknownCodes(fresh, rules).filter { avbase.known(it) == null }.take(LOOKUPS)) {
+                    val work = avbase.work(code) ?: break
+                    learned = learned || work.found
+                }
+            }
+            if (owner != context.owner) return
             if (learned) show(index, view, rules)
-            publish(index)
+            if (index != null && rules != null) publish(index)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             context.note(e)
+        }
+    }
+
+    private fun indexedPeople(): PeopleIndex? {
+        val state = context.people.state.value
+        return state.plain?.takeIf { state.fileName.isNotBlank() && !it.fromFolders }
+    }
+
+    private suspend fun peopleRules(index: PeopleIndex?): ImportRules? {
+        if (index == null) return null
+        return try {
+            context.rules()?.let(context::bookOf)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            context.note(e)
+            null
         }
     }
 
@@ -241,22 +303,31 @@ class ViewerWork(
     /** 没整理的视频在哪个文件夹；不知道为空串。 */
     fun unsortedPath(id: String): String = unsortedPaths[id].orEmpty()
 
-    private suspend fun show(index: PeopleIndex, view: CatalogView, rules: ImportRules?) {
+    private suspend fun show(index: PeopleIndex?, view: CatalogView, rules: ImportRules?) {
         val loose = view.unsorted(daysAgo(context.now(), ViewerTuning.config.unsortedDays))
         unsortedPaths = loose.associate { it.id to view.pathOf(it.parent).orEmpty() }
         unsortedRows.value = loose
+        val known = loadCasts()
+        val performers = { row: CatalogRow -> known[row.hash]?.cast?.map { it.name }?.ifEmpty { null } }
+        if (index == null) {
+            fresh = emptyList()
+            context.people.grow(local = { it.growingWestern(view, performers) }) { it }
+            return
+        }
         val codes = mutableMapOf<String, List<String>>()
         if (rules != null) {
             for (code in context.infoIn(view, rules).values.mapNotNull { it?.code }) {
                 if (code !in codes) avbase.known(code)?.takeIf { it.found }?.let { work -> codes[code] = work.actors.map { rules.data.names[it] ?: it } }
             }
         }
-        val known = loadCasts()
-        fresh = freshVideos(index, view, rules, { codes[it] }, { row -> known[row.hash]?.cast?.map { it.name }?.ifEmpty { null } }, assigned = classified(index, view, rules))
+        val assigned = classified(index, view, rules)
+        fresh = freshVideos(index, view, rules, { codes[it] }, performers, assigned)
         val dress = pictures.dressing(index, view)
         val found = fresh
         val recognised = view.videos.mapNotNull { (row, _) -> faces.recognised(row.hash).takeIf { it.isNotEmpty() }?.let { row to it } }
-        context.people.grow { plain -> dress(plain.present(view).growing(found).recognised(recognised)) }
+        context.people.grow(local = { it.growingWestern(view, performers, assigned.keys) }) { plain ->
+            dress(plain.present(view).growing(found).recognised(recognised))
+        }
     }
 
     /** 插件说的新视频归给谁；没有插件管这个为空。 */
@@ -307,9 +378,13 @@ class ViewerWork(
                     wrong += "$name（${why ?: "读不出来"}）"
                     continue
                 }
-                val old = cloud.list(folder).filter { !it.isFolder && it.name == name }.map { it.id }
-                if (old.isNotEmpty()) cloud.move(old, folders.ensure(PLUGIN_PENDING))
-                context.gate().permittingPlugin(folder, name, bytes.size.toLong(), gcidOf(bytes)) { context.repository().uploadBytes(folder, name, bytes).getOrThrow() }
+                pluginWrites.withLock {
+                    installPluginFile(cloud, folders, folder, name) { uploadName ->
+                        context.gate().permittingPlugin(folder, uploadName, bytes.size.toLong(), gcidOf(bytes)) {
+                            context.repository().uploadBytes(folder, uploadName, bytes).getOrThrow()
+                        }
+                    }
+                }
                 done += name
             }
             plugins.refresh(force = true)
@@ -331,21 +406,46 @@ class ViewerWork(
         casts ?: (cacheStore.read(CASTS)?.let { runCatching { JSON.decodeFromString(CAST_TABLE, it) }.getOrNull() }.orEmpty()).also { casts = it }
     }
 
-    /** 新来的欧美片去 TPDB 查。返回查到了没有。 */
-    private suspend fun askTpdb(): Boolean {
-        if (!tpdb.ready) return false
+    /** 不依赖人物索引和整理规则。手动查时把新文件排在重试的文件前面。 */
+    private suspend fun askTpdb(view: CatalogView, index: PeopleIndex?, retryMisses: Boolean = false): TpdbBatch = tpdbTurn.withLock {
+        if (!tpdb.ready) return@withLock TpdbBatch()
         val known = loadCasts()
-        val todo = fresh.filter { it.kind == PersonKind.WESTERN && it.row.hash.isNotEmpty() && (known[it.row.hash]?.let { c -> c.cast.isEmpty() && context.now() - c.at > TPDB_RETRY } ?: true) }.take(LOOKUPS)
+        val from = if (retryMisses) null else index?.let { dayBefore(it.updated) }
+        val now = context.now()
+        val todo = view.westernWithoutCast(index)
+            .map { it.first }
+            .filter { from == null || it.created.take(10) >= from }
+            .filter { row ->
+                val prior = known[row.hash]
+                prior == null || (prior.cast.isEmpty() && (retryMisses || !prior.confirmedMiss || now - prior.at > TPDB_RETRY))
+            }
+            .sortedWith(compareBy<CatalogRow> { known[it.hash]?.at ?: Long.MIN_VALUE }.thenByDescending { it.created })
+            .distinctBy { it.hash }
+            .take(LOOKUPS)
+            .toList()
+        if (todo.isEmpty()) return@withLock TpdbBatch()
         val prints = mutableMapOf<String, String>()
-        for (video in todo) fingerprint(video.row)?.let { prints[video.row.hash] = it }
-        if (prints.isEmpty()) return false
+        for (row in todo) {
+            try {
+                fingerprint(row)?.let { prints[row.hash] = it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 个别视频读不到指纹，继续查其他视频。
+            }
+        }
+        if (prints.isEmpty()) throw TpdbFailure("没能读取待查视频的文件指纹")
         val found = tpdb.byHash(prints.values.toList())
         castLock.withLock {
-            val next = casts.orEmpty() + prints.map { (hash, print) -> hash to SavedCast(context.now(), found[print].orEmpty().map { SavedPerformer(it.name, it.gender, it.image) }) }
+            val at = context.now()
+            val next = casts.orEmpty() + prints.mapValues { (_, print) ->
+                val cast = found[print].orEmpty().map { SavedPerformer(it.name, it.gender, it.image) }
+                SavedCast(at, cast, confirmedMiss = cast.isEmpty())
+            }
             casts = next
             cacheStore.write(CASTS, JSON.encodeToString(CAST_TABLE, next))
         }
-        return found.isNotEmpty()
+        TpdbBatch(prints.size, prints.values.count { it in found })
     }
 
     private suspend fun fingerprint(row: CatalogRow): String? {

@@ -43,32 +43,30 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private let titleLabel = UILabel()
     private let bar = SeekBar()
     private let elapsed = UILabel()
-    private let remaining = UIButton(type: .custom)
-    private let line = UIStackView()
+    private let remaining = TouchButton(type: .custom)
+    private let line = PassStack()
     private let closeButton = GlassButton()
     private let unlockButton = GlassButton()
     private let transport = TransportControls()
     private let listButton = UIButton(type: .custom)
     private let pipButton = UIButton(type: .custom)
     private let lockButton = UIButton(type: .custom)
-    private let holdButton = UIButton(type: .custom)
     private let subtitleButton = UIButton(type: .custom)
     private let speedButton = UIButton(type: .custom)
     private let qualityButton = UIButton(type: .custom)
-    private let shapeButton = UIButton(type: .custom)
     private let turnButton = UIButton(type: .custom)
     private let moreButton = UIButton(type: .custom)
     private let route = AVRoutePickerView()
     private lazy var outputs = ControlGroup([listButton, route, pipButton])
-    private lazy var leftGroup = ControlGroup([lockButton, holdButton, subtitleButton])
-    private lazy var rightGroup = ControlGroup([qualityButton, speedButton, shapeButton, turnButton, moreButton])
+    private lazy var leftGroup = ControlGroup([lockButton, subtitleButton])
+    private lazy var rightGroup = ControlGroup([qualityButton, speedButton, turnButton, moreButton])
     private var lineInRow: [NSLayoutConstraint] = []
     private var lineAboveRow: [NSLayoutConstraint] = []
     private var lineIsAbove: Bool?
 
     private var chromeShown = true
     private var locked = false
-    private var held = false
+    private var orientationMode: Int32 = 0
     /// 这个片子手机解不了，说明写着。
     private var stuck = false
     private var shownLandscape: Bool?
@@ -159,8 +157,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         bar.isEnabled = false
         bar.value = 0
         bar.buffered = 0
+        bar.accessibilityValue = nil
         elapsed.text = "--:--"
         remaining.setTitle("--:--", for: .normal)
+        remaining.accessibilityValue = nil
         showWaiting(true)
         showChrome(true)
     }
@@ -184,12 +184,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         transport.showEnds(host.hasPrevious || host.hasNext)
         transport.previous.isEnabled = host.hasPrevious
         transport.following.isEnabled = host.hasNext
-        listButton.isEnabled = host.queueCount > 1
+        listButton.isHidden = host.queueCount <= 1
         let skip = Int(host.skipSeconds)
         transport.back.setImage(Self.skipImage("gobackward", skip), for: .normal)
         transport.forward.setImage(Self.skipImage("goforward", skip), for: .normal)
         speedButton.setTitle(Self.speedText(speed), for: .normal)
+        speedButton.accessibilityValue = Self.speedText(speed)
         qualityButton.setTitle(host.qualityName, for: .normal)
+        qualityButton.accessibilityValue = host.qualityName
         (panel?.content as? QueueView)?.reload()
         showState()
     }
@@ -214,6 +216,11 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         retry.setTitle("用别的播放器打开", for: .normal)
         retry.isHidden = false
         showChrome(true)
+    }
+
+    func clearPlaybackFailure() {
+        stuck = false
+        showState()
     }
 
     var durationMs: Int64 {
@@ -368,9 +375,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     /// 窄的时候进度条自己一行，在按钮上面；宽的时候放在两组按钮中间。
     private func placeLine() {
-        let above = view.bounds.width < 600
-        // 窄的时候放不下，画面比例在“更多”里
-        shapeButton.isHidden = above
+        let insets = view.safeAreaInsets
+        let usable = view.bounds.width - max(16, insets.left) - max(16, insets.right)
+        turnButton.isHidden = usable < 288
+        let above = usable < 540
         guard above != lineIsAbove else { return }
         lineIsAbove = above
         NSLayoutConstraint.deactivate(above ? lineInRow : lineAboveRow)
@@ -394,8 +402,12 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         route.prioritizesVideoDevices = true
         route.accessibilityLabel = "投屏"
         titleLabel.textColor = .white
-        titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
-        titleLabel.lineBreakMode = .byTruncatingMiddle
+        titleLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+            for: .systemFont(ofSize: 15, weight: .semibold), maximumPointSize: 21
+        )
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.layer.shadowColor = UIColor.black.cgColor
         titleLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
         titleLabel.layer.shadowRadius = 3
@@ -404,10 +416,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let top = PassStack(arrangedSubviews: [closeButton, titleLabel, outputs])
         top.alignment = .center
-        top.spacing = 12
+        top.spacing = 10
 
         setUp(lockButton, "lock.open", 17, "锁住屏幕") { [weak self] in self?.toggleLock() }
-        setUp(holdButton, "lock.rotation", 18, "固定方向") { [weak self] in self?.toggleHold() }
         setUp(subtitleButton, "captions.bubble", 17, "字幕和声音", menu: { [weak self] in self?.subtitleMenu() ?? [] })
         setUp(speedButton, nil, 14, "倍速") { [weak self] in self?.openSpeed() }
         speedButton.titleLabel?.adjustsFontSizeToFitWidth = true
@@ -422,34 +433,40 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             host.loadQualities(reply: Reply { [weak self] ok in done(self?.qualityMenu(known: ok) ?? []) })
         }])
         qualityButton.addAction(UIAction { [weak self] _ in self?.keepChrome(10) }, for: .menuActionTriggered)
-        setUp(shapeButton, "aspectratio", 17, "画面比例", menu: { [weak self] in self?.shapeMenu() ?? [] })
         setUp(turnButton, "rotate.right", 18, "转成横屏") { [weak self] in self?.turn() }
-        turnButton.menu = UIMenu(title: "", children: [
-            UIAction(title: "跟着手机转", image: UIImage(systemName: "iphone")) { [weak self] _ in self?.orient(0) },
-            UIAction(title: "横屏", image: UIImage(systemName: "rectangle")) { [weak self] _ in self?.orient(1) },
-            UIAction(title: "竖屏", image: UIImage(systemName: "rectangle.portrait")) { [weak self] _ in self?.orient(2) },
-        ])
         setUp(moreButton, "ellipsis", 18, "更多", menu: { [weak self] in self?.moreMenu() ?? [] })
 
         for label in [elapsed, remaining.titleLabel].compactMap({ $0 }) {
             label.textColor = .white
-            label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+            label.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
         }
         elapsed.text = "--:--"
         elapsed.setContentCompressionResistancePriority(.required, for: .horizontal)
         elapsed.setContentHuggingPriority(.required, for: .horizontal)
+        elapsed.isAccessibilityElement = false
         remaining.setTitle("--:--", for: .normal)
-        remaining.setTitleColor(.white, for: .normal)
-        remaining.accessibilityLabel = "总长或还剩多久"
+        remaining.setTitleColor(UIColor.white.withAlphaComponent(0.85), for: .normal)
+        remaining.accessibilityLabel = "总时长"
+        remaining.accessibilityHint = "切换总时长和剩余时间"
         remaining.setContentCompressionResistancePriority(.required, for: .horizontal)
         remaining.setContentHuggingPriority(.required, for: .horizontal)
+        remaining.outset = 8
+        remaining.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        remaining.heightAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
+        remaining.contentHorizontalAlignment = .trailing
         remaining.addAction(UIAction { [weak self] _ in self?.switchRemaining() }, for: .touchUpInside)
         bar.onBegin = { [weak self] in self?.barBegan() }
         bar.onMove = { [weak self] value in self?.barMoved(value) }
         bar.onEnd = { [weak self] value in self?.barEnded(value) }
-        for part in [elapsed, bar, remaining] as [UIView] { line.addArrangedSubview(part) }
-        line.alignment = .center
-        line.spacing = 10
+        bar.onAdjust = { [weak self] direction in
+            self?.skip(direction)
+            self?.keepChrome()
+        }
+        let clocks = PassStack(arrangedSubviews: [elapsed, PassView(), remaining])
+        clocks.semanticContentAttribute = .forceLeftToRight
+        line.axis = .vertical
+        line.addArrangedSubview(clocks)
+        line.addArrangedSubview(bar)
 
         for part in [top, line, leftGroup, rightGroup] as [UIView] {
             part.translatesAutoresizingMaskIntoConstraints = false
@@ -466,12 +483,12 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         lineInRow = [
             line.leadingAnchor.constraint(equalTo: leftGroup.trailingAnchor, constant: 14),
             line.trailingAnchor.constraint(equalTo: rightGroup.leadingAnchor, constant: -14),
-            line.centerYAnchor.constraint(equalTo: leftGroup.centerYAnchor),
+            line.bottomAnchor.constraint(equalTo: leftGroup.bottomAnchor),
         ]
         lineAboveRow = [
             line.leadingAnchor.constraint(equalTo: area.leadingAnchor, constant: 4),
             line.trailingAnchor.constraint(equalTo: area.trailingAnchor, constant: -4),
-            line.bottomAnchor.constraint(equalTo: leftGroup.topAnchor, constant: -8),
+            line.bottomAnchor.constraint(equalTo: leftGroup.topAnchor, constant: -4),
         ]
         NSLayoutConstraint.activate([
             leading, trailing, low,
@@ -491,7 +508,6 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             rightGroup.trailingAnchor.constraint(equalTo: area.trailingAnchor),
             rightGroup.centerYAnchor.constraint(equalTo: leftGroup.centerYAnchor),
             rightGroup.leadingAnchor.constraint(greaterThanOrEqualTo: leftGroup.trailingAnchor, constant: 8),
-            line.heightAnchor.constraint(equalToConstant: 40),
             topShade.topAnchor.constraint(equalTo: chrome.topAnchor),
             topShade.leadingAnchor.constraint(equalTo: chrome.leadingAnchor),
             topShade.trailingAnchor.constraint(equalTo: chrome.trailingAnchor),
@@ -778,6 +794,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             if player.rate > 0, !fastOn { player.rate = speed }
         }
         speedButton.setTitle(Self.speedText(speed), for: .normal)
+        speedButton.accessibilityValue = Self.speedText(speed)
     }
 
     private func use(_ value: AVLayerVideoGravity) {
@@ -856,6 +873,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate || item == nil || item?.status == .unknown
         let going = player.timeControlStatus != .paused
         transport.play.setImage(Self.symbol(going ? "pause.fill" : "play.fill", 28), for: .normal)
+        transport.play.accessibilityLabel = going ? "暂停" : "播放"
         showWaiting(waiting && !failed)
         if failed, !stuck {
             notice.text = "放不了这个视频"
@@ -886,9 +904,11 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let length = duration
         let left = UserDefaults.standard.bool(forKey: Self.remainingKey)
         let end = length.map { left ? "-" + Self.timeText(max(0, $0 - position)) : Self.timeText($0) } ?? "--:--"
+        remaining.accessibilityLabel = left ? "剩余时间" : "总时长"
         if remaining.title(for: .normal) != end {
             UIView.performWithoutAnimation {
                 remaining.setTitle(end, for: .normal)
+                remaining.accessibilityValue = end
                 remaining.layoutIfNeeded()
             }
         }
@@ -897,7 +917,11 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             bar.buffered = CGFloat(bufferedEnd / length)
             if !scrubbing { bar.value = CGFloat(position / length) }
         }
-        if !scrubbing { elapsed.text = Self.timeText(position) }
+        if !scrubbing {
+            let time = Self.timeText(position)
+            elapsed.text = time
+            bar.accessibilityValue = length.map { "\(time)，共 \(Self.timeText($0))" } ?? time
+        }
     }
 
     private var bufferedEnd: Double {
@@ -985,10 +1009,19 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 self?.host?.changeGesture(index: index, on: !on)
             }
         })
-        let style = UIAction(title: "字幕样式", image: UIImage(systemName: "textformat.size")) { [weak self] _ in self?.openStyle() }
         let shape = UIMenu(title: "画面比例", image: UIImage(systemName: "aspectratio"), children: shapeMenu())
+        let orientations: [(Int32, String, String)] = [
+            (0, "跟随手机", "iphone"),
+            (1, "固定横屏", "rectangle"),
+            (2, "固定竖屏", "rectangle.portrait"),
+        ]
+        let direction = UIMenu(title: "屏幕方向", image: UIImage(systemName: "rotate.right"), children: orientations.map { mode, name, symbol in
+            UIAction(title: name, image: UIImage(systemName: symbol), state: orientationMode == mode ? .on : .off) { [weak self] _ in
+                self?.orient(mode)
+            }
+        })
         let system = UIAction(title: "这个用系统播放器放", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.host?.useSystemPlayer() }
-        return [shape, gestures, style, system]
+        return [direction, shape, gestures, system]
     }
 
     private func qualityMenu(known: Bool) -> [UIMenuElement] {
@@ -1084,26 +1117,91 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         var size = Float(host.subtitleSize)
         var place = Float(host.subtitlePosition)
         var shade = Float(host.subtitleShade)
-        var delay = Float(host.subtitleDelayMs) / 1000
+        var delay = host.subtitleDelayMs
         let apply: () -> Void = { [weak self] in
-            self?.host?.changeSubtitles(size: Int32(size), position: Int32(place), shade: Int32(shade), delayMs: Int32((delay * 1000).rounded()))
+            self?.host?.changeSubtitles(size: Int32(size), position: Int32(place), shade: Int32(shade), delayMs: delay)
         }
         let rows = [
             SliderRow("大小", low: 20, high: 72, step: 2, value: size, text: { "\(Int($0))" }) { size = $0; apply() },
             SliderRow("位置", low: 0, high: 100, step: 2, value: place, text: { $0 >= 100 ? "最下" : ($0 <= 0 ? "最上" : "\(Int($0))") }) { place = $0; apply() },
             SliderRow("底色", low: 0, high: 100, step: 5, value: shade, text: { $0 <= 0 ? "没有" : "\(Int(max(10, $0)))%" }) { shade = $0; apply() },
-            SliderRow("早晚", low: -10, high: 10, step: 0.1, value: delay, text: { abs($0) < 0.05 ? "不动" : String(format: $0 > 0 ? "晚 %.1f 秒" : "早 %.1f 秒", abs($0)) }) { delay = $0; apply() },
         ]
+        let timing = UIButton(type: .system)
+        timing.contentHorizontalAlignment = .fill
+        timing.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        var timingStyle = UIButton.Configuration.tinted()
+        timingStyle.title = "字幕时间偏移"
+        timingStyle.titleAlignment = .leading
+        timingStyle.baseForegroundColor = .white
+        timingStyle.baseBackgroundColor = .white
+        timingStyle.cornerStyle = .medium
+        timingStyle.image = Self.symbol("chevron.right", 11)
+        timingStyle.imagePlacement = .trailing
+        timingStyle.imagePadding = 10
+        timingStyle.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
+        func showDelay(_ button: UIButton) {
+            var configuration = timingStyle
+            let sign = delay > 0 ? "+" : ""
+            configuration.subtitle = "\(sign)\(Self.subtitleSeconds(delay)) 秒"
+            button.configuration = configuration
+        }
+        showDelay(timing)
+        timing.addAction(UIAction { [weak self, weak timing] _ in
+            self?.editSubtitleDelay(delay) { [weak timing] value in
+                guard let timing else { return }
+                delay = value
+                apply()
+                showDelay(timing)
+            }
+        }, for: .touchUpInside)
         let note = UILabel()
-        note.text = "只管外挂字幕；早晚只对这一次有效"
+        note.text = "只影响外挂字幕，时间偏移仅在本次播放有效"
         note.textColor = UIColor.white.withAlphaComponent(0.6)
         note.font = .systemFont(ofSize: 12)
-        showPanel("字幕样式", Self.column((rows as [UIView]) + [note]), reset: { [weak self] in
+        note.numberOfLines = 0
+        showPanel("字幕样式", Self.column([timing] + (rows as [UIView]) + [note]), reset: { [weak self] in
             self?.host?.resetSubtitles()
             // 和 SubtitleStylePrefs 的默认值一样
             (size, place, shade, delay) = (38, 100, 0, 0)
-            for (row, value) in zip(rows, [size, place, shade, delay]) { row.set(value) }
+            for (row, value) in zip(rows, [size, place, shade]) { row.set(value) }
+            showDelay(timing)
         })
+    }
+
+    private func editSubtitleDelay(_ delay: Int32, apply: @escaping (Int32) -> Void) {
+        let alert = UIAlertController(
+            title: "字幕时间偏移（秒）",
+            message: "输入 −10 到 10 秒。负数提前，正数延后，0 恢复原时间。",
+            preferredStyle: .alert
+        )
+        alert.addTextField {
+            $0.keyboardType = .numbersAndPunctuation
+            $0.clearButtonMode = .whileEditing
+            $0.text = Self.subtitleSeconds(delay)
+        }
+        guard let field = alert.textFields?.first else { return }
+        let confirm = UIAlertAction(title: "应用", style: .default) { _ in
+            if let value = Self.subtitleDelayValue(field.text) { apply(value) }
+        }
+        confirm.isEnabled = Self.subtitleDelayValue(field.text) != nil
+        field.addAction(UIAction { [weak field, weak confirm] _ in
+            confirm?.isEnabled = Self.subtitleDelayValue(field?.text) != nil
+        }, for: .editingChanged)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(confirm)
+        present(alert, animated: true)
+    }
+
+    private static func subtitleSeconds(_ delay: Int32) -> String {
+        (Double(delay) / 1000).formatted(.number.locale(Locale(identifier: "en_US_POSIX")).precision(.fractionLength(0...3)))
+    }
+
+    private static func subtitleDelayValue(_ input: String?) -> Int32? {
+        let text = input?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
+            .replacingOccurrences(of: "−", with: "-")
+        guard let text, let seconds = Double(text), (-10.0...10.0).contains(seconds) else { return nil }
+        return Int32((seconds * 1000).rounded())
     }
 
     private func openQueue() {
@@ -1127,17 +1225,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         orient(landscape ? 2 : 1)
     }
 
-    /// 固定在现在这个方向，再按一下又跟着手机转。
-    private func toggleHold() {
-        orient(held ? 0 : (landscape ? 1 : 2))
-        hud.show(held ? "方向固定了" : "跟着手机转", symbol: held ? "lock.rotation" : "iphone")
-        hud.hide(after: 0.8)
-    }
-
     private func orient(_ mode: Int32) {
-        held = mode != 0
-        holdButton.tintColor = held ? .systemYellow : .white
-        holdButton.accessibilityLabel = held ? "跟着手机转" : "固定方向"
+        orientationMode = mode
+        turnButton.tintColor = mode == 0 ? .white : .systemYellow
+        turnButton.accessibilityValue = mode == 0 ? "跟随手机" : "已固定方向"
         host?.step(word: "转屏")
         host?.orient(mode: mode)
         // 上面那一步要等一轮才改好。全屏盖着时外层界面不在窗口里，它发的转屏请求到不了，这里自己发

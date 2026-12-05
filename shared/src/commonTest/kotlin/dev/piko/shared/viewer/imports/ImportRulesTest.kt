@@ -89,7 +89,7 @@ internal fun differences(fixture: String): List<String> {
     for (each in root.getValue("subs").jsonArray) same("sub $each", each.jsonArray[2].text(), rules.subtitleLanguage(each.jsonArray[0].text()!!, each.jsonArray[1].text()!!))
     for (each in root.getValue("prefix").jsonArray) same("prefix $each", each.jsonArray[2].text(), rules.prefixed(each.jsonArray[0].text()!!, each.jsonArray[1].texts()))
     for (each in root.getValue("magnets").jsonArray) {
-        val found = findMagnets(each.jsonArray[0].text()!!)
+        val found = findImportLinks(each.jsonArray[0].text()!!)
         same("magnets $each", each.jsonArray[1].texts(), found)
         same("hash $each", each.jsonArray[2].texts(), found.map(::magnetHash))
     }

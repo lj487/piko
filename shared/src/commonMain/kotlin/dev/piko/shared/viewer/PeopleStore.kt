@@ -53,14 +53,16 @@ class PeopleStore(
     private var pending: List<PeopleEdit> = emptyList()
     private var gone: Set<String> = emptySet()
     private var grow: (PeopleIndex) -> PeopleIndex = { it }
+    private var displayOnly: (PeopleIndex) -> PeopleIndex = { it }
     private val checkedVideos = mutableMapOf<String, Long>()
 
     private fun shown(plain: PeopleIndex?, fileName: String, checkedAt: Long, refreshing: Boolean = false, problem: LoadProblem? = null) =
-        PeopleState(plain?.let(grow)?.with(pending)?.without(gone), fileName, checkedAt, refreshing, problem, plain)
+        PeopleState(plain?.let(grow)?.let(displayOnly)?.with(pending)?.without(gone), fileName, checkedAt, refreshing, problem, plain)
 
-    /** 索引写成以后新来的视频：照着加上去再显示。 */
-    suspend fun grow(how: (PeopleIndex) -> PeopleIndex) = turn.withLock {
+    /** 索引写成以后新来的视频加上去显示。[local] 只作用于显示，不进手机写回网盘的索引。 */
+    suspend fun grow(local: (PeopleIndex) -> PeopleIndex = { it }, how: (PeopleIndex) -> PeopleIndex) = turn.withLock {
         grow = how
+        displayOnly = local
         states.value = states.value.run { shown(plain, fileName, checkedAt, refreshing, problem) }
     }
 
@@ -120,6 +122,7 @@ class PeopleStore(
         if (account != this.account) {
             this.account = account
             grow = { it }
+            displayOnly = { it }
             states.value = cached(account) ?: PeopleState()
             covers.value = cache.read(coversKey(account))?.let(::parseCovers).orEmpty()
             coversFor = null

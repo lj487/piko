@@ -420,10 +420,21 @@ internal fun SavingSettingsSection(
             SettingsGroup(null) {
                 if (matchClipboard) {
                     val detectClipboard by sessionManager.autoDetectClipboardLinksFlow.collectAsStateWithLifecycle(initialValue = false)
+                    val sharesOnly = ViewerMode.data?.work != null
                     SettingsSwitchRow(
                         icon = Icons.Outlined.ContentPaste,
-                        title = tr("自动检测剪贴板链接", "Detect clipboard links", "クリップボードのリンクを検出", "클립보드 링크 자동 감지", "自動偵測剪貼簿連結"),
-                        supporting = tr(
+                        title = if (sharesOnly) {
+                            tr("自动检测剪贴板分享链接", "Detect copied share links", "コピーした共有リンクを検出", "복사한 공유 링크 감지", "自動偵測剪貼簿分享連結")
+                        } else {
+                            tr("自动检测剪贴板链接", "Detect clipboard links", "クリップボードのリンクを検出", "클립보드 링크 자동 감지", "自動偵測剪貼簿連結")
+                        },
+                        supporting = if (sharesOnly) tr(
+                            "应用在前台且视频未播放时，提示解析复制的 PikPak 分享链接",
+                            "Offer to resolve copied PikPak share links in the foreground while video isn't playing",
+                            "前面で動画を再生していないときにコピーした PikPak 共有リンクを検出します",
+                            "앱이 전면에 있고 동영상을 재생하지 않을 때 복사한 PikPak 공유 링크를 감지합니다",
+                            "應用在前台且影片未播放時，提示解析複製的 PikPak 分享連結",
+                        ) else tr(
                             "回到前台时提示磁力或 PikPak 分享链接，确认后解析",
                             "Offer to open magnet or PikPak share links when returning to Piko",
                             "復帰時にマグネットやPikPak共有リンクを検出し、確認後に解析",

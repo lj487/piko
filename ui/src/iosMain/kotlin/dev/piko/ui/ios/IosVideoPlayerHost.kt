@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.ComposeUIViewController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.data.auth.AppLanguage
+import dev.piko.data.repository.isPlayableAudio
 import dev.piko.data.repository.isPlayableVideo
 import dev.piko.shared.i18n.PikoLocale
 import dev.piko.shared.i18n.tr
@@ -19,7 +20,9 @@ import dev.piko.shared.log.logFile
 import dev.piko.shared.media.IosAvPlayerMediaBridge
 import dev.piko.shared.media.ORIGINAL_QUALITY
 import dev.piko.shared.media.PlayableMediaInfo
+import dev.piko.shared.media.PlayableMediaKind
 import dev.piko.shared.media.PreparedPlayback
+import dev.piko.shared.media.UnreadableTranscodeException
 import dev.piko.shared.media.WrappedAvPlayerUrl
 import dev.piko.shared.media.transcodeName
 import dev.piko.shared.media.player.ExternalSubtitle
@@ -36,6 +39,7 @@ import dev.piko.shared.viewer.QUALITIES
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.media.player.PlayerGestureConfig
 import dev.piko.shared.viewer.player.BlackWatch
+import dev.piko.shared.viewer.player.ConnectionWatch
 import dev.piko.shared.viewer.player.DirectMemory
 import dev.piko.shared.viewer.player.DirectWatch
 import dev.piko.shared.viewer.player.NetKind
@@ -46,6 +50,7 @@ import dev.piko.shared.viewer.player.SpeedMeter
 import dev.piko.shared.viewer.player.TapZone
 import dev.piko.shared.viewer.player.Transcode
 import dev.piko.shared.viewer.player.transcodes
+import dev.piko.shared.viewer.player.recoveryTranscodes
 import dev.piko.shared.viewer.player.TouchLevel
 import dev.piko.shared.viewer.player.TouchTick
 import dev.piko.ui.components.resolveThumbnailModelForClarity
@@ -72,23 +77,29 @@ import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.getFile
 import io.github.nihildigit.pikpak.withApiPriority
+import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import platform.AVFoundation.*
 import platform.AVKit.AVPlayerViewController
 import platform.AVKit.AVPlayerViewControllerDelegateProtocol
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMake
+import platform.CoreMedia.kCMTimeZero
 import platform.Foundation.NSBundle
 import platform.Foundation.NSError
 import platform.Foundation.NSNotificationCenter
@@ -117,6 +128,7 @@ fun iosVideoPlayerHost(
         isClipFeedOpen = session::isClipFeedOpen,
         closeClipFeed = session::closeClipFeed,
         hasActivePlayer = session::isActive,
+        isVideoPlaying = session::isVideoPlaying,
     )
 }
 
@@ -171,15 +183,18 @@ private class PlayerSession(
     private var startMark: TimeSource.Monotonic.ValueTimeMark? = null
 
     /** 取过的网盘下载链接：放着这一个时把下一个的先取好，十分钟内直接用。只在主线程用。 */
-    private val links = HashMap<String, Pair<NSURL, TimeSource.Monotonic.ValueTimeMark>>()
+    private val links = HashMap<Pair<String, String>, Pair<NSURL, TimeSource.Monotonic.ValueTimeMark>>()
 
-    /** 原画没有画面、换过转码了。 */
-    private var transcodeTried: Boolean = false
+    private val failedQualities = mutableSetOf<String>()
+    private var recoveryAttempts = 0
+    private var directLinkRefreshed = false
+    private var checkingQuality = false
 
     /** 正在放的那一档的名字，原画为空；这个视频有哪几档，没问过为 null。 */
     private var quality: String = ""
     private var qualities: List<Transcode>? = null
     private var qualityJob: Job? = null
+    private val qualityTurn = Mutex()
     private val speed = SpeedMeter()
     private val started = TimeSource.Monotonic.markNow()
     private var activeDurationMs: Long = 0L
@@ -214,6 +229,9 @@ private class PlayerSession(
     /** 还没放起来时该从哪里开始，换地址时用。 */
     private var startHintMs: Long = 0L
     private var playAfterSeek: Boolean = true
+    private var playAfterSeekRate: Float = 1f
+    private var lastPlaybackRate = 1f
+    private var lastPlaybackPosition = 0L
 
     // 独立弹出信息流状态（iPad/宽屏从信息流顶栏点击「在独立窗口播放」时以全屏模态页呈现）
     private var clipFeedOpenState by mutableStateOf(false)
@@ -228,6 +246,10 @@ private class PlayerSession(
     }
 
     fun isActive(): Boolean = showing != null || preparing?.isActive == true
+
+    fun isVideoPlaying(): Boolean =
+        preparing?.isActive == true ||
+            showing?.player?.let { it.timeControlStatus != AVPlayerTimeControlStatusPaused } == true
 
     fun isClipFeedOpen(): Boolean = clipFeedOpenState
 
@@ -398,9 +420,16 @@ private class PlayerSession(
         directJudged = false
         qualityJob?.cancel()
         qualityJob = null
+        failedQualities.clear()
+        recoveryAttempts = 0
+        directLinkRefreshed = false
+        checkingQuality = false
         quality = ""
         qualities = null
         playAfterSeek = true
+        playAfterSeekRate = 1f
+        lastPlaybackRate = 1f
+        lastPlaybackPosition = 0L
         subtitleOverlay?.dispose()
         IosPlaying.on = false
         subtitleOverlay = null
@@ -555,15 +584,41 @@ private class PlayerSession(
                 } else if (quick != null) {
                     quick
                 } else {
-                    val result = services.mediaRepository.preparePlayback(request.fileId, defaultMaxHeight = most)
-                        .logFailure(TAG, "Failed to prepare playback for $targetLog")
-                    prepared = result.getOrNull()
+                    val result = withTimeoutOrNull(QUALITY_TIMEOUT_MS) {
+                        services.mediaRepository.preparePlayback(request.fileId, defaultMaxHeight = most)
+                            .logFailure(TAG, "Failed to prepare playback for $targetLog")
+                            .also { prepared = it.getOrNull() }
+                    }
+                    if (result == null) {
+                        cloudPosJob?.cancel()
+                        if (ticket == generation && account == services.clientManager.currentClient.value?.account) fail(connectionTimeoutText())
+                        return@launch
+                    }
+                    val first = prepared
+                    if ((first?.info?.kind == PlayableMediaKind.Video && first.sourceUrl() == null) ||
+                        result.exceptionOrNull() is UnreadableTranscodeException
+                    ) {
+                        // 取到媒体资料却没有可读的播放地址，按原上限找备用转码。
+                        val available = withTimeoutOrNull(QUALITY_TIMEOUT_MS) { knownQualities(request.fileId) }.orEmpty()
+                        first?.info?.transcodeName?.let(failedQualities::add)
+                        for (name in recoveryTranscodes(available, most, failedQualities, 2)) {
+                            if (ticket != generation || account != services.clientManager.currentClient.value?.account) break
+                            failedQualities += name
+                            recoveryAttempts++
+                            val alternate = prepareExactQuality(request.fileId, name, explicitStart ?: localSaved ?: 0L)
+                            if (alternate != null) {
+                                prepared?.close()
+                                prepared = alternate
+                                break
+                            }
+                        }
+                    }
                     if (ticket != generation || account != services.clientManager.currentClient.value?.account) {
                         cloudPosJob?.cancel()
                         return@launch
                     }
                     // Audio files and unindexed videos without a GCID bypass the loopback proxy and expose a direct CDN URL.
-                    val rawUrl = (prepared?.proxyUrl ?: prepared?.info?.currentUrl)?.takeIf { it.isNotBlank() }
+                    val rawUrl = prepared?.sourceUrl()
                     if (rawUrl == null) {
                         cloudPosJob?.cancel()
                         if (result.isSuccess) {
@@ -679,7 +734,6 @@ private class PlayerSession(
                 activeTitle = request.fileName
                 activeRequest = request
                 everPlayed = false
-                transcodeTried = false
                 quality = playback?.info?.transcodeName.orEmpty()
                 speed.reset()
                 activeDurationMs = (playback?.info?.durationSeconds ?: knownSeconds(request)) * 1_000L
@@ -708,7 +762,7 @@ private class PlayerSession(
                     title = request.fileName.substringBeforeLast('.').ifBlank { request.fileName },
                     artworkUrl = artworkUrl(request.fileId),
                 )
-                attachSubtitles(next, item, request.fileId, ticket)
+                attachSubtitles(next, request.fileId, ticket)
                 monitorJob = scope.launch {
                     monitorPlaybackLoop(next, item, ticket, targetLog)
                 }
@@ -741,12 +795,13 @@ private class PlayerSession(
     /** 下载链接比完整的播放信息取得快，分到的节点也稳。取不到、太慢为 null，照原来的办法。 */
     private suspend fun quickLink(client: PikPakClient?, request: VideoPlayerRequest): NSURL? {
         if (client == null || request.fileId.isBlank() || !maySkipProxy(request.fileName)) return null
-        links[request.fileId]?.let { (url, at) -> if (at.elapsedNow().inWholeMilliseconds < LINK_KEEP_MS) return url }
+        val key = client.account to request.fileId
+        links[key]?.let { (url, at) -> if (at.elapsedNow().inWholeMilliseconds < LINK_KEEP_MS) return url }
         return try {
             withTimeoutOrNull(QUICK_LINK_MS) {
                 withApiPriority(ApiRequestPriority.INTERACTIVE) { client.getFile(request.fileId, "FETCH").downloadUrl }
             }?.takeIf { it.startsWith("https://") }?.let { NSURL.URLWithString(it) }
-                ?.also { links[request.fileId] = it to TimeSource.Monotonic.markNow() }
+                ?.also { links[key] = it to TimeSource.Monotonic.markNow() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -932,7 +987,6 @@ private class PlayerSession(
      */
     private fun attachSubtitles(
         current: Showing,
-        item: AVPlayerItem,
         fileId: String,
         ticket: Long,
     ) {
@@ -965,7 +1019,7 @@ private class PlayerSession(
                         surface = current.own?.let(::OwnSubtitleSurface) ?: SystemSubtitleSurface(current.system ?: return@launch),
                         player = current.player,
                         stylePrefs = services.preferences.currentSnapshot.subtitleStyle,
-                        onExternalShown = { if (subtitlesAutoSelected) hideEmbeddedSubtitle(item) },
+                        onExternalShown = { if (subtitlesAutoSelected) current.player.currentItem?.let(::hideEmbeddedSubtitle) },
                     ).also { subtitleOverlay = it }
                     overlay.add(if (isChineseSubtitle(label, null)) tr("中文", "Chinese", "中国語", "중국어", "中文") + " · $label" else label.ifBlank { tr("字幕", "Subtitles", "字幕", "자막", "字幕") }, cues)
                     current.own?.refresh()
@@ -999,14 +1053,30 @@ private class PlayerSession(
         var lastPeriodicPersistAt = TimeSource.Monotonic.markNow()
         val directWatch = DirectWatch()
         val blackWatch = BlackWatch()
+        val connection = ConnectionWatch()
+        var lastPositionMs: Long? = null
+        var hasShownPicture = false
         var brokenSaid = false
         var measuredAt: TimeSource.Monotonic.ValueTimeMark? = null
-        while (scope.isActive && showing === current && ticket == generation) {
+        while (scope.isActive && stillShowing(current, ticket)) {
             val avPlayer = current.player
             val now = started.elapsedNow().inWholeMilliseconds
+            if (avPlayer.rate > 0f) lastPlaybackRate = avPlayer.rate
             IosPlaying.on = avPlayer.rate > 0f
+            val broken = item.status == AVPlayerItemStatusFailed
+            val failure = if (broken) item.playbackFailure() else null
+            if (usingDirect && !externalActive && !directLinkRefreshed && failure == IosPlaybackFailure.AUTHORIZATION) {
+                directLinkRefreshed = true
+                activeSessionClient?.let { links.remove(it.account to activeFileId) }
+                val renewed = activeRequest?.let { quickLink(activeSessionClient, it) }
+                if (showing !== current || ticket != generation) return
+                if (renewed != null && renewed != directUrl) {
+                    directUrl = renewed
+                    replaceItem(current, renewed, ticket)
+                    return
+                }
+            }
             if (preferDirect && usingDirect && !externalActive) {
-                val broken = item.status == AVPlayerItemStatusFailed
                 if (broken && !brokenSaid) {
                     brokenSaid = true
                     PikoLog.w(TAG, "Direct link failed (${item.whyFailed()}): $targetLog")
@@ -1038,43 +1108,61 @@ private class PlayerSession(
                 measuredAt = TimeSource.Monotonic.markNow()
                 showSpeed(current, item)
             }
-            // 有声音没画面：手机解不了这么大的画面，或者不认这种编码
-            if (item.status == AVPlayerItemStatusReadyToPlay && !transcodeTried && watched(current)) {
+            val seconds = CMTimeGetSeconds(avPlayer.currentTime())
+            val positionMs = seconds.takeIf { it.isFinite() && it >= 0 }?.let { (it * 1_000).roundToLong() }
+            val advancing = positionMs?.let { pos -> lastPositionMs?.let { pos > it } } == true
+            lastPositionMs = positionMs
+            if (positionMs != null && !broken && pendingInitialSeekMs == 0L) lastPlaybackPosition = positionMs
+            val ready = pictureReady(current)
+            if (ready == true && item.status == AVPlayerItemStatusReadyToPlay) hasShownPicture = true
+            val fetchingBackup = broken && usingDirect && backing?.isActive == true
+            val waitingForData = avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate ||
+                (pendingInitialSeekMs > 0L && playAfterSeek && item.status == AVPlayerItemStatusUnknown)
+            val connecting = watched(current) && (fetchingBackup || waitingForData && !advancing) &&
+                playback?.isReactivating?.value != true
+            val timeout = connection.see(now, connecting, if (connecting) receivedBytes(item) else 0L)
+            if (timeout) {
+                playbackFailed(current, connectionTimeoutText())
+                return
+            }
+            if (broken && !fetchingBackup) {
+                PikoLog.w(TAG, "Playback source failed (${item.whyFailed()}, $failure): $targetLog")
+                if (failure == IosPlaybackFailure.FORMAT || failure == IosPlaybackFailure.UNREADABLE) {
+                    recoverTranscode(current, ticket, failure)
+                } else {
+                    playbackFailed(current, failureText(failure ?: IosPlaybackFailure.UNKNOWN))
+                }
+                return
+            }
+            if (item.status == AVPlayerItemStatusReadyToPlay) {
                 val playing = avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying
-                val black = blackWatch.see(now, black = playing && pictureReady(current) == false)
-                if (black || undecodable(item)) {
-                    transcodeTried = true
-                    showTranscode(current, item, ticket, targetLog)
+                val observed = watched(current) && playing && !hasShownPicture
+                val black = blackWatch.see(now, black = observed && advancing && ready == false && expectsPicture(item))
+                if (black || observed && undecodable(item)) {
+                    recoverTranscode(current, ticket, IosPlaybackFailure.FORMAT)
+                    return
                 }
             }
             when (item.status) {
                 AVPlayerItemStatusReadyToPlay -> {
                     if (!subtitlesAutoSelected) {
                         subtitlesAutoSelected = true
-                        if (subtitleOverlay?.hasExternal != true) selectPreferredEmbeddedSubtitle(item)
+                        if (subtitleOverlay?.hasExternal == true) hideEmbeddedSubtitle(item)
+                        else selectPreferredEmbeddedSubtitle(item)
                     }
                     val deferredSeek = pendingInitialSeekMs
                     if (deferredSeek > 0L) {
                         pendingInitialSeekMs = 0L
                         val resume = playAfterSeek
+                        val resumeRate = playAfterSeekRate
                         playAfterSeek = true
                         PikoLog.d(TAG, "Resuming bridged iOS AVPlayer at ${deferredSeek}ms: $targetLog")
-                        avPlayer.seekToTime(CMTimeMake(deferredSeek, 1000)) { _ ->
-                            if (resume && showing === current && ticket == generation) {
-                                avPlayer.play()
+                        val tolerance = kCMTimeZero.readValue()
+                        avPlayer.seekToTime(CMTimeMake(deferredSeek, 1000), toleranceBefore = tolerance, toleranceAfter = tolerance) { _ ->
+                            if (resume && stillShowing(current, ticket) && avPlayer.currentItem == item) {
+                                resumeAtRate(avPlayer, resume, resumeRate)
                             }
                         }
-                    }
-                }
-                AVPlayerItemStatusFailed -> {
-                    pendingInitialSeekMs = 0L
-                    val request = activeRequest
-                    // 直接放不了的，本机地址还在备，等它
-                    if (current.own != null && !everPlayed && request != null && backing?.isActive != true) {
-                        // 自绘的里面没放起来，换系统播放器再试一次
-                        PikoLog.w(TAG, "Own player could not start, using the system player: $targetLog")
-                        start(request, system = true)
-                        return
                     }
                 }
             }
@@ -1123,13 +1211,8 @@ private class PlayerSession(
         if (!usingDirect && playback?.isReactivating?.value == true) {
             return own.loading(tr("文件长期没打开，云端正在唤醒，可能要几分钟…", "Waking a file not opened for long, this can take minutes…", "長く開いていないファイルを復元中です…", "오래 안 연 파일을 복원하는 중…", "檔案長期沒打開，雲端正在喚醒，可能要幾分鐘…"))
         }
-        val total = if (usingDirect) {
-            item.accessLog()?.events.orEmpty().filterIsInstance<AVPlayerItemAccessLogEvent>().sumOf { it.numberOfBytesTransferred.coerceAtLeast(0L) }
-        } else {
-            playback?.receivedBytes ?: 0L
-        }
         val now = started.elapsedNow().inWholeMilliseconds
-        val rate = speed.add(now, total)
+        val rate = speed.add(now, receivedBytes(item))
         own.loading(if (rate == null || rate <= 0L) tr("正在连接…", "Connecting…", "接続中…", "연결 중…", "正在連線…") else SpeedMeter.text(rate))
     }
 
@@ -1144,26 +1227,76 @@ private class PlayerSession(
 
     private fun undecodable(item: AVPlayerItem): Boolean = videoTracks(item).let { tracks -> tracks.isNotEmpty() && tracks.none { it.decodable } }
 
-    /** 原画没有画面：改放网盘转好的最大的一档，从现在的地方接着放。没有转码就说清楚，让人换播放器。 */
-    private fun showTranscode(current: Showing, item: AVPlayerItem, ticket: Long, targetLog: String) {
-        val size = videoTracks(item).firstOrNull()?.naturalSize?.useContents { "${width.toInt()}×${height.toInt()}" }.orEmpty()
-        // 没有视频轨的是只有声音的
-        if (videoTracks(item).isEmpty() && wrappedUrl?.isHls != true) return
-        PikoLog.w(TAG, "No picture (decodable=${!undecodable(item)}, size=$size): $targetLog")
-        val fileId = activeFileId
+    private fun AVPlayerItem.transferredBytes(): Long =
+        accessLog()?.events.orEmpty().filterIsInstance<AVPlayerItemAccessLogEvent>().sumOf { it.numberOfBytesTransferred.coerceAtLeast(0L) }
+
+    private fun receivedBytes(item: AVPlayerItem): Long =
+        if (usingDirect) item.transferredBytes() else maxOf(playback?.receivedBytes ?: 0L, item.transferredBytes())
+
+    private fun expectsPicture(item: AVPlayerItem): Boolean =
+        videoTracks(item).isNotEmpty() || playback?.info?.kind == PlayableMediaKind.Video ||
+            wrappedUrl?.isHls == true || activeTitle.isPlayableVideo()
+
+    private fun stillShowing(current: Showing, ticket: Long): Boolean =
+        showing === current && ticket == generation &&
+            activeSessionClient?.account == services.clientManager.currentClient.value?.account
+
+    private fun playbackFailed(current: Showing, message: String) {
+        IosPlaying.on = false
+        current.player.pause()
+        if (current.own != null) current.own.unplayable(message) else presentPlaybackError(message)
+    }
+
+    private fun connectionTimeoutText(): String =
+        tr("连接超时，请检查网络后重试", "Connection timed out. Check the network and retry.", "接続がタイムアウトしました", "연결 시간이 초과되었습니다", "連線逾時，請檢查網路後重試")
+
+    private fun failureText(failure: IosPlaybackFailure): String = when (failure) {
+        IosPlaybackFailure.FORMAT -> tr("设备无法解码此视频", "This device cannot decode the video", "この端末では動画をデコードできません", "이 기기에서 동영상을 디코딩할 수 없습니다", "裝置無法解碼此影片")
+        IosPlaybackFailure.UNREADABLE -> tr("设备无法读取这个媒体文件", "This device cannot read the media file", "この端末ではメディアを読み取れません", "이 기기에서 미디어 파일을 읽을 수 없습니다", "裝置無法讀取這個媒體檔案")
+        IosPlaybackFailure.AUTHORIZATION -> tr("播放地址已失效或没有访问权限", "Playback link expired or access was denied", "再生リンクの期限切れ、またはアクセス権限がありません", "재생 링크가 만료되었거나 접근 권한이 없습니다", "播放網址已失效或沒有存取權限")
+        IosPlaybackFailure.NETWORK -> tr("无法读取播放数据，请检查网络后重试", "Could not read playback data. Check the network and retry.", "再生データを読み込めません", "재생 데이터를 읽을 수 없습니다", "無法讀取播放資料，請檢查網路後重試")
+        IosPlaybackFailure.UNKNOWN -> tr("无法播放此文件", "Unable to play this file", "このファイルを再生できません", "이 파일을 재생할 수 없습니다", "無法播放此檔案")
+    }
+
+    private fun launchQualityChange(block: suspend () -> Unit) {
         qualityJob?.cancel()
-        qualityJob = scope.launch(Dispatchers.Main.immediate) {
-            val name = if (quality.isNotEmpty()) null else knownQualities(fileId)?.firstOrNull()?.name
-            val changed = name != null && changeSource(current, ticket, name)
-            if (showing !== current || ticket != generation) return@launch
-            if (changed) {
-                current.own?.tell(tr("原画手机解不了，改放 $name", "Playing $name instead", "$name で再生します", "$name(으)로 재생합니다", "原畫手機解不了，改放 $name"))
-            } else {
-                current.own?.unplayable(
-                    if (size.isEmpty()) tr("手机解不了这个视频，网盘也没有转码", "This phone cannot decode the video and the drive has no transcode", "この端末では再生できず、変換版もありません", "이 기기에서 재생할 수 없고 변환본도 없습니다", "手機解不了這個影片，網盤也沒有轉碼")
-                    else tr("$size 手机解不了，网盘也没有转码", "This phone cannot decode $size and the drive has no transcode", "$size は再生できず、変換版もありません", "${size}를 재생할 수 없고 변환본도 없습니다", "$size 手機解不了，網盤也沒有轉碼"),
-                )
+        qualityJob = scope.launch(Dispatchers.Main) {
+            qualityTurn.withLock { block() }
+        }
+    }
+
+    private fun recoverTranscode(current: Showing, ticket: Long, failure: IosPlaybackFailure) {
+        failedQualities += quality
+        val resume = resumeSnapshot(current, afterFailure = true)
+        launchQualityChange {
+            if (!stillShowing(current, ticket)) return@launchQualityChange
+            if (activeFileId.isBlank() || externalActive || pipActive) {
+                playbackFailed(current, failureText(failure))
+                return@launchQualityChange
             }
+            val available = withTimeoutOrNull(QUALITY_TIMEOUT_MS) { knownQualities(activeFileId) }
+            if (!stillShowing(current, ticket)) return@launchQualityChange
+            if (available == null) {
+                playbackFailed(current, tr("源文件播放失败，未能查询网盘转码", "Source failed and cloud qualities could not be fetched", "変換画質を取得できません", "클라우드 화질을 가져올 수 없습니다", "來源檔案播放失敗，未能查詢網盤轉碼"))
+                return@launchQualityChange
+            }
+            val cap = ViewerMode.data?.settings?.flow?.value?.quality ?: 0
+            val alternatives = recoveryTranscodes(available, cap, failedQualities, 2 - recoveryAttempts)
+            for (name in alternatives) {
+                failedQualities += name
+                recoveryAttempts++
+                if (changeSource(current, ticket, name, resume, restoreOnFailure = false)) {
+                    current.own?.tell(tr("已改放 $name", "Playing $name instead", "$name で再生します", "$name(으)로 재생합니다", "已改放 $name"))
+                    return@launchQualityChange
+                }
+                if (!stillShowing(current, ticket)) return@launchQualityChange
+            }
+            val message = if (available.none { cap <= 0 || it.height in 1..cap }) {
+                tr("源文件播放失败，网盘没有符合当前清晰度设置的转码", "Source failed and no cloud quality matches the setting", "指定画質の変換版がありません", "설정에 맞는 변환본이 없습니다", "來源檔案播放失敗，網盤沒有符合目前畫質設定的轉碼")
+            } else {
+                tr("源文件和已尝试的网盘转码均无法播放", "The source and the cloud qualities tried could not play", "原本と変換版を再生できません", "원본과 변환본을 재생할 수 없습니다", "來源檔案和已嘗試的網盤轉碼均無法播放")
+            }
+            playbackFailed(current, message)
         }
     }
 
@@ -1181,19 +1314,74 @@ private class PlayerSession(
 
     private fun switchQuality(current: Showing, ticket: Long, name: String) {
         val label = name.ifEmpty { originalName() }
-        qualityJob?.cancel()
-        qualityJob = scope.launch(Dispatchers.Main.immediate) {
+        launchQualityChange {
+            if (!stillShowing(current, ticket)) return@launchQualityChange
             current.own?.tell(tr("正在换成 $label", "Switching to $label", "$label に切り替え中", "${label}(으)로 바꾸는 중", "正在換成 $label"))
             val changed = changeSource(current, ticket, name)
-            if (showing !== current || ticket != generation) return@launch
-            // 人自己换回原画的，没画面时还要能再改放转码
-            if (changed) transcodeTried = false
-            else current.own?.tell(tr("没换成，还是原来的", "Could not switch", "切り替えできませんでした", "바꾸지 못했습니다", "沒換成，還是原來的"))
+            if (!stillShowing(current, ticket)) return@launchQualityChange
+            if (changed) {
+                failedQualities.clear()
+                recoveryAttempts = 0
+            } else {
+                current.own?.tell(tr("没换成，还是原来的", "Could not switch", "切り替えできませんでした", "바꾸지 못했습니다", "沒換成，還是原來的"))
+            }
         }
     }
 
-    /** 换成 [name] 这一档（空是原画），从现在的地方接着放。没有这一档、取不到地址为 false，原来的照放。 */
-    private suspend fun changeSource(current: Showing, ticket: Long, name: String): Boolean {
+    private class ResumeSnapshot(val position: Long, val playing: Boolean, val rate: Float)
+
+    private fun resumeSnapshot(current: Showing, afterFailure: Boolean = false): ResumeSnapshot {
+        val player = current.player
+        val seconds = CMTimeGetSeconds(player.currentTime())
+        val position = when {
+            pendingInitialSeekMs > 0L -> pendingInitialSeekMs
+            seconds.isFinite() && seconds > 0 -> (seconds * 1_000.0).roundToLong()
+            afterFailure && everPlayed -> lastPlaybackPosition
+            else -> startHintMs
+        }
+        val playing = if (pendingInitialSeekMs > 0L) playAfterSeek else
+            player.timeControlStatus != AVPlayerTimeControlStatusPaused || afterFailure && (wasPlaying || !everPlayed)
+        val rate = player.rate.takeIf { it > 0f } ?: lastPlaybackRate
+        return ResumeSnapshot(position, playing, rate)
+    }
+
+    private fun resumeAtRate(player: AVPlayer, playing: Boolean, rate: Float) {
+        if (!playing) return player.pause()
+        player.play()
+        if (rate != 1f) player.rate = rate
+    }
+
+    private fun PreparedPlayback.sourceUrl(): String? = (proxyUrl ?: info.currentUrl).takeIf { it.isNotBlank() }
+
+    private suspend fun prepareExactQuality(fileId: String, name: String, position: Long): PreparedPlayback? {
+        var received: PreparedPlayback? = null
+        try {
+            val prepared = withTimeoutOrNull(QUALITY_TIMEOUT_MS) {
+                services.mediaRepository.preparePlayback(
+                    fileId,
+                    preferredResolution = name.ifEmpty { ORIGINAL_QUALITY },
+                    startPositionMillis = position,
+                )
+                    .logFailure(TAG, "Failed to prepare requested playback quality").getOrNull()
+                    ?.also { received = it }
+            } ?: return null
+            val matching = if (name.isEmpty()) prepared.info.isOrigin else !prepared.info.isOrigin && prepared.info.transcodeName == name
+            if (!matching || prepared.sourceUrl() == null) return null
+            received = null
+            return prepared
+        } finally {
+            received?.close()
+        }
+    }
+
+    /** 保留原来的播放租约，确认候选源能播放以后再换清晰度和释放旧源。 */
+    private suspend fun changeSource(
+        current: Showing,
+        ticket: Long,
+        name: String,
+        recoveryPosition: ResumeSnapshot? = null,
+        restoreOnFailure: Boolean = true,
+    ): Boolean {
         val request = activeRequest ?: return false
         val fileId = activeFileId
         if (fileId.isBlank()) return false
@@ -1202,43 +1390,137 @@ private class PlayerSession(
         try {
             val direct = if (name.isEmpty()) quickLink(activeSessionClient, request) else null
             if (direct == null) {
-                val made = services.mediaRepository.preparePlayback(fileId, preferredResolution = name.ifEmpty { ORIGINAL_QUALITY })
-                    .logFailure(TAG, "Failed to prepare another quality for ${logFile(fileId, activeTitle)}").getOrNull()
+                val position = recoveryPosition?.position ?: resumeSnapshot(current).position
+                val made = prepareExactQuality(fileId, name, position) ?: return false
                 prepared = made
-                val raw = made?.takeIf { it.info.isOrigin == name.isEmpty() }?.let { it.proxyUrl ?: it.info.currentUrl }?.takeIf { it.isNotBlank() }
-                if (made != null && raw != null) {
-                    bridge = IosAvPlayerMediaBridge.Shared.wrap(
-                        url = raw,
-                        durationSeconds = made.info.durationSeconds.takeIf { it > 0L } ?: DEFAULT_HLS_DURATION_SECONDS,
-                        forceHlsTs = !made.info.isOrigin,
-                    )
-                }
+                val raw = made.sourceUrl() ?: return false
+                bridge = IosAvPlayerMediaBridge.Shared.wrap(
+                    url = raw,
+                    durationSeconds = made.info.durationSeconds.takeIf { it > 0L } ?: DEFAULT_HLS_DURATION_SECONDS,
+                    forceHlsTs = !made.info.isOrigin,
+                )
             }
             val url = direct ?: bridge?.let { NSURL.URLWithString(it.playbackUrl) } ?: return false
-            if (showing !== current || ticket != generation) return false
+            if (!stillShowing(current, ticket) || externalActive || pipActive) return false
+            val player = current.player
+            val oldItem = player.currentItem ?: return false
+            val resume = recoveryPosition ?: resumeSnapshot(current)
+            val asset = if (direct != null) directAsset(url, activeTitle) else AVURLAsset.URLAssetWithURL(url, options = null)
+            val candidate = AVPlayerItem.playerItemWithAsset(asset)
+            val muted = player.muted
+
+            if (recoveryPosition == null) flushActiveProgress(urgent = false, triggerFlush = false)
             backing?.cancel()
             backing = null
             backingTries = 0
-            val before = playback
-            val beforeUrl = wrappedUrl
-            playback = prepared
-            wrappedUrl = bridge
-            prepared = null
-            bridge = null
-            quality = name
-            proxiedUrl = url.takeIf { direct == null }
-            directUrl = direct ?: playback?.info?.let(::airPlayUrl)
-            preferDirect = direct != null
-            usingDirect = direct != null
-            speed.reset()
-            replaceItem(current, url, ticket)
-            beforeUrl?.close()
-            before?.close()
-            current.own?.refresh()
-            return true
+            stopMonitoring()
+            checkingQuality = true
+            player.pause()
+            player.muted = true
+            player.replaceCurrentItemWithPlayerItem(candidate)
+            var committed = false
+            try {
+                val usable = verifyCandidate(current, candidate, resume, prepared, bridge?.isHls == true)
+                if (!usable || !stillShowing(current, ticket) || externalActive || pipActive) return false
+                val before = playback
+                val beforeUrl = wrappedUrl
+                playback = prepared
+                wrappedUrl = bridge
+                prepared = null
+                bridge = null
+                quality = name
+                proxiedUrl = url.takeIf { direct == null }
+                directUrl = direct ?: playback?.info?.let(::airPlayUrl)
+                preferDirect = direct != null
+                usingDirect = direct != null
+                pendingInitialSeekMs = 0L
+                subtitlesAutoSelected = false
+                speed.reset()
+                committed = true
+                beforeUrl?.close()
+                before?.close()
+                current.own?.clearPlaybackFailure()
+                current.own?.refresh()
+                return true
+            } finally {
+                if (showing === current && ticket == generation && player.currentItem == candidate) {
+                    player.muted = muted
+                    checkingQuality = false
+                    if (committed) {
+                        resumeAtRate(player, resume.playing, resume.rate)
+                        startMonitoring(current, candidate, ticket)
+                    } else {
+                        player.pause()
+                        player.replaceCurrentItemWithPlayerItem(oldItem)
+                        if ((restoreOnFailure || !currentCoroutineContext().isActive) && stillShowing(current, ticket)) {
+                            pendingInitialSeekMs = resume.position
+                            playAfterSeek = resume.playing
+                            playAfterSeekRate = resume.rate
+                            subtitlesAutoSelected = false
+                            startMonitoring(current, oldItem, ticket)
+                            if (resume.position <= 0L) resumeAtRate(player, resume.playing, resume.rate)
+                        }
+                    }
+                } else {
+                    player.muted = muted
+                }
+            }
         } finally {
             bridge?.close()
             prepared?.close()
+        }
+    }
+
+    private suspend fun verifyCandidate(
+        current: Showing,
+        item: AVPlayerItem,
+        resume: ResumeSnapshot,
+        prepared: PreparedPlayback?,
+        isHls: Boolean,
+    ): Boolean {
+        val player = current.player
+        return withTimeoutOrNull(QUALITY_TIMEOUT_MS) {
+            while (item.status == AVPlayerItemStatusUnknown) delay(READY_POLL_MS)
+            if (item.status != AVPlayerItemStatusReadyToPlay) return@withTimeoutOrNull false
+            if (resume.position > 0L && !seekCandidate(player, resume.position)) return@withTimeoutOrNull false
+            player.play()
+            val audioOnly = !isHls && activeTitle.isPlayableAudio() && videoTracks(item).isEmpty()
+            while (item.status == AVPlayerItemStatusReadyToPlay) {
+                if (pictureReady(current) == true || audioOnly && player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+                    if (!resume.playing) {
+                        player.pause()
+                        if (!seekCandidate(player, resume.position)) return@withTimeoutOrNull false
+                    }
+                    return@withTimeoutOrNull true
+                }
+                if (!audioOnly && undecodable(item)) return@withTimeoutOrNull false
+                if (prepared?.isReactivating?.value == true) return@withTimeoutOrNull false
+                delay(READY_POLL_MS)
+            }
+            false
+        } == true
+    }
+
+    private suspend fun seekCandidate(player: AVPlayer, position: Long): Boolean =
+        suspendCancellableCoroutine { waiting ->
+            val tolerance = kCMTimeZero.readValue()
+            player.seekToTime(CMTimeMake(position, 1_000), toleranceBefore = tolerance, toleranceAfter = tolerance) { ok ->
+                if (waiting.isActive) waiting.resume(ok)
+            }
+        }
+
+    private fun stopMonitoring() {
+        monitorJob?.cancel()
+        monitorJob = null
+        val center = NSNotificationCenter.defaultCenter
+        activeObservers.forEach { center.removeObserver(it) }
+        activeObservers.clear()
+    }
+
+    private fun startMonitoring(current: Showing, item: AVPlayerItem, ticket: Long) {
+        attachSessionObservers(current, item, ticket)
+        monitorJob = scope.launch {
+            monitorPlaybackLoop(current, item, ticket, logFile(activeFileId, activeTitle))
         }
     }
 
@@ -1306,36 +1588,35 @@ private class PlayerSession(
             // 换地址的那一下系统会短暂报“没在投”，收回来要等一等再信
             if (!active) delay(EXTERNAL_RETURN_DELAY_MS)
             externalActive = active
-            val direct = active || preferDirect
-            if (showing !== current || ticket != generation || direct == usingDirect) return@launch
-            val url = (if (direct) directUrl else proxiedUrl) ?: return@launch
-            usingDirect = direct
-            replaceItem(current, url, ticket)
+            val requestedDirect = active || preferDirect
+            if (!stillShowing(current, ticket) || requestedDirect == usingDirect) return@launch
+            if ((if (requestedDirect) directUrl else proxiedUrl) == null) return@launch
+            qualityJob?.cancelAndJoin()
+            qualityTurn.withLock {
+                if (!stillShowing(current, ticket)) return@withLock
+                val direct = active || preferDirect
+                val url = (if (direct) directUrl else proxiedUrl) ?: return@withLock
+                if (direct == usingDirect) return@withLock
+                usingDirect = direct
+                replaceItem(current, url, ticket)
+            }
         }
     }
 
     private fun replaceItem(current: Showing, url: NSURL, ticket: Long) {
         val avPlayer = current.player
         flushActiveProgress(urgent = false, triggerFlush = false)
-        val seconds = CMTimeGetSeconds(avPlayer.currentTime())
-        val positionMs = if (seconds.isFinite() && seconds > 0.0) (seconds * 1_000.0).roundToLong() else startHintMs
-        val playing = avPlayer.rate > 0f || avPlayer.timeControlStatus != AVPlayerTimeControlStatusPaused
+        val resume = resumeSnapshot(current, afterFailure = avPlayer.currentItem?.status == AVPlayerItemStatusFailed)
         val item = AVPlayerItem.playerItemWithAsset(if (usingDirect) directAsset(url, activeTitle) else AVURLAsset.URLAssetWithURL(url, options = null))
-        val center = NSNotificationCenter.defaultCenter
-        activeObservers.forEach { center.removeObserver(it) }
-        activeObservers.clear()
-        monitorJob?.cancel()
+        stopMonitoring()
         subtitlesAutoSelected = false
-        pendingInitialSeekMs = positionMs
-        playAfterSeek = playing
+        pendingInitialSeekMs = resume.position
+        playAfterSeek = resume.playing
+        playAfterSeekRate = resume.rate
         avPlayer.replaceCurrentItemWithPlayerItem(item)
-        attachSessionObservers(current, item, ticket)
-        val targetLog = logFile(activeFileId, activeTitle)
-        PikoLog.d(TAG, "Switched AVPlayer source (external=$usingDirect): $targetLog")
-        monitorJob = scope.launch {
-            monitorPlaybackLoop(current, item, ticket, targetLog)
-        }
-        if (positionMs <= 0L && playing) avPlayer.play()
+        PikoLog.d(TAG, "Switched AVPlayer source (direct=$usingDirect): ${logFile(activeFileId, activeTitle)}")
+        startMonitoring(current, item, ticket)
+        if (resume.position <= 0L) resumeAtRate(avPlayer, resume.playing, resume.rate)
     }
 
     private inner class CarHost(
@@ -1607,7 +1888,7 @@ private class PlayerSession(
     }
 
     private fun flushActiveProgress(urgent: Boolean, triggerFlush: Boolean) {
-        if (pendingInitialSeekMs > 0L) return
+        if (checkingQuality || pendingInitialSeekMs > 0L) return
         val avPlayer = showing?.player ?: return
         val item = avPlayer.currentItem
         val posSec = CMTimeGetSeconds(avPlayer.currentTime())
@@ -1690,6 +1971,7 @@ private class PlayerSession(
         const val LINK_KEEP_MS = 10 * 60_000L
         const val PERIODIC_PERSIST_INTERVAL_MS = 10_000L
         const val SPEED_POLL_MS = 700L
+        const val QUALITY_TIMEOUT_MS = 15_000L
 
         const val READY_POLL_MS = 50L
         const val MONITOR_POLL_MS = 1_000L

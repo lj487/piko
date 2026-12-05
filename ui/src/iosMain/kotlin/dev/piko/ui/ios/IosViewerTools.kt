@@ -12,6 +12,7 @@ import dev.piko.shared.viewer.Picture
 import dev.piko.shared.viewer.PictureTools
 import dev.piko.shared.viewer.ViewerInbox
 import dev.piko.shared.viewer.ViewerSecrets
+import dev.piko.shared.viewer.TpdbFailure
 import dev.piko.shared.viewer.ViewerWeb
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
@@ -122,7 +123,9 @@ internal class IosViewerWeb : ViewerWeb {
             header("Accept", "application/json")
             setBody(body)
         }
-        check(response.status.value)
+        val status = response.status.value
+        if (status == 401 || status == 403) throw TpdbFailure("TPDB 拒绝了密钥，请检查令牌是否有效")
+        if (status != 200) throw TpdbFailure("TPDB 查询失败（HTTP $status）")
         return response.bodyAsText()
     }
 
@@ -325,7 +328,7 @@ internal class IosPictureTools(private val media: () -> MediaService?) : Picture
     }
 }
 
-/** 从别的应用打开的磁力链接和种子，由 `PikoApp.swift` 叫。 */
+/** 从别的应用打开的磁力、ED2K 链接和种子，由 `PikoApp.swift` 调用。 */
 object IosOpenBridge {
     fun openLink(text: String) = ViewerInbox.offer(text)
 

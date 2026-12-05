@@ -67,11 +67,12 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
 
     val index = state.index
     val unsorted by (data.work?.unsorted ?: NO_ROWS).collectAsStateWithLifecycle()
+    val tuning by ViewerTuning.state.collectAsStateWithLifecycle()
     // 没整理的照目录摆，不用问网盘
     val loose = remember(unsorted) { unsorted.associate { it.id to it.toFile() } }
     val resume = remember(history) { history.filter { it.resumable }.take(ROW_ITEMS) }
     val seen = remember(history, resume) { history.filter { it !in resume }.take(ROW_ITEMS) }
-    val listed = remember(index, unsorted) { recentAdded(index, unsorted, ViewerTuning.config.recentItems) }
+    val listed = remember(index, unsorted, tuning.recentItems) { recentAdded(index, unsorted, tuning.recentItems) }
     // 插件可以再筛、再排（见 plugins/Plugins.kt）
     val added = withPlugins(data, PluginHooks.RECENT, listed) { ids ->
         recentAdded(

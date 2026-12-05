@@ -1777,7 +1777,7 @@ private class PlayerSession(
         override val gestureCount: Int get() = gestures.size + 1
 
         override fun gestureName(index: Int): String =
-            gestures.getOrNull(index)?.first ?: tr("拖进度时出预览图（Wi‑Fi）", "Preview while seeking (Wi‑Fi)", "移動中のプレビュー（Wi‑Fi）", "이동 중 미리보기(Wi‑Fi)", "拖進度時出預覽圖（Wi‑Fi）")
+            gestures.getOrNull(index)?.first ?: tr("进度预览（仅 Wi‑Fi，HLS 不支持）", "Seek preview (Wi‑Fi only, HLS excluded)", "シークプレビュー（Wi‑Fi のみ、HLS 非対応）", "탐색 미리보기(Wi‑Fi 전용, HLS 미지원)", "進度預覽（僅 Wi‑Fi，HLS 不支援）")
 
         override fun gestureOn(index: Int): Boolean =
             gestures.getOrNull(index)?.second?.invoke(touch.config) ?: (ViewerMode.data?.settings?.flow?.value?.scrubPreview == true)

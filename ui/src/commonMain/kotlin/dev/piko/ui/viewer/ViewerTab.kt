@@ -146,14 +146,14 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
             SettingsSwitchRow(
                 icon = Icons.Outlined.QueuePlayNext,
                 title = tr("连续播放", "Play next automatically", "連続再生", "연속 재생", "連續播放"),
-                supporting = tr("放完一个接着放列表里的下一个", "Starts the next one in the list", "リストの次を再生します", "목록의 다음을 재생합니다", "放完一個接著放清單裡的下一個"),
+                supporting = tr("播完自动播放列表里的下一项，画中画中暂停自动换集", "Plays the next item automatically except in Picture in Picture", "次の項目を自動で再生します。ピクチャ・イン・ピクチャでは自動で切り替わりません", "목록의 다음 항목을 자동 재생합니다. 화면 속 화면에서는 자동으로 전환되지 않습니다", "播完自動播放清單裡的下一項，子母畫面中暫停自動切換"),
                 checked = choices.playNext,
                 onCheckedChange = { wanted -> data.settings.change { it.copy(playNext = wanted) } },
             )
             SettingsSwitchRow(
                 icon = Icons.Outlined.BatterySaver,
                 title = tr("省电播放", "Low-power playback", "省電力再生", "저전력 재생", "省電播放"),
-                supporting = tr("mp4 由系统直接从网盘放，不在应用里转手，手机不容易烫；卡住时自动改回去", "The system plays mp4 straight from the drive, so the phone stays cooler. Falls back when it stalls", "mp4 をシステムが直接再生し発熱を抑えます。止まると元の方法に戻ります", "mp4를 시스템이 바로 재생해 발열을 줄입니다. 끊기면 원래 방식으로 돌아갑니다", "mp4 由系統直接從網盤放，不在應用裡轉手，手機不容易燙；卡住時自動改回去"),
+                supporting = tr("系统直放支持的网盘视频，卡住时改由应用加载。指定默认清晰度时，先查询符合该设置的转码", "Streams supported videos directly, with an app fallback if playback stalls. A default quality setting gives matching transcodes priority", "対応する動画を直接再生し、停止時はアプリ経由に切り替えます。既定の画質を指定すると、条件に合う変換済み動画を優先します", "지원되는 영상을 바로 재생하고 재생이 멈추면 앱을 통해 불러옵니다. 기본 화질을 지정하면 조건에 맞는 변환 영상을 우선합니다", "系統直接播放支援的網盤影片，卡住時改由應用程式載入。指定預設畫質時，先查詢符合設定的轉檔"),
                 checked = choices.directPlay,
                 onCheckedChange = { wanted -> data.settings.change { it.copy(directPlay = wanted) } },
             )

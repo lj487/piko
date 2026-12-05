@@ -96,6 +96,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private var previewWanted: Double?
     private var previewShown = -1.0
     private var previewBusy = false
+    private var previewTicket = 0
 
     private let soft = UIImpactFeedbackGenerator(style: .light)
     private let rigid = UIImpactFeedbackGenerator(style: .rigid)
@@ -249,14 +250,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let sign = delta < 0 ? "−" : "+"
         let text = "\(Self.timeText(Double(targetMs) / 1000))  \(sign)\(Self.timeText(abs(delta)))"
         hud.show(cancelled ? "松手取消" : text, symbol: cancelled ? "xmark.circle" : (delta < 0 ? "backward.fill" : "forward.fill"))
-        guard !cancelled else { return preview.hide() }
+        guard !cancelled else { return clearPreview() }
         showPreview(at: Double(targetMs) / 1000, x: nil)
         if let duration { bar.value = CGFloat(Double(targetMs) / 1000 / duration) }
     }
 
     func seekEnded(targetMs: Int64) {
         scrubbing = false
-        preview.hide()
+        clearPreview()
         hud.hide(after: 0.4)
         if targetMs >= 0 {
             host?.step(word: "划进度")
@@ -847,12 +848,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         itemObservations = []
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil
-        generator?.cancelAllCGImageGeneration()
+        clearPreview()
         generator = nil
         generatorItem = nil
-        previewWanted = nil
-        previewBusy = false
-        previewShown = -1
         scrubbing = false
         pendingSeek = nil
         seekTicket += 1
@@ -861,7 +859,6 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         player = nil
         host = nil
         if isViewLoaded {
-            preview.hide()
             hud.hide(after: 0)
         }
     }
@@ -936,6 +933,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     // MARK: - 进度条与预览图
 
     private func barBegan() {
+        clearPreview()
         scrubbing = true
         hiding?.cancel()
         soft.impactOccurred()
@@ -950,13 +948,22 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     private func barEnded(_ value: CGFloat?) {
         scrubbing = false
-        preview.hide()
+        clearPreview()
         if let value, let duration {
             host?.step(word: "拖进度")
             seek(to: Double(value) * duration, loose: true)
         }
         tickUi()
         keepChrome()
+    }
+
+    private func clearPreview() {
+        previewTicket += 1
+        previewWanted = nil
+        previewShown = -1
+        previewBusy = false
+        generator?.cancelAllCGImageGeneration()
+        preview.hide()
     }
 
     /// [x] 为 nil 时放在中间。
@@ -984,13 +991,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         }
         guard let generator else { return }
         previewBusy = true
+        let ticket = previewTicket
         let time = NSValue(time: CMTime(seconds: wanted, preferredTimescale: 600))
         generator.generateCGImagesAsynchronously(forTimes: [time]) { [weak self] _, image, _, _, _ in
             let shot = image.map { UIImage(cgImage: $0) }
             DispatchQueue.main.async {
-                guard let self, self.generator === generator else { return }
+                guard let self, self.generator === generator, self.previewTicket == ticket else { return }
                 self.previewBusy = false
-                if let shot, self.scrubbing {
+                if let shot, self.scrubbing, self.player?.currentItem === item {
                     self.previewShown = wanted
                     self.preview.show(shot)
                 }

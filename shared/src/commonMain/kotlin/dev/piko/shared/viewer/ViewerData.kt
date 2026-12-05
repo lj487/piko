@@ -164,26 +164,28 @@ class ViewerData(
 
     /** 系统在后台叫醒：看导入的进度，下好的整理进库，新视频归到人物下。应用没开着也会叫。 */
     suspend fun wake() = ViewerBusy.holding {
-        val account = client()?.account ?: return@holding
+        val account = client()?.account ?: return@holding false
         open(account)
         people.open(account)
-        val work = work ?: return@holding
+        val work = work ?: return@holding false
         work.imports.tick()
         work.refresh()
+        true
     }
 
     /** 充电、连着 Wi-Fi 时系统给的长一点的后台时间：海报、大头照、认脸。 */
     suspend fun idle() = ViewerBusy.holding {
-        val account = client()?.account ?: return@holding
+        val account = client()?.account ?: return@holding false
         open(account)
         people.open(account)
-        val work = work ?: return@holding
+        val work = work ?: return@holding false
         work.refresh()
         work.pictures.make()
         work.faces.recognise()
         people.loadCovers()
         // 一周查一遍整个片库，冷的提前唤醒；没查完的下次接着
         work.warm.periodic { onWifi }
+        true
     }
 
     /** 用这一张当大头照；不随界面结束。[done] 的参数是没换成的原因，换成了是 null。 */

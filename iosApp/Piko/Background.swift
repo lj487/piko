@@ -16,10 +16,10 @@ final class Background: NSObject, IosBackgroundDelegate {
 
     /// 要在应用启动完之前登记，名字要和 Info.plist 的 BGTaskSchedulerPermittedIdentifiers 一样。
     func registerTasks() {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshTask, using: nil) { task in
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshTask, using: .main) { task in
             self.run(task, idle: false)
         }
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.idleTask, using: nil) { task in
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.idleTask, using: .main) { task in
             self.run(task, idle: true)
         }
     }
@@ -27,13 +27,12 @@ final class Background: NSObject, IosBackgroundDelegate {
     private func run(_ task: BGTask, idle: Bool) {
         // 先排好下一次
         schedule(refresh: !idle, idle: idle)
-        task.expirationHandler = { IosBackgroundBridge.shared.stop() }
-        let reply = BackgroundReply { ok in task.setTaskCompleted(success: ok) }
-        if idle {
-            IosBackgroundBridge.shared.idle(reply: reply)
-        } else {
-            IosBackgroundBridge.shared.refresh(reply: reply)
+        let reply = BackgroundReply { ok in
+            task.expirationHandler = nil
+            task.setTaskCompleted(success: ok)
         }
+        let request = idle ? IosBackgroundBridge.shared.idle(reply: reply) : IosBackgroundBridge.shared.refresh(reply: reply)
+        task.expirationHandler = { request.cancel() }
     }
 
     // MARK: - IosBackgroundDelegate

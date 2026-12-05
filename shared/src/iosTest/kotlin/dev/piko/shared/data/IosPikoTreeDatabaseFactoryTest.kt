@@ -52,15 +52,21 @@ class IosPikoTreeDatabaseFactoryTest {
         }
     }
 
-    @Test fun storeInitializationActuallyTruncatesWalBeforeConnectionCloses() = fixture { factory, root ->
+    @Test fun storeInitializationCheckpointsWalBeforeConnectionCloses() = fixture { factory, root ->
         factory.open("checkpoint").use { db ->
             db.execute("PRAGMA wal_autocheckpoint=0")
             db.execute("CREATE TABLE checkpoint_test(value TEXT)")
             db.execute("INSERT INTO checkpoint_test VALUES (?)", listOf("x".repeat(8192)))
             val wal = SystemFileSystem.list(Path(root)).single { it.name.endsWith(".db-wal") }
             assertTrue((SystemFileSystem.metadataOrNull(wal)?.size ?: 0L) > 0L)
+            val main = SystemFileSystem.list(Path(root)).single { it.name.endsWith(".db") }
+            val bytesBefore = checkNotNull(SystemFileSystem.metadataOrNull(main)?.size)
             SqliteTreeStore(db, "checkpoint")
-            assertEquals(0L, SystemFileSystem.metadataOrNull(wal)?.size)
+            val pageCount = db.scalarString("PRAGMA page_count")!!.toLong()
+            val pageSize = db.scalarString("PRAGMA page_size")!!.toLong()
+            val bytesAfter = checkNotNull(SystemFileSystem.metadataOrNull(main)?.size)
+            assertEquals(pageCount * pageSize, bytesAfter)
+            assertTrue(bytesAfter > bytesBefore)
             assertEquals("8192", db.scalarString("SELECT length(value) FROM checkpoint_test"))
         }
     }

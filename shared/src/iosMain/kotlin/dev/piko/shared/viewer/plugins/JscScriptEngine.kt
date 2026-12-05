@@ -24,7 +24,7 @@ object JscScriptEngine : ScriptEngine {
     override fun open(): ScriptRunner {
         val limits = timeLimits ?: throw ScriptError("系统没有提供 JavaScript 执行时限")
         val context = JSContext()
-        val group = checkNotNull(JSContextGetGroup(context.JSGlobalContextRef))
+        val group = checkNotNull(JSContextGetGroup(context.JSGlobalContextRef()))
         return ScriptRunner { code, limitMillis ->
             memScoped {
                 val expired = alloc<BooleanVar>()

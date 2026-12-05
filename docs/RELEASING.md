@@ -13,7 +13,6 @@
    - 包：`gh workflow run ios-ipa.yml --ref viewer-<版本> -f version=<版本> -f version-code=<构建号> -f configuration=Release`（45 到 100 分钟）。
    - 自测：`python scripts/viewer/selftest_branch.py --push`，跑完 `python scripts/viewer/selftest_read.py <运行编号> <文件夹>`，看截图和 `SELFTEST` 的行。
    - 改了 `shared` 的 iOS 或公共代码时，再在 `viewer-<版本>` 上跑一次 `iOS Native validation`：单元测试要在苹果的正则引擎上过一遍。
-     `IosPikoTreeDatabaseFactoryTest` 有一项原版就过不了，只看有没有别的。
 5. 包编好：`gh api repos/lj487/piko/actions/artifacts/<编号>/zip > piko.ipa`，`python -I scripts/viewer/check_ipa.py piko.ipa <版本> <构建号>`，要全过。
 6. 发布：标签 `viewer-<版本>`，设成 Latest；从公开的地址下载回来，核对 sha256。
 7. 用户装上没问题以后并回 `viewer`。

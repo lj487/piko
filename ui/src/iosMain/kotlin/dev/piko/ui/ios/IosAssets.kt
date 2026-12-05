@@ -45,7 +45,7 @@ internal fun AVPlayerItem.playbackFailure(): IosPlaybackFailure {
     val inner = outer?.userInfo?.get("NSUnderlyingError") as? NSError
     for (reason in listOfNotNull(inner, outer)) {
         if (reason.domain == "NSURLErrorDomain") return IosPlaybackFailure.NETWORK
-        if (reason.domain != AVErrorDomain) continue
+        if (reason.domain != AVFoundationErrorDomain) continue
         when (reason.code) {
             AVErrorDecodeFailed.toLong(), AVErrorDecoderNotFound.toLong(),
             AVErrorFileFormatNotRecognized.toLong(), AVErrorFormatUnsupported.toLong(),

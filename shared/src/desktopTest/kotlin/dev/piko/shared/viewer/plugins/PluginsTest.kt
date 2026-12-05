@@ -177,7 +177,7 @@ class PluginsTest {
 
     @Test
     fun `the examples in the handoff document work`() = runBlocking {
-        val doc = java.io.File("../docs/plugins/HANDOFF.md").readText()
+        val doc = java.io.File("../docs/plugins/HANDOFF.md").readText().replace("\r\n", "\n")
         val blocks = Regex("```js\n(.*?)```", RegexOption.DOT_MATCHES_ALL).findAll(doc).map { it.groupValues[1] }.toList()
         assertEquals(3, blocks.size)
         blocks.forEachIndexed { i, code -> folder.put("ex$i.js", code) }

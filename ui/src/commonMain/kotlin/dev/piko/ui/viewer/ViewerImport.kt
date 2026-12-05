@@ -330,6 +330,18 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
                 opened = null
                 work.detached { work.imports.forget(job.id) }
             },
+            onStop = {
+                opened = null
+                work.detached {
+                    try {
+                        work.imports.stop(job.id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        services.postAppNotice(tr("停止导入失败，请重试", "Could not stop the import. Try again.", "取り込みを停止できませんでした", "가져오기를 중지하지 못했습니다", "停止匯入失敗，請重試"))
+                    }
+                }
+            },
         )
     }
 }
@@ -339,9 +351,12 @@ private val ImportJob.title: String get() = name.ifEmpty { magnet.take(60) }
 private val ImportJob.status: String
     get() = when (state) {
         JobState.DOWNLOADING -> tr("下载中 $progress%", "Downloading $progress%", "ダウンロード中 $progress%", "다운로드 중 $progress%", "下載中 $progress%")
-        JobState.ORGANIZING -> message.ifEmpty { tr("等着整理", "Waiting to be sorted", "整理待ち", "정리 대기", "等著整理") }
+        JobState.ORGANIZING -> if (stopRequested) {
+            tr("正在停止整理…", "Stopping sorting…", "整理を停止中…", "정리 중지 중…", "正在停止整理…")
+        } else message.ifEmpty { tr("等着整理", "Waiting to be sorted", "整理待ち", "정리 대기", "等著整理") }
         JobState.ASKING -> tr("要你选", "Needs your choice", "選択が必要", "선택 필요", "要你選")
         JobState.DONE -> summary()
+        JobState.STOPPED -> tr("已停止", "Stopped", "停止済み", "중지됨", "已停止")
         JobState.FAILED -> message.ifEmpty { tr("失败", "Failed", "失敗", "실패", "失敗") }
     }
 
@@ -375,7 +390,7 @@ private fun JobRow(job: ImportJob, onClick: () -> Unit) {
 }
 
 @Composable
-private fun JobDialog(job: ImportJob, onDismiss: () -> Unit, onRetry: () -> Unit, onForget: () -> Unit) {
+private fun JobDialog(job: ImportJob, onDismiss: () -> Unit, onRetry: () -> Unit, onForget: () -> Unit, onStop: () -> Unit) {
     PikoDialog(
         onDismissRequest = onDismiss,
         title = { Text(job.status, maxLines = 3) },
@@ -397,7 +412,14 @@ private fun JobDialog(job: ImportJob, onDismiss: () -> Unit, onRetry: () -> Unit
             if (job.state == JobState.FAILED) PikoDialogConfirm(tr("重试", "Retry", "再試行", "다시 시도", "重試"), onClick = onRetry) else PikoDialogConfirm(tr("好", "OK", "OK", "확인", "好"), onClick = onDismiss)
         },
         dismissButton = {
-            if (job.state == JobState.DONE || job.state == JobState.FAILED) TextButton(onClick = onForget) { Text(tr("从列表去掉", "Remove from list", "一覧から削除", "목록에서 제거", "從列表去掉")) }
+            when (job.state) {
+                JobState.DOWNLOADING, JobState.ORGANIZING, JobState.ASKING -> TextButton(enabled = !job.stopRequested, onClick = onStop) {
+                    Text(tr("停止导入", "Stop import", "取り込みを停止", "가져오기 중지", "停止匯入"))
+                }
+                JobState.DONE, JobState.FAILED, JobState.STOPPED -> TextButton(onClick = onForget) {
+                    Text(tr("从列表去掉", "Remove from list", "一覧から削除", "목록에서 제거", "從列表去掉"))
+                }
+            }
         },
     )
 }

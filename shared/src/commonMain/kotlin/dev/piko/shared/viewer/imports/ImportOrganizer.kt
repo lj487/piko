@@ -78,6 +78,8 @@ class ImportOrganizer(
     private val rules: ImportRules,
     /** 换过编码、画质、名字的同一个视频，库里有哪些。 */
     private val similar: suspend (CloudItem) -> List<ExistingItem> = { emptyList() },
+    /** 视频、同名字幕和换下的旧版作为同一组处理。 */
+    private val beforeBatch: suspend () -> Unit = {},
     /** 记进度。每一步之前、之后都叫。 */
     private val save: suspend (ImportJob) -> Unit = {},
 ) {
@@ -127,6 +129,7 @@ class ImportOrganizer(
     // ---- 一步步做，做完一步记一步 ----
 
     private suspend fun apply(folders: ImportFolders, job: ImportJob, steps: List<Step>, note: ImportReport.() -> Unit = {}) {
+        beforeBatch()
         job.pending.clear()
         job.pending += steps
         job.report.note()

@@ -51,6 +51,7 @@ interface ImportCloud {
     suspend fun arrived(where: Map<String, String>, doubtful: Set<String>): Set<String> = where.keys
     suspend fun rename(id: String, name: String)
     suspend fun add(magnet: String, folderId: String): AddedTask
+    suspend fun stop(taskId: String)
     suspend fun tasks(ids: List<String>): Map<String, TaskState>
 }
 
@@ -102,7 +103,7 @@ data class ExistingItem(val path: String, val item: CloudItem)
 enum class Answer { NEW, OLD, BOTH }
 
 @Serializable
-enum class JobState { DOWNLOADING, ORGANIZING, ASKING, DONE, FAILED }
+enum class JobState { DOWNLOADING, ORGANIZING, ASKING, DONE, FAILED, STOPPED }
 
 /** 一次导入。存在应用私有目录，按账号分开。 */
 @Serializable
@@ -134,6 +135,7 @@ class ImportJob(
     val answers: MutableMap<String, Answer> = mutableMapOf(),
     /** 换下来的旧视频。 */
     val gone: MutableList<String> = mutableListOf(),
+    var stopRequested: Boolean = false,
 )
 
 /** 分不出留哪个：等人选。 */

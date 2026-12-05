@@ -277,6 +277,34 @@ class ViewOnlyGateTest {
     )
 
     @Test
+    fun `stopping an offline task only allows the requested task with files retained`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val route = "/drive/v1/tasks"
+        val query = mapOf("task_ids" to listOf("one"), "delete_files" to listOf("false"))
+        for (mode in listOf(ViewerWrites.VIEW, ViewerWrites.LIBRARY)) {
+            gate.writes = mode
+            assertFalse(gate.allows("DELETE", "https", drive, route, true, null, query))
+            gate.permittingOfflineStop("one") {
+                assertTrue(gate.allows("DELETE", "https", drive, route, true, null, query))
+                assertFalse(gate.allows("DELETE", "https", drive, route, true, null, query + ("delete_files" to listOf("true"))))
+                assertFalse(gate.allows("DELETE", "https", drive, route, true, null, query + ("task_ids" to listOf("one", "two"))))
+                assertFalse(gate.allows("POST", "https", drive, "$route:clear", false, "{}"))
+            }
+        }
+    }
+
+    @Test
+    fun `the SDK stops a single offline task through the view mode gate`() = runBlocking {
+        val cloud = Cloud(emptyList())
+        try {
+            PikPakImportCloud(cloud.client, cloud.gate).stop("one")
+            assertEquals(listOf("DELETE /drive/v1/tasks "), cloud.writes.toList())
+        } finally {
+            cloud.client.close()
+        }
+    }
+
+    @Test
     fun `the SDK can read but every mutation stays on the device`() = runBlocking {
         val cloud = Cloud(library)
         assertEquals(2, cloud.client.listFiles("").size)

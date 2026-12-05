@@ -79,6 +79,11 @@ internal class FakeCloud : ImportCloud {
         return AddedTask(id, "", "")
     }
 
+    override suspend fun stop(taskId: String) {
+        call("stop $taskId")
+        checkNotNull(tasks.remove(taskId))
+    }
+
     override suspend fun tasks(ids: List<String>): Map<String, TaskState> = tasks.filterKeys { it in ids }.also { call("tasks") }
 }
 

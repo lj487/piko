@@ -77,7 +77,7 @@ class ViewOnlyException(reason: String = ViewerMode.REFUSED) : PikPakException(
  * 能对哪些文件、哪些文件夹做，由用的地方管（整理见 importMayPutInto）。永久删除、清空回收站、分享没有放行的办法。
  */
 class ViewOnlyGate {
-    private class Request(val method: String, val host: String, val path: String, val hasQuery: Boolean, val body: String?) {
+    private class Request(val method: String, val host: String, val path: String, val hasQuery: Boolean, val body: String?, val query: Map<String, List<String>>) {
         val json: JsonObject? by lazy { runCatching { Json.parseToJsonElement(body.orEmpty()) }.getOrNull() as? JsonObject }
     }
 
@@ -156,6 +156,16 @@ class ViewOnlyGate {
         }, block)
     }
 
+    /** Stop one offline task while retaining its files. */
+    suspend fun <T> permittingOfflineStop(taskId: String, block: suspend () -> T): T {
+        require(taskId.isNotBlank())
+        val query = mapOf("task_ids" to listOf(taskId), "delete_files" to listOf("false"))
+        return permitting(OFFLINE_STOP, { it.drive("DELETE", TASKS_PATH) && it.hasQuery && it.query == query && it.body.isNullOrBlank() }, {
+            it.where("DELETE", TASKS_PATH).filterNot { field -> field == "query" } +
+                listOfNotNull("query".takeIf { _ -> it.query != query }, "body".takeIf { _ -> !it.body.isNullOrBlank() })
+        }, block)
+    }
+
     /** [block] 里只许往 [parentId] 传一个叫 [name]、这么大、指纹是 [hash] 的小图，和把它的内容送上去。 */
     suspend fun <T> permittingUpload(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
         require(parentId.isNotBlank() && PICTURE_NAME.matches(name) && size in 1..MAX_PICTURE)
@@ -211,6 +221,7 @@ class ViewOnlyGate {
         path: String,
         hasQuery: Boolean,
         body: String?,
+        query: Map<String, List<String>> = emptyMap(),
     ): Boolean {
         // WebSocket 握手也是 GET，但它能往服务端送东西
         val scheme = protocol.lowercase()
@@ -225,10 +236,11 @@ class ViewOnlyGate {
         if (verb == POST && cleanHost in CONFIG_HOSTS && cleanPath == CONFIG_PATH) return true
         val current = permit.value
         // 放开看片版的功能：它在做的时候不逐字核对，只拦删了回不来的和分享
-        if (current != null && writes == ViewerWrites.LIBRARY && !lasting(cleanPath)) return true
-        val request = Request(verb, cleanHost, cleanPath, hasQuery, body)
-        // 网盘接口的写操作都不带查询串；送内容的那一台带
-        val allowed = !(hasQuery && cleanHost in DRIVE_HOSTS) && current?.allows?.invoke(request) == true
+        val stopTask = verb == "DELETE" && cleanPath == TASKS_PATH
+        if (current != null && current.what != OFFLINE_STOP && writes == ViewerWrites.LIBRARY && !stopTask && !lasting(cleanPath)) return true
+        val request = Request(verb, cleanHost, cleanPath, hasQuery, body, query)
+        val allowed = (!hasQuery || cleanHost !in DRIVE_HOSTS || (stopTask && current?.what == OFFLINE_STOP)) &&
+            current?.allows?.invoke(request) == true
         if (!allowed) note(current, request)
         return allowed
     }
@@ -287,6 +299,8 @@ class ViewOnlyGate {
 
         const val POST = "POST"
         const val MOVE_PATH = "/drive/v1/files:batchMove"
+        const val TASKS_PATH = "/drive/v1/tasks"
+        const val OFFLINE_STOP = "offline-stop"
 
         /** 新建、上传、离线下载都是它，所以请求的内容要一字不差。 */
         const val FILES_PATH = "/drive/v1/files"
@@ -305,17 +319,19 @@ fun HttpClientConfig<*>.installViewOnlyGate(gate: ViewOnlyGate) {
         createClientPlugin("PikoViewOnlyGate") {
             on(Send) { request ->
                 val content = request.body
+                val url = request.url.build()
                 val allowed = gate.allows(
                     method = request.method.value,
                     protocol = request.url.protocol.name,
                     host = request.url.host,
-                    path = request.url.build().encodedPath,
-                    hasQuery = request.url.build().encodedQuery.isNotEmpty(),
+                    path = url.encodedPath,
+                    hasQuery = url.encodedQuery.isNotEmpty(),
                     body = when (content) {
                         is OutgoingContent.ByteArrayContent -> content.bytes().decodeToString()
                         is String -> content
                         else -> null
                     },
+                    query = if (request.method.value == "DELETE") url.parameters.entries().associate { it.key to it.value } else emptyMap(),
                 )
                 if (!allowed) throw ViewOnlyException()
                 proceed(request)

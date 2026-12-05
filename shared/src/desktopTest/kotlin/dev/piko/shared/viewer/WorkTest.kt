@@ -169,6 +169,60 @@ class WorkTest {
     }
 
     @Test
+    fun `stopping a download records success only after PikPak confirms and keeps files`() = runBlocking {
+        val w = World(table)
+        w.restart()
+        w.jobs.submit(listOf(magnet(1)))
+        val job = w.jobs.flow.value.single()
+        val file = w.cloud.put("/_导入中/queued/a.mp4")
+        w.cloud.fail = { it == "stop ${job.taskId}" }
+        assertFailsWith<IllegalStateException> { w.jobs.stop(job.id) }
+        assertEquals(JobState.DOWNLOADING, w.jobs.flow.value.single().state)
+        w.jobs.forget(job.id)
+        assertEquals(1, w.jobs.flow.value.size)
+        w.cloud.fail = { false }
+        w.jobs.stop(job.id)
+        assertEquals("/_导入中/queued/a.mp4", w.cloud.pathOf(file))
+        w.restart()
+        assertEquals(JobState.STOPPED, w.jobs.flow.value.single().state)
+        w.jobs.forget(job.id)
+        w.restart()
+        assertTrue(w.jobs.flow.value.isEmpty())
+        assertEquals("/_导入中/queued/a.mp4", w.cloud.pathOf(file))
+    }
+
+    @Test
+    fun `stopping organization lets the current move finish and skips further steps`() = runBlocking {
+        withTimeout(5_000) {
+            val w = World(table)
+            val started = CompletableDeferred<Unit>()
+            val respond = CompletableDeferred<Unit>()
+            val slow = object : ImportCloud by w.cloud {
+                override suspend fun move(ids: List<String>, folderId: String) {
+                    started.complete(Unit)
+                    respond.await()
+                    w.cloud.move(ids, folderId)
+                }
+            }
+            val jobs = ImportJobs(w.memory, { w.now }, { slow }, { table })
+            jobs.open("me")
+            jobs.submit(listOf(magnet(1)))
+            w.finish("t1", "Zhang San show", "Zhang San show.mp4", "readme.txt")
+            val job = jobs.flow.value.single()
+            val sorting = launch { jobs.tick() }
+            started.await()
+            jobs.stop(job.id)
+            assertTrue(jobs.flow.value.single().stopRequested)
+            respond.complete(Unit)
+            sorting.join()
+            assertEquals(1, w.cloud.calls.count { it == "move" })
+            assertTrue("/_导入中/Zhang San show/readme.txt" in w.cloud.files())
+            w.restart()
+            assertEquals(JobState.STOPPED, w.jobs.flow.value.single().state)
+        }
+    }
+
+    @Test
     fun `nothing is submitted without the rules or the folder`() = runBlocking {
         val w = World(null)
         w.restart()

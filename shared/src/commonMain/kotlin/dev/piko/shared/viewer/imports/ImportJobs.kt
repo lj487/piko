@@ -15,6 +15,7 @@ import io.github.nihildigit.pikpak.TaskPhase
 import io.github.nihildigit.pikpak.batchGetFiles
 import io.github.nihildigit.pikpak.createFolder
 import io.github.nihildigit.pikpak.createUrlFile
+import io.github.nihildigit.pikpak.deleteOfflineTasks
 import io.github.nihildigit.pikpak.getTask
 import io.github.nihildigit.pikpak.getTasks
 import io.github.nihildigit.pikpak.listFiles
@@ -63,6 +64,9 @@ class PikPakImportCloud(private val client: PikPakClient, private val gate: View
             is CreateUrlResult.InstantComplete -> AddedTask("", made.file?.id.orEmpty(), made.file?.name.orEmpty())
         }
 
+    override suspend fun stop(taskId: String) =
+        gate.permittingOfflineStop(taskId) { client.deleteOfflineTasks(listOf(taskId), deleteFiles = false) }
+
     override suspend fun tasks(ids: List<String>): Map<String, TaskState> = client.getTasks(ids).associate { listed ->
         // 列表会把“做完以后文件被移走”的任务说成出错，单独问才是任务自己的状态
         val task = if (listed.phase == TaskPhase.ERROR) client.getTask(listed.id) else listed
@@ -104,6 +108,7 @@ class ImportJobs(
     /** 每个任务上一次记下时的样子，拿去显示和存：正在整理的任务边做边变，不能直接读。 */
     private val copies = mutableMapOf<String, ImportJob>()
     private var account = ""
+    private var organizingId: String? = null
 
     /** 新的在前。 */
     val flow: StateFlow<List<ImportJob>> = shown.asStateFlow()
@@ -140,7 +145,7 @@ class ImportJobs(
         val (owner, drive, known) = turn.withLock {
             val owner = account
             val drive = cloud(owner) ?: throw ImportProblem("没有登录")
-            Triple(owner, drive, jobs.filter { it.state != JobState.FAILED }.mapTo(mutableSetOf()) { importLinkKey(it.magnet) })
+            Triple(owner, drive, jobs.filter { it.state != JobState.FAILED && it.state != JobState.STOPPED }.mapTo(mutableSetOf()) { importLinkKey(it.magnet) })
         }
         val candidates = links.map { link -> link to known.add(importLinkKey(link)) }
         val folder = if (candidates.any { it.second }) {
@@ -204,9 +209,16 @@ class ImportJobs(
         // 整理时又有新下好的、刚回答了的，接着做
         val done = mutableSetOf<String>()
         while (true) {
-            val job = turn.withLock { jobs.firstOrNull { it.state == JobState.ORGANIZING && now() >= it.nextTry && it.id !in done } } ?: break
+            val job = turn.withLock {
+                jobs.firstOrNull { it.state == JobState.ORGANIZING && (it.stopRequested || now() >= it.nextTry) && it.id !in done }
+                    ?.also { organizingId = it.id }
+            } ?: break
             done += job.id
-            organize(drive, job)
+            try {
+                organize(drive, job)
+            } finally {
+                withContext(NonCancellable) { turn.withLock { organizingId = null } }
+            }
         }
     }
 
@@ -236,10 +248,14 @@ class ImportJobs(
 
     private suspend fun organize(drive: ImportCloud, job: ImportJob) {
         try {
+            turn.withLock { if (job.stopRequested && job.pending.isEmpty()) throw StopOrganization() }
             val table = rules() ?: throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
-            ImportOrganizer(drive, ImportRules(table), similar) { turn.withLock { save(it) } }.run(job)
+            ImportOrganizer(drive, ImportRules(table), similar, beforeBatch = {
+                turn.withLock { if (job.stopRequested) throw StopOrganization() }
+            }) { turn.withLock { save(it) } }.run(job)
             turn.withLock {
                 job.state = JobState.DONE
+                job.stopRequested = false
                 job.message = ""
                 job.question = null
                 save(job)
@@ -247,14 +263,19 @@ class ImportJobs(
             onPlaced()
         } catch (e: CancellationException) {
             throw e
+        } catch (_: StopOrganization) {
+            turn.withLock { markStopped(job) }
+            if (job.report.placed.isNotEmpty()) onPlaced()
         } catch (e: AskUser) {
             turn.withLock {
+                if (job.stopRequested) return@withLock markStopped(job)
                 job.state = JobState.ASKING
                 job.question = e.question
                 save(job)
             }
         } catch (e: Exception) {
             turn.withLock {
+                if (job.stopRequested) return@withLock markStopped(job)
                 job.errors++
                 job.message = (e as? ImportProblem)?.message ?: (e as? ViewOnlyException)?.errorDescription ?: "整理时出错，稍后再试"
                 if (job.errors >= ERROR_LIMIT) job.state = JobState.FAILED
@@ -262,6 +283,54 @@ class ImportJobs(
                 save(job)
             }
         }
+    }
+
+    private class StopOrganization : Exception()
+
+    suspend fun stop(jobId: String) {
+        val owner = turn.withLock {
+            val job = jobs.firstOrNull { it.id == jobId } ?: return
+            if (job.state != JobState.DOWNLOADING) {
+                stopOrganization(job)
+                return
+            }
+            account
+        }
+        ticking.withLock {
+            val (job, drive) = turn.withLock {
+                if (owner != account) return
+                val job = jobs.firstOrNull { it.id == jobId } ?: return
+                if (job.state != JobState.DOWNLOADING) {
+                    stopOrganization(job)
+                    return
+                }
+                job to (cloud(owner) ?: throw ImportProblem("没有登录"))
+            }
+            drive.stop(job.taskId)
+            withContext(NonCancellable) { turn.withLock { markStopped(job) } }
+        }
+    }
+
+    /** 拿着 [turn] 时调用。正在整理时用上一个已存的快照，等当前步骤结算。 */
+    private suspend fun stopOrganization(job: ImportJob) {
+        if (job.state != JobState.ORGANIZING && job.state != JobState.ASKING) return
+        if (job.id != organizingId) {
+            markStopped(job)
+            return
+        }
+        job.stopRequested = true
+        val snapshot = copyOf(copies.getValue(job.id)).also { it.stopRequested = true }
+        copies[job.id] = snapshot
+        publish()
+        writeJobs(account, shown.value)
+    }
+
+    private suspend fun markStopped(job: ImportJob) {
+        job.state = JobState.STOPPED
+        job.stopRequested = false
+        job.question = null
+        job.message = ""
+        save(job)
     }
 
     suspend fun answer(jobId: String, answer: Answer) = turn.withLock {
@@ -286,8 +355,10 @@ class ImportJobs(
 
     /** 从列表里去掉。不动网盘里的东西。 */
     suspend fun forget(jobId: String) = turn.withLock {
-        if (jobs.removeAll { it.id == jobId && it.state != JobState.ORGANIZING }) copies -= jobId
-        save()
+        if (jobs.removeAll { it.id == jobId && it.state in setOf(JobState.DONE, JobState.FAILED, JobState.STOPPED) }) {
+            copies -= jobId
+            save()
+        }
     }
 
     /** 记下这几个变了的，存起来。拿着 [turn] 时叫；正在整理的任务只由整理它的那边叫。 */

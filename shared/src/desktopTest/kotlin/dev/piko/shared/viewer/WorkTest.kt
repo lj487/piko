@@ -172,7 +172,8 @@ class WorkTest {
     fun `stopping a download records success only after PikPak confirms and keeps files`() = runBlocking {
         val w = World(table)
         w.restart()
-        w.jobs.submit(listOf(magnet(1)))
+        val ed2k = "ed2k://|file|clip.mkv|123456|0123456789abcdef0123456789abcdef|/"
+        w.jobs.submit(listOf(ed2k))
         val job = w.jobs.flow.value.single()
         val file = w.cloud.put("/_导入中/queued/a.mp4")
         w.cloud.fail = { it == "stop ${job.taskId}" }
@@ -189,6 +190,36 @@ class WorkTest {
         w.restart()
         assertTrue(w.jobs.flow.value.isEmpty())
         assertEquals("/_导入中/queued/a.mp4", w.cloud.pathOf(file))
+    }
+
+    @Test
+    fun `a stop racing with download completion preserves a completed import`() = runBlocking {
+        withTimeout(5_000) {
+            val w = World(table)
+            val checking = CompletableDeferred<Unit>()
+            val reply = CompletableDeferred<Unit>()
+            val cloud = object : ImportCloud by w.cloud {
+                override suspend fun tasks(ids: List<String>): Map<String, TaskState> {
+                    checking.complete(Unit)
+                    reply.await()
+                    return w.cloud.tasks(ids)
+                }
+            }
+            val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table })
+            jobs.open("me")
+            jobs.submit(listOf(magnet(1)))
+            val id = jobs.flow.value.single().id
+            w.finish("t1", "Zhang San show", "Zhang San show.mp4")
+            val refreshing = launch { jobs.tick() }
+            checking.await()
+            val stopping = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { jobs.stop(id) }
+            reply.complete(Unit)
+            refreshing.join()
+            stopping.join()
+            assertEquals(JobState.DONE, jobs.flow.value.single().state)
+            assertTrue(w.cloud.calls.none { it.startsWith("stop ") })
+            assertTrue("/按人物/张三 Zhang San/Zhang San show.mp4" in w.cloud.files())
+        }
     }
 
     @Test

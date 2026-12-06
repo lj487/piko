@@ -4,6 +4,11 @@ import UIKit
 /// Owns a VLC input and its UIKit rendering surface. Its caller owns the playback session.
 @MainActor
 final class VlcPlayback {
+    struct Track {
+        let id: Int32
+        let title: String
+    }
+
     private let player: VLCMediaPlayer
 
     init(url: URL, surface: UIView, options: [String] = []) {
@@ -18,6 +23,36 @@ final class VlcPlayback {
     var videoSize: CGSize { player.hasVideoOut ? player.videoSize : .zero }
     var isPlaying: Bool { player.isPlaying }
     var isSeekable: Bool { player.isSeekable }
+    var audioTracks: [Track] { tracks(player.audioTrackIndexes, names: player.audioTrackNames) }
+    var subtitleTracks: [Track] { tracks(player.videoSubTitlesIndexes, names: player.videoSubTitlesNames) }
+
+    private func tracks(_ indexes: [Any]?, names: [Any]?) -> [Track] {
+        let ids = indexes as? [NSNumber] ?? []
+        let labels = names as? [String] ?? []
+        return ids.enumerated().compactMap { index, value in
+            let id = value.int32Value
+            guard id >= 0 else { return nil }
+            let title = labels.indices.contains(index) ? labels[index].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            return Track(id: id, title: title.isEmpty ? "轨道 \(id)" : title)
+        }
+    }
+
+    var selectedAudioTrack: Int32 { player.currentAudioTrackIndex }
+
+    func selectAudioTrack(_ id: Int32) {
+        player.currentAudioTrackIndex = id
+    }
+
+    var selectedSubtitleTrack: Int32 { player.currentVideoSubTitleIndex }
+
+    func selectSubtitleTrack(_ id: Int32) {
+        player.currentVideoSubTitleIndex = id
+    }
+
+    func setSubtitleDelay(ms: Int32) {
+        player.currentVideoSubTitleDelay = Int(ms) * 1_000
+    }
+
     var rate: Float {
         get { player.rate }
         set { player.rate = newValue }

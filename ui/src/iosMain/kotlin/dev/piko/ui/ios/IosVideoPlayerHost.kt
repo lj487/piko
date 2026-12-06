@@ -206,6 +206,7 @@ private class PlayerSession(
     private var wasPlaying: Boolean = false
     private var subtitlesAutoSelected: Boolean = false
     private var subtitleOverlay: IosSubtitleOverlay? = null
+    private var activeSubtitleDelayMs = 0
     private var subtitleJob: Job? = null
 
     // 车载与锁屏的“正在播放”、方向盘上一个下一个、投屏换地址
@@ -444,6 +445,7 @@ private class PlayerSession(
         subtitleOverlay?.dispose()
         IosPlaying.on = false
         subtitleOverlay = null
+        activeSubtitleDelayMs = 0
         val center = NSNotificationCenter.defaultCenter
         activeObservers.forEach { center.removeObserver(it) }
         activeObservers.clear()
@@ -1034,8 +1036,17 @@ private class PlayerSession(
                         surface = current.own?.let(::OwnSubtitleSurface) ?: SystemSubtitleSurface(current.system ?: return@launch),
                         player = current.player,
                         stylePrefs = services.preferences.currentSnapshot.subtitleStyle,
-                        onExternalShown = { if (subtitlesAutoSelected) current.player.currentItem?.let(::hideEmbeddedSubtitle) },
-                    ).also { subtitleOverlay = it }
+                        compatibilityPositionMs = {
+                            current.own?.takeIf { it.compatibilityState != IosCompatibilityState.INACTIVE }?.positionMs
+                        },
+                        onExternalShown = {
+                            current.own?.disableCompatibilitySubtitles()
+                            if (subtitlesAutoSelected) current.player.currentItem?.let(::hideEmbeddedSubtitle)
+                        },
+                    ).also {
+                        subtitleOverlay = it
+                        it.delayMs = activeSubtitleDelayMs
+                    }
                     overlay.add(if (isChineseSubtitle(label, null)) tr("中文", "Chinese", "中国語", "중국어", "中文") + " · $label" else label.ifBlank { tr("字幕", "Subtitles", "字幕", "자막", "字幕") }, cues)
                     current.own?.refresh()
                 }
@@ -1404,9 +1415,8 @@ private class PlayerSession(
         wrappedUrl = null
         if (playback !== stream) playback?.close()
         playback = stream
-        subtitleJob?.cancel()
-        subtitleOverlay?.dispose()
-        subtitleOverlay = null
+        if (subtitleOverlay?.hasExternal == true) screen.disableCompatibilitySubtitles()
+        screen.applyCompatibilitySubtitleDelay(activeSubtitleDelayMs)
         carDelegate?.detach()
         carDelegate = null
         pendingInitialSeekMs = 0L
@@ -1418,6 +1428,7 @@ private class PlayerSession(
             var savedAt = TimeSource.Monotonic.markNow()
             while (stillShowing(current, ticket)) {
                 val state = screen.compatibilityState
+                subtitleOverlay?.refresh()
                 IosPlaying.on = state == IosCompatibilityState.PLAYING
                 if (state != last) stream?.updateIntent {
                     val service = when (state) {
@@ -1435,7 +1446,7 @@ private class PlayerSession(
                 }
                 if (state != last && (state == IosCompatibilityState.PAUSED || state == IosCompatibilityState.ENDED)) {
                     flushActiveProgress(urgent = true, triggerFlush = false)
-                    if (state == IosCompatibilityState.ENDED && ViewerMode.data?.settings?.flow?.value?.playNext == true) {
+                    if (state == IosCompatibilityState.ENDED && !checkingQuality && ViewerMode.data?.settings?.flow?.value?.playNext == true) {
                         playAdjacent(1)
                     }
                 }
@@ -1533,14 +1544,17 @@ private class PlayerSession(
         name: String,
         recoveryPosition: ResumeSnapshot? = null,
         restoreOnFailure: Boolean = true,
+        fromCompatibility: Boolean = false,
     ): Boolean {
         val request = activeRequest ?: return false
         val fileId = activeFileId
-        if (fileId.isBlank()) return false
+        val local = activeLocalPath.takeIf { fromCompatibility }
+        if (fileId.isBlank() && local == null) return false
         var prepared: PreparedPlayback? = null
         var bridge: WrappedAvPlayerUrl? = null
         try {
-            val direct = if (name.isEmpty()) quickLink(activeSessionClient, request) else null
+            val direct = if (local != null) NSURL.fileURLWithPath(local)
+                else if (name.isEmpty()) quickLink(activeSessionClient, request) else null
             if (direct == null) {
                 val position = recoveryPosition?.position ?: resumeSnapshot(current).position
                 val made = prepareExactQuality(fileId, name, position) ?: return false
@@ -1555,8 +1569,11 @@ private class PlayerSession(
             val url = direct ?: bridge?.let { NSURL.URLWithString(it.playbackUrl) } ?: return false
             if (!stillShowing(current, ticket) || externalActive || pipActive) return false
             val player = current.player
-            val oldItem = player.currentItem ?: return false
-            val resume = recoveryPosition ?: resumeSnapshot(current)
+            val screen = current.own
+            if (fromCompatibility && screen?.compatibilityState !in setOf(IosCompatibilityState.PLAYING, IosCompatibilityState.PAUSED)) return false
+            val oldItem = player.currentItem
+            if (oldItem == null && !fromCompatibility) return false
+            var resume = recoveryPosition ?: resumeSnapshot(current)
             val asset = if (direct != null) directAsset(url, activeTitle) else AVURLAsset.URLAssetWithURL(url, options = null)
             val candidate = AVPlayerItem.playerItemWithAsset(asset)
             val muted = player.muted
@@ -1565,17 +1582,26 @@ private class PlayerSession(
             backing?.cancel()
             backing = null
             backingTries = 0
-            stopMonitoring()
+            if (!fromCompatibility) stopMonitoring()
             checkingQuality = true
             player.pause()
             player.muted = true
             player.replaceCurrentItemWithPlayerItem(candidate)
+            if (fromCompatibility) screen?.setNativeProbe(true)
             var committed = false
             try {
                 val candidateInfo = prepared?.info
                 val videoTranscode = candidateInfo?.isOrigin == false && candidateInfo.kind == PlayableMediaKind.Video
-                val usable = verifyCandidate(current, candidate, resume, prepared, videoTranscode)
+                val usable = verifyCandidate(current, candidate, resume, prepared, videoTranscode, fromCompatibility)
                 if (!usable || !stillShowing(current, ticket) || externalActive || pipActive) return false
+                if (fromCompatibility && screen != null) {
+                    val latest = ResumeSnapshot(screen.positionMs, screen.playing, screen.playbackRate)
+                    if (kotlin.math.abs(latest.position - resume.position) > 250 &&
+                        withTimeoutOrNull(QUALITY_TIMEOUT_MS) { seekCandidate(player, latest.position) } != true
+                    ) return false
+                    if (!stillShowing(current, ticket)) return false
+                    resume = latest
+                }
                 val before = playback
                 val beforeUrl = wrappedUrl
                 playback = prepared
@@ -1590,6 +1616,12 @@ private class PlayerSession(
                 pendingInitialSeekMs = 0L
                 subtitlesAutoSelected = false
                 speed.reset()
+                if (fromCompatibility && screen != null) {
+                    stopMonitoring()
+                    player.volume = screen.volume
+                    screen.cancelCompatibility()
+                    if (subtitleOverlay?.hasExternal == true) hideEmbeddedSubtitle(candidate)
+                }
                 committed = true
                 beforeUrl?.close()
                 before?.close()
@@ -1606,7 +1638,9 @@ private class PlayerSession(
                     } else {
                         player.pause()
                         player.replaceCurrentItemWithPlayerItem(oldItem)
-                        if ((restoreOnFailure || !currentCoroutineContext().isActive) && stillShowing(current, ticket)) {
+                        if (fromCompatibility) {
+                            screen?.setNativeProbe(false)
+                        } else if (oldItem != null && (restoreOnFailure || !currentCoroutineContext().isActive) && stillShowing(current, ticket)) {
                             pendingInitialSeekMs = resume.position
                             playAfterSeek = resume.playing
                             playAfterSeekRate = resume.rate
@@ -1631,6 +1665,7 @@ private class PlayerSession(
         resume: ResumeSnapshot,
         prepared: PreparedPlayback?,
         videoTranscode: Boolean,
+        nativePictureOnly: Boolean,
     ): Boolean {
         val player = current.player
         return withTimeoutOrNull(QUALITY_TIMEOUT_MS) {
@@ -1638,15 +1673,17 @@ private class PlayerSession(
             if (item.status != AVPlayerItemStatusReadyToPlay) return@withTimeoutOrNull false
             if (resume.position > 0L && !seekCandidate(player, resume.position)) return@withTimeoutOrNull false
             player.play()
-            var previousAudioPosition: Double? = null
+            var previousPosition: Double? = null
             while (item.status == AVPlayerItemStatusReadyToPlay) {
                 val audioOnly = trackLayout(item, videoTranscode) == PlaybackTrackLayout.AUDIO_ONLY
-                val audioPosition = if (audioOnly && player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+                val position = if ((audioOnly || nativePictureOnly) && player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
                     CMTimeGetSeconds(player.currentTime()).takeIf { it.isFinite() }
                 } else null
-                val audioAdvancing = audioPosition != null && previousAudioPosition?.let { audioPosition > it } == true
-                previousAudioPosition = audioPosition
-                val confirmed = if (audioOnly) audioAdvancing else pictureReady(current) == true
+                val advancing = position != null && previousPosition?.let { position > it } == true
+                previousPosition = position
+                val confirmed = if (audioOnly) advancing
+                    else if (nativePictureOnly) current.own?.nativePictureReady == true && advancing
+                    else pictureReady(current) == true
                 if (confirmed) {
                     if (!resume.playing) {
                         player.pause()
@@ -1903,9 +1940,10 @@ private class PlayerSession(
         override val subtitleSize: Int get() = subtitleStyle.fontSize
         override val subtitlePosition: Int get() = subtitleStyle.position
         override val subtitleShade: Int get() = subtitleStyle.let { if (it.showBackground) it.backgroundOpacity else 0 }
-        override val subtitleDelayMs: Int get() = subtitles?.delayMs ?: 0
+        override val subtitleDelayMs: Int get() = if (current) activeSubtitleDelayMs else 0
 
         override fun changeSubtitles(size: Int, position: Int, shade: Int, delayMs: Int) {
+            if (!current) return
             val before = subtitleStyle
             val style = before.copy(
                 fontSize = size,
@@ -1913,14 +1951,19 @@ private class PlayerSession(
                 showBackground = shade > 0,
                 backgroundOpacity = if (shade > 0) shade else before.backgroundOpacity,
             ).sanitize()
+            activeSubtitleDelayMs = delayMs
             subtitles?.delayMs = delayMs
+            screen.applyCompatibilitySubtitleDelay(delayMs)
             subtitles?.restyle(style)
             if (style != before) scope.launch { services.preferences.setSubtitleStylePrefs(style) }
         }
 
         override fun resetSubtitles() {
+            if (!current) return
             val style = SubtitleStylePrefs.DEFAULT
+            activeSubtitleDelayMs = 0
             subtitles?.delayMs = 0
+            screen.applyCompatibilitySubtitleDelay(0)
             subtitles?.restyle(style)
             scope.launch { services.preferences.setSubtitleStylePrefs(style) }
         }
@@ -1999,6 +2042,29 @@ private class PlayerSession(
                     screen.tell(tr("兼容播放未能打开，已保留当前来源", "Compatibility playback could not open; current source retained",
                         "互換再生を開始できませんでした", "호환 재생을 열 수 없습니다", "相容播放未能開啟，已保留目前來源"))
                 }
+            }
+        }
+
+        override fun useNativePlayback() {
+            if (!current || checkingQuality) return
+            launchQualityChange {
+                if (!current || screen.compatibilityState !in setOf(IosCompatibilityState.PLAYING, IosCompatibilityState.PAUSED)) {
+                    return@launchQualityChange
+                }
+                val candidates = if (activeLocalPath != null) listOf("") else {
+                    val cap = ViewerMode.data?.settings?.flow?.value?.quality ?: 0
+                    val available = withTimeoutOrNull(QUALITY_TIMEOUT_MS) { knownQualities(activeFileId) }.orEmpty()
+                    recoveryTranscodes(available, cap, failedQualities, 2) + ""
+                }
+                for (source in candidates) {
+                    if (!current) return@launchQualityChange
+                    val resume = ResumeSnapshot(screen.positionMs, screen.playing, screen.playbackRate)
+                    if (changeSource(mine, ticket, source, resume, fromCompatibility = true)) {
+                        screen.tell("已切回系统解码，可使用小窗和投屏")
+                        return@launchQualityChange
+                    }
+                }
+                if (current) screen.tell("当前没有可用的系统播放源，继续兼容播放")
             }
         }
 

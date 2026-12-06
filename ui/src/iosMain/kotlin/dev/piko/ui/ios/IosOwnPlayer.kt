@@ -95,6 +95,7 @@ interface IosPlayerHost {
 
     val canUseCompatibility: Boolean
     fun useCompatibilityPlayer()
+    fun useNativePlayback()
 
     /** 手机解不了，挑别的播放器。 */
     fun openElsewhere()
@@ -136,6 +137,11 @@ interface IosPlayerScreen {
     fun playLocalCompatibility(path: String, startMs: Long, playing: Boolean, rate: Float): Boolean
     fun playCloudCompatibility(proxyUrl: String, startMs: Long, playing: Boolean, rate: Float): Boolean
     fun cancelCompatibility()
+    fun disableCompatibilitySubtitles()
+    fun applyCompatibilitySubtitleDelay(delayMs: Int)
+    fun setNativeProbe(visible: Boolean)
+    val nativePictureReady: Boolean
+    val playbackRate: Float
 
     val compatibilityState: IosCompatibilityState
 

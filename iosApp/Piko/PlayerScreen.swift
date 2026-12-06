@@ -222,7 +222,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         route.isHidden = true
         pipButton.isHidden = true
         qualityButton.isHidden = true
-        subtitleButton.isHidden = true
+        subtitleButton.isHidden = false
         pip?.canStartPictureInPictureAutomaticallyFromInline = false
         stuck = false
         engine.volume = 0
@@ -253,6 +253,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             } else if !start.seekIssued || abs(Int64(compatibility.positionMs) - Int64(start.positionMs)) <= 1_250 {
                 compatibilityStart = nil
                 compatibility.rate = speed
+                if let host {
+                    if host.subtitleIndex >= 0 { compatibility.selectSubtitleTrack(-1) }
+                    compatibility.setSubtitleDelay(ms: host.subtitleDelayMs)
+                }
                 if !start.playing { compatibility.pause() }
                 compatibility.volume = start.volume
             }
@@ -345,6 +349,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     var pictureReady: Bool { compatibility.map { $0.videoSize != .zero } ?? picture.playerLayer.isReadyForDisplay }
+    var nativePictureReady: Bool { picture.playerLayer.isReadyForDisplay }
+    var playbackRate: Float { speed }
+
+    func setNativeProbe(visible: Bool) {
+        guard compatibility != nil else { return }
+        picture.playerLayer.player = visible ? player : nil
+    }
 
     func loading(text: String) {
         loadingLabel.text = text
@@ -370,6 +381,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         stuck = false
         showState()
     }
+
+    func disableCompatibilitySubtitles() { compatibility?.selectSubtitleTrack(-1) }
+
+    func applyCompatibilitySubtitleDelay(delayMs: Int32) { compatibility?.setSubtitleDelay(ms: delayMs) }
 
     var durationMs: Int64 {
         guard let seconds = duration else { return 0 }
@@ -1233,7 +1248,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 self?.orient(mode)
             }
         })
-        if compatibility != nil { return [direction, gestures] }
+        if compatibility != nil {
+            var actions: [UIMenuElement] = [direction, gestures]
+            if let audio = compatibilityAudioMenu() { actions.append(audio) }
+            actions.append(UIAction(title: "切回系统解码，可用小窗和投屏", image: UIImage(systemName: "pip.enter")) { [weak self] _ in
+                self?.host?.useNativePlayback()
+            })
+            return actions
+        }
         let shape = UIMenu(title: "画面比例", image: UIImage(systemName: "aspectratio"), children: shapeMenu())
         let system = UIAction(title: "这个用系统播放器放", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.host?.useSystemPlayer() }
         var actions: [UIMenuElement] = [direction, shape, gestures, system]
@@ -1243,6 +1265,20 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             })
         }
         return actions
+    }
+
+    private func compatibilityAudioMenu() -> UIMenu? {
+        guard let engine = compatibility, compatibilityStart == nil else { return nil }
+        let tracks = engine.audioTracks
+        guard tracks.count > 1 else { return nil }
+        let selected = engine.selectedAudioTrack
+        let rows = tracks.map { track in
+            UIAction(title: track.title, state: track.id == selected ? .on : .off) { [weak self, weak engine] _ in
+                guard let engine, self?.compatibility === engine else { return }
+                engine.selectAudioTrack(track.id)
+            }
+        }
+        return UIMenu(title: "音轨", image: UIImage(systemName: "waveform"), children: rows)
     }
 
     private func qualityMenu(known: Bool) -> [UIMenuElement] {
@@ -1280,6 +1316,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private func subtitleMenu() -> [UIMenuElement] {
+        if let compatibility { return compatibilitySubtitleMenu(compatibility) }
         guard let host, let item = player?.currentItem else { return [] }
         let inner = group(.legible)
         let innerChosen = inner.flatMap { item.currentMediaSelection.selectedMediaOption(in: $0) }
@@ -1309,6 +1346,33 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         }
         menu.append(UIAction(title: "字幕样式", image: UIImage(systemName: "textformat.size")) { [weak self] _ in self?.openStyle() })
         return menu
+    }
+
+    private func compatibilitySubtitleMenu(_ engine: VlcPlayback) -> [UIMenuElement] {
+        guard let host else { return [] }
+        let external = host.subtitleIndex
+        let embedded = engine.selectedSubtitleTrack
+        var rows: [UIMenuElement] = [UIAction(title: "不要字幕", state: external < 0 && embedded < 0 ? .on : .off) { [weak self] _ in
+            self?.host?.chooseSubtitle(index: -1)
+            self?.disableCompatibilitySubtitles()
+        }]
+        for index in 0 ..< host.subtitleCount {
+            rows.append(UIAction(title: host.subtitleName(index: index), state: index == external ? .on : .off) { [weak self] _ in
+                self?.disableCompatibilitySubtitles()
+                self?.host?.chooseSubtitle(index: index)
+            })
+        }
+        for track in engine.subtitleTracks {
+            rows.append(UIAction(title: "内封 · " + track.title, state: track.id == embedded ? .on : .off) { [weak self, weak engine] _ in
+                guard let engine, self?.compatibility === engine else { return }
+                self?.host?.chooseSubtitle(index: -1)
+                engine.selectSubtitleTrack(track.id)
+            })
+        }
+        rows.append(UIAction(title: "字幕样式与时间偏移", image: UIImage(systemName: "textformat.size")) { [weak self] _ in
+            self?.openStyle()
+        })
+        return rows
     }
 
     private func showPanel(_ title: String, _ content: UIView, reset: (() -> Void)? = nil) {
@@ -1376,7 +1440,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             }
         }, for: .touchUpInside)
         let note = UILabel()
-        note.text = "只影响外挂字幕，时间偏移仅在本次播放有效"
+        note.text = compatibility == nil ? "只影响外挂字幕，时间偏移仅在本次播放有效" : "样式用于外挂字幕，时间偏移也适用于内封字幕"
         note.textColor = UIColor.white.withAlphaComponent(0.6)
         note.font = .systemFont(ofSize: 12)
         note.numberOfLines = 0
@@ -1514,6 +1578,22 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     #if DEBUG && targetEnvironment(simulator)
     var compatibilityCheckTimelineMs: Int64 { Int64(Double(bar.value) * Double(durationMs)) }
     var compatibilityCheckCanSeek: Bool { bar.isEnabled }
+    var compatibilityCheckAudioMenuCount: Int { compatibilityAudioMenu()?.children.count ?? 0 }
+    var compatibilityCheckAudioTrack: Int32? { compatibility?.selectedAudioTrack }
+    var compatibilityCheckSubtitleTrack: Int32? { compatibility?.selectedSubtitleTrack }
+
+    func compatibilityCheckSelectSubtitle() -> Int32? {
+        guard let engine = compatibility, let track = engine.subtitleTracks.first else { return nil }
+        engine.selectSubtitleTrack(track.id)
+        return track.id
+    }
+
+    func compatibilityCheckSwitchAudio() -> Int32? {
+        guard let engine = compatibility,
+              let other = engine.audioTracks.first(where: { $0.id != engine.selectedAudioTrack }) else { return nil }
+        engine.selectAudioTrack(other.id)
+        return other.id
+    }
 
     func startLocalCompatibilityCheck(path: String) -> Bool {
         loadViewIfNeeded()

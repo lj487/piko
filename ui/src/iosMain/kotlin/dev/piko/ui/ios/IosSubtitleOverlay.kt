@@ -60,6 +60,7 @@ internal class IosSubtitleOverlay(
     private val surface: SubtitleSurface,
     private val player: AVPlayer,
     stylePrefs: SubtitleStylePrefs,
+    private val compatibilityPositionMs: () -> Long? = { null },
     /** 开始画外挂字幕时叫一次，让系统别再画内封的。 */
     private val onExternalShown: () -> Unit,
 ) {
@@ -164,8 +165,9 @@ internal class IosSubtitleOverlay(
 
     fun refresh() {
         if (disposed) return
-        val seconds = CMTimeGetSeconds(player.currentTime())
-        val text = if (seconds.isFinite() && seconds >= 0.0) selected?.cues?.textAt((seconds * 1_000.0).roundToLong() - delayMs) else null
+        val position = compatibilityPositionMs() ?: CMTimeGetSeconds(player.currentTime())
+            .takeIf { it.isFinite() && it >= 0.0 }?.let { (it * 1_000.0).roundToLong() }
+        val text = position?.let { selected?.cues?.textAt(it - delayMs) }
         if (text != shownText) {
             shownText = text
             label.text = text

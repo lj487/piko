@@ -31,12 +31,15 @@ class ClipboardInboxTest {
 
     @Test
     fun `reporting a bad torrent leaves valid links waiting for confirmation`() {
-        val link = magnet(3)
-        ViewerInbox.offer(link)
-        ViewerInbox.offerTorrent(byteArrayOf(0))
-        ViewerInbox.dismissProblem(assertNotNull(ViewerInbox.problem.value))
-        assertNull(ViewerInbox.problem.value)
-        assertEquals(listOf(link), ViewerInbox.waiting.value)
+        val ed2k = "ed2k://|file|clip.mkv|123456|0123456789abcdef0123456789abcdef|/"
+        for (link in listOf(magnet(3), ed2k)) {
+            ViewerInbox.clear()
+            ViewerInbox.offer(link)
+            ViewerInbox.offerTorrent(byteArrayOf(0))
+            ViewerInbox.dismissProblem(assertNotNull(ViewerInbox.problem.value))
+            assertNull(ViewerInbox.problem.value)
+            assertEquals(listOf(link), ViewerInbox.waiting.value)
+        }
     }
 
     @Test

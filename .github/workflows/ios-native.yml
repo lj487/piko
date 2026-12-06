@@ -193,7 +193,7 @@ jobs:
           grep -q "App started:" "$RUNNER_TEMP/piko-sim-stdout.log"
           grep -q "showing sign-in" "$RUNNER_TEMP/piko-sim-stdout.log"
           ! grep -q "Uncaught exception" "$RUNNER_TEMP/piko-sim-stdout.log"
-          for check in 1 2 3 4 5 6 7 8 9 10; do
+          for check in $(seq 1 25); do
             grep -qF "MKV pause/seek/resume probe passed" "$RUNNER_TEMP/piko-sim-stdout.log" && break
             kill -0 "$APP_PID"
             sleep 2

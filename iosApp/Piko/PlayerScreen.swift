@@ -22,8 +22,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private var compatibilitySurface: UIView?
     private var compatibilityTimer: Timer?
     private var compatibilityFailed = false
-    private var compatibilitySeek: (positionMs: Int32, deadline: CFTimeInterval)?
+    private var compatibilitySeek: CompatibilitySeek?
     private var compatibilityPlayingRequested = false
+    private struct CompatibilitySeek {
+        let positionMs: Int32
+        var resumeFromMs: Int32? = nil
+        var deadline: CFTimeInterval = 0
+    }
     private struct CompatibilityStart {
         let positionMs: Int32
         let playing: Bool
@@ -261,14 +266,12 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 compatibility.volume = start.volume
             }
         }
-        if let seek = compatibilitySeek {
-            if abs(Int64(compatibility.positionMs) - Int64(seek.positionMs)) <= 500 {
-                compatibilitySeek = nil
-            } else if compatibilityPlayingRequested, compatibility.isPlaying, CACurrentMediaTime() >= seek.deadline {
-                // Some demuxers leave a paused seek pending until the input is playing again.
-                compatibilitySeek = nil
-                compatibility.seek(to: seek.positionMs)
-            }
+        if let seek = compatibilitySeek, let resumeFromMs = seek.resumeFromMs,
+           compatibilityPlayingRequested, compatibility.isPlaying,
+           abs(Int64(compatibility.positionMs) - Int64(resumeFromMs)) >= 100 || CACurrentMediaTime() >= seek.deadline {
+            // Submit the seek after the input has resumed, so a paused Matroska seek cannot stall it.
+            compatibilitySeek = nil
+            if !compatibility.seek(to: seek.positionMs) { showCannotSeek() }
         }
         showState()
     }
@@ -909,7 +912,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private var timelinePosition: Double {
-        if !compatibilityPlayingRequested, let seek = compatibilitySeek {
+        if let seek = compatibilitySeek {
             return Double(seek.positionMs) / 1_000
         }
         return position
@@ -920,8 +923,11 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             guard compatibilityStart == nil, !compatibilityFailed, compatibility.state != .error else { return }
             compatibilityPlayingRequested = !compatibilityPlayingRequested || compatibility.state == .ended
             if compatibilityPlayingRequested {
+                compatibilitySeek?.resumeFromMs = compatibility.positionMs
+                compatibilitySeek?.deadline = CACurrentMediaTime() + 0.8
                 compatibility.play()
             } else {
+                compatibilitySeek?.resumeFromMs = nil
                 compatibility.pause()
             }
             showState()
@@ -970,8 +976,16 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         if let compatibility {
             guard compatibilityStart == nil else { return }
             let milliseconds = Int32(min(Double(Int32.max), target * 1_000))
-            guard compatibility.seek(to: milliseconds) else { return showCannotSeek() }
-            compatibilitySeek = compatibilityPlayingRequested ? nil : (milliseconds, CACurrentMediaTime() + 0.8)
+            guard compatibility.isSeekable else { return showCannotSeek() }
+            if compatibilityPlayingRequested && compatibility.isPlaying && compatibilitySeek == nil {
+                if !compatibility.seek(to: milliseconds) { showCannotSeek() }
+            } else {
+                compatibilitySeek = CompatibilitySeek(positionMs: milliseconds)
+                if compatibilityPlayingRequested {
+                    compatibilitySeek?.resumeFromMs = compatibility.positionMs
+                    compatibilitySeek?.deadline = CACurrentMediaTime() + 0.8
+                }
+            }
             tickUi()
             return
         }

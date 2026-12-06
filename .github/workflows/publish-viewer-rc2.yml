@@ -49,6 +49,29 @@ jobs:
           from pathlib import Path
           from zipfile import ZipFile
 
+          def arm64_device_slice(image):
+              magic, count = struct.unpack_from(">II", image)
+              offsets = [0]
+              if magic in (0xCAFEBABE, 0xCAFEBABF):
+                  fmt = ">IIQQII" if magic == 0xCAFEBABF else ">IIIII"
+                  offsets = [
+                      entry[2] for entry in (
+                          struct.unpack_from(fmt, image, 8 + i * struct.calcsize(fmt)) for i in range(count)
+                      ) if entry[0] == 0x100000C
+                  ]
+              for offset in offsets:
+                  magic, cpu, _, _, commands = struct.unpack_from("<IIIII", image, offset)
+                  if magic != 0xFEEDFACF or cpu != 0x100000C:
+                      continue
+                  cursor = offset + 32
+                  for _ in range(commands):
+                      command, length = struct.unpack_from("<II", image, cursor)
+                      assert length >= 8
+                      if command == 0x25 or (command == 0x32 and struct.unpack_from("<I", image, cursor + 8)[0] == 2):
+                          return True
+                      cursor += length
+              return False
+
           ipa = Path(sys.argv[1])
           root = "Payload/Piko.app/"
           with ZipFile(ipa) as archive:
@@ -64,8 +87,8 @@ jobs:
               host = archive.read(root + "Piko")
               framework = archive.read(root + "Frameworks/MobileVLCKit.framework/MobileVLCKit")
               for name, image in [("Piko host", host), ("MobileVLCKit", framework)]:
-                  magic, cpu = struct.unpack_from("<II", image)
-                  assert magic == 0xFEEDFACF and cpu == 0x100000C, f"{name} is not arm64"
+                  assert arm64_device_slice(image), f"{name} has no arm64 iPhone device slice"
+                  print(f"{name} has an arm64 iPhone device slice")
               assert b"MobileVLCKit.framework/MobileVLCKit" in host
               license_text = archive.read(root + "COPYING.txt").decode("utf-8", errors="replace")
               assert "GNU LESSER GENERAL PUBLIC LICENSE" in license_text.upper()

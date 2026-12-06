@@ -2,8 +2,12 @@ package dev.piko.shared.smoke
 
 import dev.piko.download.DownloadStatus
 import dev.piko.download.DownloadTask
+import dev.piko.shared.data.ArchivePasswordVault
+import dev.piko.shared.data.InstantMagnetRepository
+import dev.piko.shared.data.OfflinePackTracker
 import dev.piko.shared.data.PikoClientProvider
 import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.data.TaskRepository
 import dev.piko.shared.download.DownloadFolderSource
 import dev.piko.shared.download.DriveDownloadFolderSource
 import dev.piko.shared.download.PikoDownloadCoordinator
@@ -11,6 +15,13 @@ import dev.piko.shared.download.PikoDownloadStorage
 import dev.piko.shared.media.PikoMediaRepository
 import dev.piko.shared.media.cache.PikoFileCachePool
 import dev.piko.shared.media.testing.FakePikPakCloud
+import dev.piko.shared.state.ArchiveExtractSession
+import dev.piko.shared.state.FolderVaultSession
+import dev.piko.shared.state.InstantSaveRecords
+import dev.piko.shared.state.TransferItem
+import dev.piko.shared.state.TransfersState
+import dev.piko.shared.upload.PikoUploadCoordinator
+import dev.piko.shared.upload.PikoUploadSources
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.PikPakStreamReader
@@ -236,10 +247,23 @@ class DownloadPersistenceAndDedupSmokeTest {
     }
 
     @Test
-    fun `multiple folders and file batches share concurrency cap and pauseAll keeps queue stopped`() = smoke { scope ->
+    fun `multiple folders and file batches share concurrency cap and pauseAll keeps queue stopped`() =
+        mixedDownloadPause(useTransferPage = false)
+
+    @Test
+    fun `transfer page pauses and resumes all mixed download batches`() = mixedDownloadPause(useTransferPage = true)
+
+    private fun mixedDownloadPause(useTransferPage: Boolean) = smoke { scope ->
         val root = Files.createTempDirectory("piko-queue").toFile()
+        val rangeStarted = CompletableDeferred<Unit>()
+        val releaseRange = CompletableDeferred<Unit>()
         try {
-            val server = FakePikPakServer().apply { cdnDelayMs = 80 }
+            val server = FakePikPakServer().apply {
+                beforeCdnRange = {
+                    rangeStarted.complete(Unit)
+                    releaseRange.await()
+                }
+            }
             val first = server.addFolder("a:b")
             val second = server.addFolder("a b")
             repeat(3) { number ->
@@ -251,6 +275,22 @@ class DownloadPersistenceAndDedupSmokeTest {
             val prefs = MemoryPreferences()
             val drive = PikoDriveRepository(provider, prefs)
             val coordinator = PikoDownloadCoordinator(provider, prefs, DirectoryStorage(root), scope)
+            val transfers = if (useTransferPage) {
+                val instant = InstantMagnetRepository(provider)
+                val noUploads = object : PikoUploadSources {
+                    override fun describe(uri: String) = null
+                    override fun readAt(uri: String, offset: Long, length: Int): Nothing = error("Unexpected upload")
+                    override fun open(uri: String, offset: Long): Nothing = error("Unexpected upload")
+                    override fun listFolder(uri: String) = null
+                }
+                TransfersState(
+                    coordinator, TaskRepository(provider, drive, instant), OfflinePackTracker(instant, drive, prefs),
+                    scope, drive, PikoUploadCoordinator(provider, prefs, noUploads, drive, scope),
+                    InstantSaveRecords(provider, null, scope), assertNotNull(provider.currentClient.value).account,
+                    ArchiveExtractSession(provider, drive, ArchivePasswordVault(provider, MemorySessionStore(), prefs), scope),
+                    FolderVaultSession(drive, scope), listsServerWork = false,
+                )
+            } else null
             val maximum = AtomicInteger()
             val observer = scope.launch {
                 coordinator.tasks.collect { tasks ->
@@ -261,20 +301,41 @@ class DownloadPersistenceAndDedupSmokeTest {
             val files = drive.listAllFiles().getOrThrow()
             coordinator.enqueueFiles(files.filter { !it.isFolder })
             coordinator.enqueueFolders(files.filter { it.isFolder }, DriveDownloadFolderSource(drive))
-            awaitUntil("all queued") { coordinator.tasks.value.size == 9 && coordinator.listings.value.isEmpty() && maximum.get() >= 1 }
-            coordinator.pauseAll()
-            awaitUntil("all paused") { coordinator.tasks.value.values.all { it.status == DownloadStatus.PAUSED } }
+            fun statusCounts() = coordinator.tasks.value.values.groupingBy { it.status }.eachCount()
+            awaitUntil("three downloads active and six queued") {
+                rangeStarted.isCompleted && coordinator.listings.value.isEmpty() && statusCounts() == mapOf(
+                    DownloadStatus.DOWNLOADING to 3,
+                    DownloadStatus.PENDING to 6,
+                )
+            }
+            if (transfers == null) {
+                coordinator.pauseAll()
+            } else {
+                awaitUntil("all nine downloads visible in the three batches") {
+                    val batches = transfers.inProgress.filterIsInstance<TransferItem.LocalBatch>()
+                    transfers.canPauseAll && batches.size == 3 && batches.sumOf { it.tasks.size } == 9
+                }
+                transfers.pauseAll()
+            }
+            assertEquals(mapOf(DownloadStatus.PAUSED to 9), statusCounts())
+            releaseRange.complete(Unit)
             delay(150)
-            assertTrue(coordinator.tasks.value.values.none { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PENDING })
-            assertTrue(maximum.get() in 1..3)
-            server.cdnDelayMs = 0
-            coordinator.tasks.value.values.mapNotNull { it.batch?.id }.distinct().forEach(coordinator::resumeBatch)
-            awaitUntil("all completed", 20_000) { coordinator.tasks.value.values.all { it.status == DownloadStatus.COMPLETED } }
+            assertEquals(mapOf(DownloadStatus.PAUSED to 9), statusCounts())
+            if (transfers == null) {
+                coordinator.tasks.value.values.mapNotNull { it.batch?.id }.distinct().forEach(coordinator::resumeBatch)
+            } else {
+                awaitUntil("transfer page shows work can resume") { !transfers.canPauseAll && transfers.canResumeAll }
+                transfers.resumeAll()
+            }
+            awaitUntil("all completed", 20_000) { statusCounts() == mapOf(DownloadStatus.COMPLETED to 9) }
             assertTrue(maximum.get() <= 3)
             assertTrue(root.resolve("a b/0.mkv").exists())
             assertTrue(root.resolve("a b (2)/0.mkv").exists())
             observer.cancel()
-        } finally { root.deleteRecursively() }
+        } finally {
+            releaseRange.complete(Unit)
+            root.deleteRecursively()
+        }
     }
 
     @Test

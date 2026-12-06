@@ -10,7 +10,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.ComposeUIViewController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.data.auth.AppLanguage
-import dev.piko.data.repository.isPlayableAudio
 import dev.piko.data.repository.isPlayableVideo
 import dev.piko.shared.i18n.PikoLocale
 import dev.piko.shared.i18n.tr
@@ -44,11 +43,13 @@ import dev.piko.shared.viewer.player.DirectMemory
 import dev.piko.shared.viewer.player.DirectWatch
 import dev.piko.shared.viewer.player.NetKind
 import dev.piko.shared.viewer.player.OwnPlayer
+import dev.piko.shared.viewer.player.PlaybackTrackLayout
 import dev.piko.shared.viewer.player.PlayerTouch
 import dev.piko.shared.viewer.player.PlayerTouchSink
 import dev.piko.shared.viewer.player.SpeedMeter
 import dev.piko.shared.viewer.player.TapZone
 import dev.piko.shared.viewer.player.Transcode
+import dev.piko.shared.viewer.player.playbackTrackLayout
 import dev.piko.shared.viewer.player.transcodes
 import dev.piko.shared.viewer.player.recoveryTranscodes
 import dev.piko.shared.viewer.player.TouchLevel
@@ -1233,9 +1234,16 @@ private class PlayerSession(
     private fun receivedBytes(item: AVPlayerItem): Long =
         if (usingDirect) item.transferredBytes() else maxOf(playback?.receivedBytes ?: 0L, item.transferredBytes())
 
-    private fun expectsPicture(item: AVPlayerItem): Boolean =
-        videoTracks(item).isNotEmpty() || playback?.info?.kind == PlayableMediaKind.Video ||
-            wrappedUrl?.isHls == true || activeTitle.isPlayableVideo()
+    private fun trackLayout(item: AVPlayerItem, videoTranscode: Boolean): PlaybackTrackLayout {
+        val types = item.tracks.mapNotNull { (it as? AVPlayerItemTrack)?.assetTrack?.mediaType }
+        return playbackTrackLayout(AVMediaTypeVideo in types, AVMediaTypeAudio in types, videoTranscode)
+    }
+
+    private fun expectsPicture(item: AVPlayerItem): Boolean = when (trackLayout(item, wrappedUrl?.isHls == true)) {
+        PlaybackTrackLayout.VIDEO -> true
+        PlaybackTrackLayout.AUDIO_ONLY -> false
+        PlaybackTrackLayout.UNKNOWN -> playback?.info?.kind == PlayableMediaKind.Video || activeTitle.isPlayableVideo()
+    }
 
     private fun stillShowing(current: Showing, ticket: Long): Boolean =
         showing === current && ticket == generation &&
@@ -1421,7 +1429,8 @@ private class PlayerSession(
             player.replaceCurrentItemWithPlayerItem(candidate)
             var committed = false
             try {
-                val usable = verifyCandidate(current, candidate, resume, prepared, bridge?.isHls == true)
+                val videoTranscode = prepared?.info?.isOrigin == false || bridge?.isHls == true
+                val usable = verifyCandidate(current, candidate, resume, prepared, videoTranscode)
                 if (!usable || !stillShowing(current, ticket) || externalActive || pipActive) return false
                 val before = playback
                 val beforeUrl = wrappedUrl
@@ -1477,7 +1486,7 @@ private class PlayerSession(
         item: AVPlayerItem,
         resume: ResumeSnapshot,
         prepared: PreparedPlayback?,
-        isHls: Boolean,
+        videoTranscode: Boolean,
     ): Boolean {
         val player = current.player
         return withTimeoutOrNull(QUALITY_TIMEOUT_MS) {
@@ -1485,9 +1494,15 @@ private class PlayerSession(
             if (item.status != AVPlayerItemStatusReadyToPlay) return@withTimeoutOrNull false
             if (resume.position > 0L && !seekCandidate(player, resume.position)) return@withTimeoutOrNull false
             player.play()
-            val audioOnly = !isHls && activeTitle.isPlayableAudio() && videoTracks(item).isEmpty()
+            var previousAudioPosition: Double? = null
             while (item.status == AVPlayerItemStatusReadyToPlay) {
-                if (pictureReady(current) == true || audioOnly && player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+                val audioOnly = trackLayout(item, videoTranscode) == PlaybackTrackLayout.AUDIO_ONLY
+                val audioPosition = if (audioOnly && player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+                    CMTimeGetSeconds(player.currentTime()).takeIf { it.isFinite() }
+                } else null
+                val audioAdvancing = audioPosition != null && previousAudioPosition?.let { audioPosition > it } == true
+                previousAudioPosition = audioPosition
+                if (pictureReady(current) == true || audioAdvancing) {
                     if (!resume.playing) {
                         player.pause()
                         if (!seekCandidate(player, resume.position)) return@withTimeoutOrNull false

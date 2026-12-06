@@ -1,5 +1,13 @@
 package dev.piko.shared.viewer.player
 
+enum class PlaybackTrackLayout { VIDEO, AUDIO_ONLY, UNKNOWN }
+
+fun playbackTrackLayout(hasVideo: Boolean, hasAudio: Boolean, videoTranscode: Boolean): PlaybackTrackLayout = when {
+    hasVideo || videoTranscode -> PlaybackTrackLayout.VIDEO
+    hasAudio -> PlaybackTrackLayout.AUDIO_ONLY
+    else -> PlaybackTrackLayout.UNKNOWN
+}
+
 /**
  * 直接放（系统自己从网盘取）顺不顺。只看时间，播放器那边每秒报一次在不在等、在不在放、坏没坏。
  * 换一次地址用一个新的。

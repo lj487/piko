@@ -39,15 +39,37 @@ enum VlcSimulatorPlaybackCheck {
             await expect("pause", within: 2, screen: screen) { screen.compatibilityState == .paused && !screen.playing }
             let target: Int64 = 7_000
             screen.seekEnded(targetMs: target)
-            await expect("seek while paused", within: 2, screen: screen) {
-                screen.compatibilityState == .paused && abs(screen.positionMs - target) <= 500
-            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            precondition(!screen.playing && screen.compatibilityState == .paused, "Seeking should keep playback paused")
+            record("MKV paused seek target \(target) ms, actual clock \(screen.positionMs) ms before resume")
+            await resume(from: target, phase: "resume after paused forward seek", screen: screen)
+
             screen.doubleTapped(side: 0)
-            await expect("play after seek", within: 2, screen: screen) { screen.positionMs >= target + 250 && screen.playing }
+            await expect("pause again", within: 2, screen: screen) { screen.compatibilityState == .paused && !screen.playing }
+            let earlier: Int64 = 3_000
+            screen.seekEnded(targetMs: earlier)
+            await resume(from: earlier, phase: "immediate resume after backward seek", screen: screen)
+
             screen.cancelCompatibility()
             precondition(screen.compatibilityState == .inactive && !screen.playing, "VLC source did not detach")
-            print("PlayerScreen played, paused, and sought in synthetic H.264 MKV using MobileVLCKit")
+            record("MKV pause/seek/resume probe passed")
         }
+    }
+
+    private static func resume(from target: Int64, phase: String, screen: PlayerScreen) async {
+        screen.doubleTapped(side: 0)
+        await expect(phase, within: 4, screen: screen) {
+            screen.playing && ((target + 250)...(target + 1_250)).contains(screen.positionMs)
+        }
+        let resumedAt = screen.positionMs
+        await expect("clock advances after \(phase)", within: 2, screen: screen) {
+            screen.playing && screen.positionMs >= resumedAt + 250
+        }
+        record("MKV \(phase) passed at \(screen.positionMs) ms")
+    }
+
+    private static func record(_ message: String) {
+        FileHandle.standardOutput.write(Data((message + "\n").utf8))
     }
 
     private static func expect(_ phase: String, within seconds: TimeInterval, screen: PlayerScreen, _ condition: () -> Bool) async {

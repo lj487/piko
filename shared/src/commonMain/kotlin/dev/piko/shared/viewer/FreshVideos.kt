@@ -49,52 +49,56 @@ fun freshVideos(
     /** 插件说的：视频 id → 人名（见 plugins/Plugins.kt 的 classify）。写了的照它，没写的照原来的规则。 */
     assigned: Map<String, List<String>> = emptyMap(),
     identifiedActorsOf: (String) -> List<AvbaseActor> = { emptyList() },
-): List<FreshVideo> {
+): List<FreshVideo> = scanFreshPeople(index, catalog, rules, actorsOf, performersOf, assigned, identifiedActorsOf = identifiedActorsOf).videos
+
+internal data class FreshPeopleScan(val index: PeopleIndex, val videos: List<FreshVideo>)
+
+internal fun scanFreshPeople(
+    base: PeopleIndex,
+    catalog: CatalogView,
+    rules: ImportRules?,
+    actorsOf: (String) -> List<String>?,
+    performersOf: (CatalogRow) -> List<String>?,
+    assigned: Map<String, List<String>>,
+    codeOf: (CatalogRow) -> String? = { rules?.javName(stemOf(it.name))?.code },
+    identifiedActorsOf: (String) -> List<AvbaseActor>,
+): FreshPeopleScan {
+    val casts = buildMap {
+        for ((row, path) in catalog.videos) {
+            if (!path.startsWith("$JAV_ROOT/") || row.id in assigned) continue
+            val code = codeOf(row) ?: continue
+            val cast = identifiedActorsOf(code)
+            if (cast.isNotEmpty()) put(row.id, cast)
+        }
+    }
+    val index = base.reconcileAvbasePeople(casts, rules?.data)
     val known = index.people.flatMapTo(HashSet()) { it.videoIds }.also { it += index.recent }
-    val from = dayBefore(index.updated) ?: return emptyList()
+    val from = dayBefore(index.updated) ?: return FreshPeopleScan(index, emptyList())
     val ids = index.people.mapTo(HashSet()) { it.id }
     val names = index.people.mapTo(HashSet()) { it.name }
     val personNames = PersonNames(index, rules?.data)
-    fun castFor(row: CatalogRow, path: String): List<AvbaseActor> =
-        if (path.startsWith("$JAV_ROOT/")) rules?.javName(stemOf(row.name))?.code?.let(identifiedActorsOf).orEmpty() else emptyList()
-    val anchors = mutableSetOf<Pair<String, Person>>()
-    val owners = index.people.flatMap { person -> person.videoIds.map { it to person.id } }.groupBy({ it.first }, { it.second })
-    for ((row, path) in catalog.videos) {
-        val existing = owners[row.id] ?: continue
-        val cast = castFor(row, path)
-        for ((name, actors) in cast.groupBy { personNames.resolve(it.name) }) {
-            val actor = actors.singleOrNull() ?: continue
-            val talentId = actor.talentId ?: continue
-            val person = name?.let { personNames.legacyMatch(actor.name) }?.takeIf { it.id in existing } ?: continue
-            anchors += "avbase:$talentId" to person
-        }
-    }
-    val sourceCount = anchors.groupingBy { it.first }.eachCount()
-    val personCount = anchors.groupingBy { it.second.id }.eachCount()
-    val proven = anchors.filter { sourceCount[it.first] == 1 && personCount[it.second.id] == 1 }.toMap()
     val subs by lazy { catalog.subtitlesByPath() }
-    return catalog.videos.filter { (row, _) -> row.id !in known }.mapNotNull { (row, path) ->
+    val videos = catalog.videos.filter { (row, _) -> row.id !in known }.mapNotNull { (row, path) ->
         val recent = row.created.take(10) >= from
         val owner = personOfFolder(path)
         val root = "/" + path.split('/')[1]
         val plugin = assigned[row.id]
         // 旧的只要归不到已有的人就不用算番号：大多是没有人物、本来就不在索引里的
         if (plugin == null && !recent && owner == null && root != JAV_ROOT && root != STUDIO_ROOT) return@mapNotNull null
-        val code = if (root == JAV_ROOT) rules?.javName(stemOf(row.name))?.code else null
-        val cast = if (plugin == null) code?.let(identifiedActorsOf).orEmpty() else emptyList()
+        val code = if (root == JAV_ROOT) codeOf(row) else null
+        val cast = casts[row.id].orEmpty()
         val identified = cast.mapNotNull { actor ->
             val source = actor.talentId?.let { "avbase:$it" } ?: return@mapNotNull null
-            personNames.identified(actor, source, proven[source])
+            personNames.identified(actor, source)
         }.distinctBy { it.id }.filter { recent || it.id in ids }
-        val identifiedNames = cast.filter { it.talentId != null }.mapNotNull { personNames.resolve(it.name) }.toSet()
+        val identifiedNames = cast.filter { it.talentId != null }.flatMap { personNames.spellings(it.name) }.toSet()
+        fun identifiedName(name: String) = personNames.spellings(name).any { it in identifiedNames }
         val actors = when {
             plugin != null -> emptyList()
             cast.isEmpty() -> code?.let(actorsOf).orEmpty()
-            else -> cast.filter { it.talentId == null && personNames.resolve(it.name) !in identifiedNames }.map { it.name }
+            else -> cast.filter { it.talentId == null && !identifiedName(it.name) }.map { it.name }
         }
-        val folderOwner = owner?.takeUnless { raw ->
-            personNames.resolve(raw) in identifiedNames
-        }
+        val folderOwner = owner?.takeUnless(::identifiedName)
         val sources = personNames.resolveAll(plugin ?: (listOfNotNull(folderOwner) + actors +
             (if (root == STUDIO_ROOT) performersOf(row).orEmpty() else emptyList())))
         val found = sources.keys.toList()
@@ -111,6 +115,7 @@ fun freshVideos(
         }.toMap()
         FreshVideo(row, path, people, kind, hasSubtitles(row, path, subs), sources, automaticNames, identified)
     }
+    return FreshPeopleScan(index, videos)
 }
 
 /**

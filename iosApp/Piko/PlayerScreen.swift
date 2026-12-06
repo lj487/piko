@@ -22,6 +22,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private var compatibilitySurface: UIView?
     private var compatibilityTimer: Timer?
     private var compatibilityFailed = false
+    private var compatibilitySeek: (positionMs: Int32, deadline: CFTimeInterval)?
+    private var resumeAfterCompatibilitySeek = false
     private struct CompatibilityStart {
         let positionMs: Int32
         let playing: Bool
@@ -169,7 +171,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     var compatibilityState: IosCompatibilityState {
         guard let compatibility else { return .inactive }
         if compatibilityFailed || compatibility.state == .error { return .failed }
-        if compatibilityStart != nil { return .opening }
+        if compatibilityStart != nil || resumeAfterCompatibilitySeek { return .opening }
         if compatibility.state == .ended { return .ended }
         if compatibility.isPlaying { return .playing }
         switch compatibility.state {
@@ -242,6 +244,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             compatibilityTimer = nil
             compatibility.close()
             compatibilityStart = nil
+            compatibilitySeek = nil
+            resumeAfterCompatibilitySeek = false
         } else if var start = compatibilityStart, compatibility.videoSize != .zero, compatibility.positionMs > 0 {
             if start.positionMs > 0, !start.seekIssued {
                 if compatibility.seek(to: start.positionMs) {
@@ -253,6 +257,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 compatibility.rate = speed
                 if !start.playing { compatibility.pause() }
                 compatibility.volume = start.volume
+            }
+        }
+        if let seek = compatibilitySeek,
+           abs(Int64(compatibility.positionMs) - Int64(seek.positionMs)) <= 500 || CACurrentMediaTime() >= seek.deadline {
+            compatibilitySeek = nil
+            if resumeAfterCompatibilitySeek {
+                resumeAfterCompatibilitySeek = false
+                compatibility.play()
             }
         }
         showState()
@@ -859,8 +871,15 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private func togglePlay() {
         if let compatibility {
             guard compatibilityStart == nil, !compatibilityFailed, compatibility.state != .error else { return }
-            if compatibility.isPlaying || compatibility.state == .buffering { compatibility.pause() }
-            else { compatibility.play() }
+            if resumeAfterCompatibilitySeek {
+                resumeAfterCompatibilitySeek = false
+            } else if compatibilitySeek != nil {
+                resumeAfterCompatibilitySeek = true
+            } else if compatibility.isPlaying || compatibility.state == .buffering {
+                compatibility.pause()
+            } else {
+                compatibility.play()
+            }
             showState()
             return
         }
@@ -904,7 +923,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let target = max(0, min(seconds, end))
         if let compatibility {
             guard compatibilityStart == nil else { return }
-            compatibility.seek(to: Int32(min(Double(Int32.max), target * 1_000)))
+            let milliseconds = Int32(min(Double(Int32.max), target * 1_000))
+            if compatibility.seek(to: milliseconds), !compatibility.isPlaying {
+                compatibilitySeek = (milliseconds, CACurrentMediaTime() + 0.8)
+            }
             tickUi()
             return
         }
@@ -1001,6 +1023,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         compatibilitySurface = nil
         compatibilityStart = nil
         compatibilityFailed = false
+        compatibilitySeek = nil
+        resumeAfterCompatibilitySeek = false
         picture.playerLayer.player = nil
         player = nil
         host = nil

@@ -229,7 +229,12 @@ class ViewerWork(
         val index = indexedPeople() ?: return@withLock LibraryScanPhase.WAITING_INDEX
         val view = catalog.completeTreeView(owner) ?: return@withLock LibraryScanPhase.WAITING_DIRECTORY
         if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
-        show(index, view, peopleRules(index))
+        val rules = peopleRules(index)
+        show(index, view, rules)
+        if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules))) {
+            if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
+            show(index, view, rules)
+        }
         if (context.owner == owner) LibraryScanPhase.COMPLETED else LibraryScanPhase.FAILED
     }
 
@@ -256,10 +261,7 @@ class ViewerWork(
                 val unknown = unknownCodes(fresh, rules).filter { avbase.known(it) == null }
                 val legacy = fresh.asSequence().filter { it.path.startsWith("/日本番号/") }
                     .mapNotNull { rules.javName(stemOf(it.row.name))?.code }.distinct().toList().filter { avbase.needsIdentity(it) }
-                for (code in (unknown + legacy).distinct().take(LOOKUPS)) {
-                    val work = avbase.work(code, refreshIdentity = true) ?: break
-                    learned = learned || work.found
-                }
+                learned = lookUpAvbase(repairCodes(view, rules) + unknown + legacy) || learned
             }
             if (owner != context.owner) return
             if (learned) show(index, view, rules)
@@ -269,6 +271,25 @@ class ViewerWork(
         } catch (e: Exception) {
             context.note(e)
         }
+    }
+
+    private suspend fun repairCodes(view: CatalogView, rules: ImportRules): List<String> {
+        val grown = context.people.grown() ?: return emptyList()
+        return buildList {
+            for (code in historicalAvbaseCodes(grown, view, rules)) {
+                if (avbase.known(code) == null || avbase.needsIdentity(code)) add(code)
+                if (size == LOOKUPS) break
+            }
+        }
+    }
+
+    private suspend fun lookUpAvbase(codes: List<String>): Boolean {
+        var found = false
+        for (code in codes.distinct().take(LOOKUPS)) {
+            val work = avbase.work(code, refreshIdentity = true) ?: break
+            found = found || work.found
+        }
+        return found
     }
 
     private fun indexedPeople(): PeopleIndex? {
@@ -328,23 +349,28 @@ class ViewerWork(
         }
         val codes = mutableMapOf<String, List<String>>()
         val identified = mutableMapOf<String, List<AvbaseActor>>()
+        val titleInfo = if (rules != null) context.infoIn(view, rules) else emptyMap()
         if (rules != null) {
-            for (code in context.infoIn(view, rules).values.mapNotNull { it?.code }) {
-                if (code !in codes) avbase.known(code)?.takeIf { it.found }?.let { work ->
+            for (code in titleInfo.values.mapNotNull { it?.code }.distinct()) {
+                avbase.known(code)?.takeIf { it.found }?.let { work ->
                     codes[code] = work.actors
                     identified[code] = work.cast.orEmpty()
                 }
             }
         }
         val assigned = classified(index, view, rules)
-        fresh = freshVideos(index, view, rules, { codes[it] }, performers, assigned) { identified[it].orEmpty() }
+        fun scan(base: PeopleIndex) = scanFreshPeople(base, view, rules, { codes[it] }, performers, assigned, { titleInfo[it.name]?.code }) {
+            identified[it].orEmpty()
+        }
+        val found = scan(index)
+        fresh = found.videos
         val dress = pictures.dressing(index, view)
-        val found = fresh
         val personNames = PersonNames(index, rules?.data)
         val recognised = view.videos.mapNotNull { (row, _) -> faces.recognised(row.hash).takeIf { it.isNotEmpty() }?.let { row to it } }
         context.people.grow(local = { it.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
+            val current = if (plain === index) found else scan(plain)
             // Keep the person's ID when their old videos disappeared during the same scan.
-            dress(personNames.applyConfirmedDisplay(plain.growing(found)).present(view).recognised(recognised))
+            dress(personNames.applyConfirmedDisplay(current.index.growing(current.videos)).present(view).recognised(recognised))
         }
     }
 

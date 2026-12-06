@@ -265,6 +265,68 @@ class CatalogTest {
     }
 
     @Test
+    fun `a known alias keeps the original card when the new video first gets an AvBase id`() {
+        val old = Person("saved", "中文名", avatarHash = "avatar", videoIds = listOf("d1"), also = listOf("原かな"))
+        val prior = PeopleIndex(listOf(old), updated = index.updated)
+        val catalog = view(base + file("d2", "QXZA-558.mp4", "qxza"))
+        val scan = scanFreshPeople(prior, catalog, rules, { null }, { null }, emptyMap()) { code ->
+            if (code == "QXZA-558") listOf(AvbaseActor("原かな", "7")) else emptyList()
+        }
+        val result = scan.index.growing(scan.videos)
+        assertEquals("saved", result.withVideo("d2")?.id)
+        assertEquals(listOf("d1", "d2"), result.person("saved")?.videoIds)
+        assertEquals("avatar", result.person("saved")?.avatarHash)
+        assertEquals(setOf("avbase:7"), result.person("saved")?.sourceIds)
+        assertNull(result.person(personIdOf("avbase:7")))
+    }
+
+    @Test
+    fun `an existing generated duplicate is repaired without new videos`() {
+        val id = personIdOf("avbase:7")
+        val old = Person("saved", "同名", avatarHash = "avatar", videoIds = listOf("d1"))
+        val duplicate = Person(id, "同名", videoIds = listOf("d2"), also = listOf("别名"), sourceIds = setOf("avbase:7"))
+        val prior = PeopleIndex(listOf(old, duplicate), updated = index.updated, recent = listOf("a1", "k1"))
+        val catalog = view(base + file("d2", "QXZA-558.mp4", "qxza"))
+        assertEquals(listOf("QXZA-557"), historicalAvbaseCodes(prior, catalog, rules))
+        fun scan(from: PeopleIndex) = scanFreshPeople(from, catalog, rules, { null }, { null }, emptyMap()) { code ->
+            if (code == "QXZA-557") listOf(AvbaseActor("同名", "7")) else emptyList()
+        }
+        val result = scan(prior)
+        assertTrue(result.videos.isEmpty())
+        val person = result.index.people.single()
+        assertEquals(old.id, person.id)
+        assertEquals(old.avatarHash, person.avatarHash)
+        assertEquals(listOf("d1", "d2"), person.videoIds)
+        assertEquals(listOf("别名"), person.also)
+        assertEquals(duplicate.sourceIds, person.sourceIds)
+        assertEquals(prior.recent, result.index.recent)
+        assertTrue(scan(result.index).index === result.index)
+        assertEquals(emptyList(), historicalAvbaseCodes(result.index, catalog, rules))
+        val reopened = assertNotNull(parsePeopleIndex(phoneIndexText(result.index, "{}", index.updated))).people.single()
+        assertEquals(person.id, reopened.id)
+        assertEquals(person.avatarHash, reopened.avatarHash)
+        assertEquals(person.videoIds, reopened.videoIds)
+        assertEquals(person.also, reopened.also)
+        assertEquals(person.sourceIds, reopened.sourceIds)
+    }
+
+    @Test
+    fun `a known alias cannot join the old card when two AvBase ids use it`() {
+        val old = Person("saved", "中文名", videoIds = listOf("a1"), also = listOf("同名"))
+        val prior = PeopleIndex(listOf(old), updated = index.updated)
+        val catalog = view(base + file("d2", "QXZA-558.mp4", "qxza"))
+        val casts = mapOf(
+            "QXZA-557" to listOf(AvbaseActor("同名", "7"), AvbaseActor("同名", "8")),
+            "QXZA-558" to listOf(AvbaseActor("同名", "7")),
+        )
+        val scan = scanFreshPeople(prior, catalog, rules, { null }, { null }, emptyMap()) { casts[it].orEmpty() }
+        val result = scan.index.growing(scan.videos)
+        assertEquals(emptySet(), result.person(old.id)?.sourceIds)
+        assertEquals(setOf("d1", "d2"), result.person(personIdOf("avbase:7"))?.videoIds?.toSet())
+        assertEquals(listOf("d1"), result.person(personIdOf("avbase:8"))?.videoIds)
+    }
+
+    @Test
     fun `what the index has is not new, and old videos only join people who are there`() {
         val old = base.map { if (it.id == "a1") it.copy(createdTime = "2026-11-20T00:00:00") else it }
         // 电脑不开时把旧视频挪进 Amy 的文件夹：Amy 在索引里，照样算进去

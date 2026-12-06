@@ -32,15 +32,18 @@ enum VlcSimulatorPlaybackCheck {
                 screen.view.removeFromSuperview()
                 try? FileManager.default.removeItem(at: file)
             }
-            await expect("video output and progress", within: 7) {
+            await expect("video output and progress", within: 6) {
                 screen.pictureReady && screen.positionMs >= 500 && screen.durationMs >= 3_900
             }
             screen.doubleTapped(side: 0)
             await expect("pause", within: 2) { screen.compatibilityState == .paused }
             let target: Int64 = 2_500
             screen.seekEnded(targetMs: target)
+            await expect("seek while paused", within: 2) {
+                screen.compatibilityState == .paused && abs(screen.positionMs - target) <= 500
+            }
             screen.doubleTapped(side: 0)
-            await expect("play after seek", within: 3) { screen.positionMs >= target && screen.playing }
+            await expect("play after seek", within: 2) { screen.positionMs >= target + 250 && screen.playing }
             print("PlayerScreen played, paused, and sought in synthetic H.264 MKV using MobileVLCKit")
         }
     }

@@ -33,7 +33,8 @@ enum VlcSimulatorPlaybackCheck {
                 try? FileManager.default.removeItem(at: file)
             }
             await expect("video output and progress", within: 6, screen: screen) {
-                screen.pictureReady && screen.positionMs >= 500 && screen.durationMs >= 11_900
+                screen.pictureReady && screen.positionMs >= 500 && screen.durationMs >= 11_900 &&
+                    screen.compatibilityCheckCanSeek
             }
             screen.doubleTapped(side: 0)
             await expect("pause", within: 2, screen: screen) { screen.compatibilityState == .paused && !screen.playing }

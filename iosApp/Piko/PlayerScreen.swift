@@ -392,6 +392,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     func seeking(startMs: Int64, targetMs: Int64, cancelled: Bool) {
+        guard compatibility?.isSeekable != false else { return }
         scrubbing = true
         let delta = Double(targetMs - startMs) / 1000
         let sign = delta < 0 ? "−" : "+"
@@ -930,6 +931,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     private func skip(_ side: Double) {
         guard let host else { return }
+        guard compatibility?.isSeekable != false else { return showCannotSeek() }
         let step = Double(host.skipSeconds) * side
         let now = CACurrentMediaTime()
         // 接着点的加在一起显示
@@ -940,6 +942,11 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         hud.hide(after: 0.8)
     }
 
+    private func showCannotSeek() {
+        hud.show("当前来源暂时无法定位", symbol: "exclamationmark.circle")
+        hud.hide(after: 1.2)
+    }
+
     /// 拖出来的位置不用太准，准了要多等。
     private func seek(to seconds: Double, loose: Bool) {
         guard seconds.isFinite else { return }
@@ -948,9 +955,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         if let compatibility {
             guard compatibilityStart == nil else { return }
             let milliseconds = Int32(min(Double(Int32.max), target * 1_000))
-            if compatibility.seek(to: milliseconds) {
-                compatibilitySeek = compatibilityPlayingRequested ? nil : (milliseconds, CACurrentMediaTime() + 0.8)
-            }
+            guard compatibility.seek(to: milliseconds) else { return showCannotSeek() }
+            compatibilitySeek = compatibilityPlayingRequested ? nil : (milliseconds, CACurrentMediaTime() + 0.8)
             tickUi()
             return
         }
@@ -1106,7 +1112,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 remaining.layoutIfNeeded()
             }
         }
-        bar.isEnabled = length != nil
+        let canSeek = compatibility?.isSeekable != false
+        bar.isEnabled = length != nil && canSeek
+        bar.accessibilityHint = canSeek ? nil : "当前来源暂时无法定位"
         if let length {
             bar.buffered = CGFloat(bufferedEnd / length)
             if !scrubbing { bar.value = CGFloat(shown / length) }
@@ -1505,6 +1513,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     #if DEBUG && targetEnvironment(simulator)
     var compatibilityCheckTimelineMs: Int64 { Int64(Double(bar.value) * Double(durationMs)) }
+    var compatibilityCheckCanSeek: Bool { bar.isEnabled }
 
     func startLocalCompatibilityCheck(path: String) -> Bool {
         loadViewIfNeeded()

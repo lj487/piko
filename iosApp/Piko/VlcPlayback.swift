@@ -17,6 +17,7 @@ final class VlcPlayback {
     var durationMs: Int32 { max(0, player.media?.length.intValue ?? 0) }
     var videoSize: CGSize { player.hasVideoOut ? player.videoSize : .zero }
     var isPlaying: Bool { player.isPlaying }
+    var isSeekable: Bool { player.isSeekable }
     var rate: Float {
         get { player.rate }
         set { player.rate = newValue }
@@ -38,7 +39,7 @@ final class VlcPlayback {
 
     @discardableResult
     func seek(to positionMs: Int32) -> Bool {
-        guard player.isSeekable else { return false }
+        guard isSeekable else { return false }
         player.time = VLCTime(int: max(0, positionMs))
         return true
     }

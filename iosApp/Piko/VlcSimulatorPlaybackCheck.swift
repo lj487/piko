@@ -41,6 +41,10 @@ enum VlcSimulatorPlaybackCheck {
             screen.seekEnded(targetMs: target)
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             precondition(!screen.playing && screen.compatibilityState == .paused, "Seeking should keep playback paused")
+            precondition(
+                abs(screen.compatibilityCheckTimelineMs - target) <= 550,
+                "Paused MKV timeline did not retain the target: \(screen.compatibilityCheckTimelineMs) ms"
+            )
             record("MKV paused seek target \(target) ms, actual clock \(screen.positionMs) ms before resume")
             await resume(from: target, phase: "resume after paused forward seek", screen: screen)
 

@@ -892,6 +892,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         return max(0, seconds)
     }
 
+    private var timelinePosition: Double {
+        if !compatibilityPlayingRequested, let seek = compatibilitySeek {
+            return Double(seek.positionMs) / 1_000
+        }
+        return position
+    }
+
     private func togglePlay() {
         if let compatibility {
             guard compatibilityStart == nil, !compatibilityFailed, compatibility.state != .error else { return }
@@ -928,7 +935,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         // 接着点的加在一起显示
         skipTotal = now - skipAt < 1 && skipTotal * step > 0 ? skipTotal + step : step
         skipAt = now
-        seek(to: position + step, loose: false)
+        seek(to: timelinePosition + step, loose: false)
         hud.show("\(side < 0 ? "后退" : "前进") \(Int(abs(skipTotal))) 秒", symbol: side < 0 ? "backward.fill" : "forward.fill")
         hud.hide(after: 0.8)
     }
@@ -1088,8 +1095,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private func tickUi() {
         guard chromeShown, !locked, isViewLoaded, player != nil else { return }
         let length = duration
+        let shown = timelinePosition
         let left = UserDefaults.standard.bool(forKey: Self.remainingKey)
-        let end = length.map { left ? "-" + Self.timeText(max(0, $0 - position)) : Self.timeText($0) } ?? "--:--"
+        let end = length.map { left ? "-" + Self.timeText(max(0, $0 - shown)) : Self.timeText($0) } ?? "--:--"
         remaining.accessibilityLabel = left ? "剩余时间" : "总时长"
         if remaining.title(for: .normal) != end {
             UIView.performWithoutAnimation {
@@ -1101,10 +1109,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         bar.isEnabled = length != nil
         if let length {
             bar.buffered = CGFloat(bufferedEnd / length)
-            if !scrubbing { bar.value = CGFloat(position / length) }
+            if !scrubbing { bar.value = CGFloat(shown / length) }
         }
         if !scrubbing {
-            let time = Self.timeText(position)
+            let time = Self.timeText(shown)
             elapsed.text = time
             bar.accessibilityValue = length.map { "\(time)，共 \(Self.timeText($0))" } ?? time
         }
@@ -1496,6 +1504,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    var compatibilityCheckTimelineMs: Int64 { Int64(Double(bar.value) * Double(durationMs)) }
+
     func startLocalCompatibilityCheck(path: String) -> Bool {
         loadViewIfNeeded()
         player = AVPlayer()

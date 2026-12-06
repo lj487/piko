@@ -131,6 +131,7 @@ interface IosPlayerScreen {
 
     /** When a local file cannot be decoded by AVPlayer, reuse the current UIKit controls. */
     fun playLocalCompatibility(path: String, startMs: Long, playing: Boolean, rate: Float): Boolean
+    fun playCloudCompatibility(proxyUrl: String, startMs: Long, playing: Boolean, rate: Float): Boolean
 
     val compatibilityState: IosCompatibilityState
 

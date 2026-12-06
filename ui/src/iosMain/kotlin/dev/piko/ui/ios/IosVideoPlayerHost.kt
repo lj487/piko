@@ -76,6 +76,7 @@ import dev.piko.ui.theme.appearanceFlow
 import io.github.nihildigit.pikpak.ApiRequestPriority
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
+import io.github.nihildigit.pikpak.ServiceIntent
 import io.github.nihildigit.pikpak.getFile
 import io.github.nihildigit.pikpak.withApiPriority
 import kotlinx.cinterop.readValue
@@ -1327,6 +1328,7 @@ private class PlayerSession(
                 }
                 if (!stillShowing(current, ticket)) return@launchQualityChange
             }
+            if (startCloudCompatibility(current, ticket, resume)) return@launchQualityChange
             val message = if (available.none { cap <= 0 || it.height in 1..cap }) {
                 tr("源文件播放失败，网盘没有符合当前清晰度设置的转码", "Source failed and no cloud quality matches the setting", "指定画質の変換版がありません", "설정에 맞는 변환본이 없습니다", "來源檔案播放失敗，網盤沒有符合目前畫質設定的轉碼")
             } else {
@@ -1340,9 +1342,33 @@ private class PlayerSession(
         val path = activeLocalPath ?: return false
         val screen = current.own ?: return false
         if (!screen.playLocalCompatibility(path, resume.position, resume.playing, resume.rate)) return false
+        beginCompatibility(current, screen, ticket, stream = null)
+        return true
+    }
+
+    private suspend fun startCloudCompatibility(current: Showing, ticket: Long, resume: ResumeSnapshot): Boolean {
+        val screen = current.own ?: return false
+        val existing = playback?.takeIf { it.info.isOrigin && it.proxyUrl != null }
+        val candidate = existing ?: prepareExactQuality(activeFileId, "", resume.position) ?: return false
+        var adopted = false
+        try {
+            val proxy = candidate.proxyUrl ?: return false
+            if (!stillShowing(current, ticket) || externalActive || pipActive) return false
+            if (!screen.playCloudCompatibility(proxy, resume.position, resume.playing, resume.rate)) return false
+            adopted = true
+            beginCompatibility(current, screen, ticket, stream = candidate)
+            return true
+        } finally {
+            if (!adopted && candidate !== existing) candidate.close()
+        }
+    }
+
+    private fun beginCompatibility(current: Showing, screen: IosPlayerScreen, ticket: Long, stream: PreparedPlayback?) {
         current.player.replaceCurrentItemWithPlayerItem(null)
         wrappedUrl?.close()
         wrappedUrl = null
+        if (playback !== stream) playback?.close()
+        playback = stream
         subtitleJob?.cancel()
         subtitleOverlay?.dispose()
         subtitleOverlay = null
@@ -1358,7 +1384,17 @@ private class PlayerSession(
             while (stillShowing(current, ticket)) {
                 val state = screen.compatibilityState
                 IosPlaying.on = state == IosCompatibilityState.PLAYING
+                if (state != last) stream?.updateIntent {
+                    val service = when (state) {
+                        IosCompatibilityState.OPENING -> ServiceIntent.WAITING
+                        IosCompatibilityState.PLAYING -> ServiceIntent.PLAYING
+                        else -> ServiceIntent.PAUSED
+                    }
+                    it.copy(service = service)
+                }
                 if (state == IosCompatibilityState.FAILED) {
+                    stream?.close()
+                    playback = null
                     playbackFailed(current, compatibilityFailureText())
                     return@launch
                 }
@@ -1376,7 +1412,6 @@ private class PlayerSession(
                 delay(250)
             }
         }
-        return true
     }
 
     private fun compatibilityFailureText(): String =

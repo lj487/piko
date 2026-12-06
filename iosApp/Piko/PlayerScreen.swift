@@ -179,7 +179,19 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     func playLocalCompatibility(path: String, startMs: Int64, playing: Bool, rate: Float) -> Bool {
-        guard let player, compatibility == nil, FileManager.default.isReadableFile(atPath: path) else { return false }
+        guard FileManager.default.isReadableFile(atPath: path) else { return false }
+        return playCompatibility(url: URL(fileURLWithPath: path), startMs: startMs, playing: playing, rate: rate)
+    }
+
+    func playCloudCompatibility(proxyUrl: String, startMs: Int64, playing: Bool, rate: Float) -> Bool {
+        guard let source = URLComponents(string: proxyUrl), source.scheme == "http", source.host == "127.0.0.1",
+              let port = source.port, (1...65535).contains(port), source.user == nil, source.password == nil,
+              let url = source.url else { return false }
+        return playCompatibility(url: url, startMs: startMs, playing: playing, rate: rate)
+    }
+
+    private func playCompatibility(url: URL, startMs: Int64, playing: Bool, rate: Float) -> Bool {
+        guard let player, compatibility == nil else { return false }
         let surface = UIView(frame: picture.bounds)
         surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         surface.isUserInteractionEnabled = false
@@ -189,7 +201,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         #else
         let options: [String] = []
         #endif
-        let engine = VlcPlayback(url: URL(fileURLWithPath: path), surface: surface, options: options)
+        let engine = VlcPlayback(url: url, surface: surface, options: options)
         let desiredVolume = player.volume
         player.pause()
         clearPreview()

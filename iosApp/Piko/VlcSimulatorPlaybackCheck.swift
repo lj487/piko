@@ -25,29 +25,33 @@ enum VlcSimulatorPlaybackCheck {
         surface.isUserInteractionEnabled = false
         host.insertSubview(surface, at: 0)
 
-        let player = VLCMediaPlayer(options: ["--avcodec-hw=none"])
-        player.drawable = surface
-        player.media = VLCMedia(url: file)
+        let player = VlcPlayback(url: file, surface: surface, options: ["--avcodec-hw=none"])
         player.play()
 
         Task { @MainActor in
             defer {
-                player.stop()
-                player.drawable = nil
-                player.media = nil
+                player.close()
                 surface.removeFromSuperview()
                 try? FileManager.default.removeItem(at: file)
             }
-            let deadline = ProcessInfo.processInfo.systemUptime + 8
-            while ProcessInfo.processInfo.systemUptime < deadline {
-                if player.hasVideoOut && player.videoSize.width == 96 && player.videoSize.height == 64 &&
-                    player.time.intValue >= 500 {
-                    print("MobileVLCKit played synthetic 96x64 H.264 MKV")
-                    return
-                }
-                try? await Task.sleep(nanoseconds: 100_000_000)
+            await expect("video output and progress", within: 7) {
+                player.videoSize == CGSize(width: 96, height: 64) && player.positionMs >= 500
             }
-            preconditionFailure("MobileVLCKit MKV probe timed out: state \(player.state.rawValue), time \(player.time.intValue), size \(player.videoSize)")
+            player.pause()
+            await expect("pause", within: 2) { player.state == .paused }
+            let target: Int32 = 2_500
+            precondition(player.seek(to: target), "MobileVLCKit local MKV was not seekable")
+            player.play()
+            await expect("play after seek", within: 3) { player.positionMs >= target && player.state == .playing }
+            print("MobileVLCKit played, paused, and sought in synthetic 96x64 H.264 MKV")
+        }
+    }
+
+    private static func expect(_ phase: String, within seconds: TimeInterval, _ condition: () -> Bool) async {
+        let deadline = ProcessInfo.processInfo.systemUptime + seconds
+        while !condition() {
+            precondition(ProcessInfo.processInfo.systemUptime < deadline, "MobileVLCKit MKV probe timed out: \(phase)")
+            try? await Task.sleep(nanoseconds: 100_000_000)
         }
     }
 

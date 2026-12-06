@@ -245,6 +245,26 @@ class CatalogTest {
     }
 
     @Test
+    fun `Avbase identity keeps a proven card and separates another actor with the same name`() {
+        val prior = PeopleIndex(listOf(Person("saved", "同名", videoIds = listOf("d1"))), updated = index.updated)
+        val catalog = view(base + listOf(file("d2", "QXZA-558.mp4", "qxza"), file("d3", "QXZA-559.mp4", "qxza")))
+        val casts = mapOf(
+            "QXZA-557" to listOf(AvbaseActor("同名", "7")),
+            "QXZA-558" to listOf(AvbaseActor("同名", "7")),
+            "QXZA-559" to listOf(AvbaseActor("同名", "8")),
+        )
+        val result = prior.growing(freshVideos(prior, catalog, rules, { null }, { null }) { casts[it].orEmpty() })
+        assertEquals(setOf("d1", "d2"), result.person("saved")?.videoIds?.toSet())
+        assertEquals(setOf("avbase:7"), result.person("saved")?.sourceIds)
+        assertEquals(listOf("d3"), result.person(personIdOf("avbase:8"))?.videoIds)
+        assertEquals("同名", result.person(personIdOf("avbase:8"))?.name)
+        val next = view(base + file("later", "QXZA-560.mp4", "qxza"))
+        val renamed = result.growing(freshVideos(result, next, rules, { null }, { null }) { listOf(AvbaseActor("别名", "7")) })
+        assertEquals("saved", renamed.withVideo("later")?.id)
+        assertTrue("别名" in renamed.person("saved")!!.also)
+    }
+
+    @Test
     fun `what the index has is not new, and old videos only join people who are there`() {
         val old = base.map { if (it.id == "a1") it.copy(createdTime = "2026-11-20T00:00:00") else it }
         // 电脑不开时把旧视频挪进 Amy 的文件夹：Amy 在索引里，照样算进去
@@ -377,6 +397,7 @@ class CatalogTest {
              "actors":[{"id":1,"name":"甲","talent":{"id":9}},{"id":2,"name":"甲","talent":{"id":9}},{"id":3,"name":"乙"},{"name":""}]}]}}}</script>"""
         val work = assertNotNull(Avbase.parseWork(page, "QXZA-557"))
         assertEquals(listOf("甲", "乙"), work.actors)
+        assertEquals(listOf("9", null), work.cast?.map { it.talentId })
         assertEquals("https://pics.dmm.co.jp/a/b.jpg", work.cover)
         for (bad in listOf("", "__NEXT_DATA__", """<script id="__NEXT_DATA__">{}</script>""", page.replace("qxza557", "qxza558"))) assertNull(Avbase.parseWork(bad, "QXZA-557"))
     }
@@ -413,6 +434,18 @@ class CatalogTest {
         now += 8L * 24 * 3600 * 1000
         avbase.work("ABC-1")
         assertEquals(4, web.asked.size)
+    }
+
+    @Test
+    fun `legacy cached names can be upgraded without losing the old result`() = runBlocking {
+        val memory = Memory()
+        memory.write("avbase.json", """{"QXZA-557":{"actors":["旧名"],"found":true}}""")
+        val page = """x __NEXT_DATA__>{"props":{"pageProps":{"works":[{"work_id":"QXZA-557","actors":[{"name":"新名","talent":{"id":43}}]}]}}}</script>"""
+        val avbase = Avbase(memory, Web(mutableListOf(page)), { 100L }, gap = 0)
+        assertEquals(listOf("旧名"), avbase.known("QXZA-557")?.actors)
+        assertTrue(avbase.needsIdentity("QXZA-557"))
+        assertEquals(listOf(AvbaseActor("新名", "43")), avbase.work("QXZA-557", refreshIdentity = true)?.cast)
+        assertFalse(avbase.needsIdentity("QXZA-557"))
     }
 
     @Test

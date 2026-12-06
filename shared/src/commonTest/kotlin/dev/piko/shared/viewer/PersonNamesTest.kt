@@ -41,6 +41,19 @@ class PersonNamesTest {
     }
 
     @Test
+    fun confirmedMergePreservesBothSourceIdentitiesAndVideoAssignments() {
+        val first = Person("one", "甲", videoIds = listOf("v1"), sourceIds = setOf("avbase:7"))
+        val second = Person("two", "乙", videoIds = listOf("v2"), sourceIds = setOf("avbase:8"))
+        val index = PeopleIndex(listOf(first, second))
+        val joined = index.with(listOf(PeopleEdit("merge", 1, EditKind.JOIN, person = first.id, into = second.id)))
+        val result = parsePeopleIndex(phoneIndexText(joined, "{}", "20261206-120000"))!!.people.single()
+        assertEquals(second.id, result.id)
+        assertEquals(setOf("v1", "v2"), result.videoIds.toSet())
+        assertEquals(setOf("avbase:7", "avbase:8"), result.sourceIds)
+        assertEquals(listOf("甲"), result.also)
+    }
+
+    @Test
     fun confirmedNameReplacesAutomaticDisplayWithoutChangingIdentity() {
         val raw = "さくら"
         val person = Person("stable", "萨库拉", videoIds = listOf("video"), automaticNameSource = raw)

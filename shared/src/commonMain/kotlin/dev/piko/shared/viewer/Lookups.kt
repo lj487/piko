@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -44,7 +45,17 @@ fun pictureAllowed(url: String): Boolean {
 }
 
 @Serializable
-data class CodeWork(val cover: String = "", val actors: List<String> = emptyList(), val at: Long = 0, val found: Boolean = false)
+data class AvbaseActor(val name: String, val talentId: String? = null)
+
+@Serializable
+data class CodeWork(
+    val cover: String = "",
+    val actors: List<String> = emptyList(),
+    val at: Long = 0,
+    val found: Boolean = false,
+    val cast: List<AvbaseActor>? = null,
+    val identityRetryAt: Long? = null,
+)
 
 /** avbase.net 上一个番号的主演和封面。结果存着，查不到的 7 天后再查。 */
 class Avbase(private val cache: PikoCacheStore, private val web: ViewerWeb, private val now: () -> Long, private val gap: Long = 1_000) {
@@ -59,9 +70,15 @@ class Avbase(private val cache: PikoCacheStore, private val web: ViewerWeb, priv
     suspend fun known(code: String): CodeWork? = turn.withLock { load()[code]?.takeIf { it.found || now() - it.at < RETRY } }
 
     /** 去查。连不上为 null，不记。 */
-    suspend fun work(code: String): CodeWork? {
-        known(code)?.let { return it }
+    suspend fun needsIdentity(code: String): Boolean = known(code)?.needsIdentity() == true
+
+    private fun CodeWork.needsIdentity(): Boolean = found && cast == null && actors.isNotEmpty() &&
+        (identityRetryAt?.let { now() - it >= RETRY } != false)
+
+    suspend fun work(code: String, refreshIdentity: Boolean = false): CodeWork? {
         return turn.withLock {
+            val cached = load()[code]?.takeIf { it.found || now() - it.at < RETRY }
+            if (cached != null && (!refreshIdentity || !cached.needsIdentity())) return@withLock cached
             val wait = gap - (now() - last)
             if (wait in 1..gap) delay(wait)
             last = now()
@@ -72,7 +89,8 @@ class Avbase(private val cache: PikoCacheStore, private val web: ViewerWeb, priv
             } catch (_: Exception) {
                 return@withLock null
             }
-            val made = parseWork(page, code)?.copy(at = now()) ?: CodeWork(at = now())
+            val made = parseWork(page, code)?.copy(at = now())
+                ?: cached?.copy(identityRetryAt = now()) ?: CodeWork(at = now())
             load()[code] = made
             try {
                 cache.write(FILE, Json.encodeToString(TABLE, load()))
@@ -106,11 +124,16 @@ class Avbase(private val cache: PikoCacheStore, private val web: ViewerWeb, priv
             val work = works.mapNotNull { it as? JsonObject }.firstOrNull { norm(it["work_id"].text()) == norm(code) } ?: return null
             val cover = (work["products"] as? JsonArray).orEmpty().map { (it as? JsonObject)?.get("image_url").text() }.firstOrNull { pictureAllowed(it) }.orEmpty()
             val seen = mutableSetOf<String>()
-            val actors = (work["actors"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.filter { actor ->
-                val id = ((actor["talent"] as? JsonObject)?.get("id") as? JsonPrimitive)?.content ?: (actor["id"] as? JsonPrimitive)?.content ?: actor["name"].text()
-                actor["name"].text().isNotBlank() && seen.add(id)
-            }.map { it["name"].text() }
-            return CodeWork(cover, actors, found = true)
+            val cast = (work["actors"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { actor ->
+                val name = actor["name"].text().trim()
+                if (name.isEmpty()) return@mapNotNull null
+                val talent = ((actor["talent"] as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotEmpty() && it.length <= 32 && it.all { digit -> digit in '0'..'9' } }
+                    ?.trimStart('0')?.ifEmpty { null }
+                val key = talent?.let { "talent:$it" } ?: "name:$name"
+                AvbaseActor(name, talent).takeIf { seen.add(key) }
+            }
+            return CodeWork(cover, cast.map { it.name }, found = true, cast = cast)
         }
     }
 }

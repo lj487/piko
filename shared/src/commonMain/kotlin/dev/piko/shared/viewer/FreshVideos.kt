@@ -32,6 +32,7 @@ class FreshVideo(
     val subtitled: Boolean,
     internal val sourceNames: Map<String, List<String>> = emptyMap(),
     internal val automaticDisplayNames: Map<String, String> = emptyMap(),
+    internal val identifiedPeople: List<Person> = emptyList(),
 )
 
 /**
@@ -47,12 +48,30 @@ fun freshVideos(
     performersOf: (CatalogRow) -> List<String>?,
     /** 插件说的：视频 id → 人名（见 plugins/Plugins.kt 的 classify）。写了的照它，没写的照原来的规则。 */
     assigned: Map<String, List<String>> = emptyMap(),
+    identifiedActorsOf: (String) -> List<AvbaseActor> = { emptyList() },
 ): List<FreshVideo> {
     val known = index.people.flatMapTo(HashSet()) { it.videoIds }.also { it += index.recent }
     val from = dayBefore(index.updated) ?: return emptyList()
     val ids = index.people.mapTo(HashSet()) { it.id }
     val names = index.people.mapTo(HashSet()) { it.name }
     val personNames = PersonNames(index, rules?.data)
+    fun castFor(row: CatalogRow, path: String): List<AvbaseActor> =
+        if (path.startsWith("$JAV_ROOT/")) rules?.javName(stemOf(row.name))?.code?.let(identifiedActorsOf).orEmpty() else emptyList()
+    val anchors = mutableSetOf<Pair<String, Person>>()
+    val owners = index.people.flatMap { person -> person.videoIds.map { it to person.id } }.groupBy({ it.first }, { it.second })
+    for ((row, path) in catalog.videos) {
+        val existing = owners[row.id] ?: continue
+        val cast = castFor(row, path)
+        for ((name, actors) in cast.groupBy { personNames.resolve(it.name) }) {
+            val actor = actors.singleOrNull() ?: continue
+            val talentId = actor.talentId ?: continue
+            val person = name?.let { personNames.legacyMatch(actor.name) }?.takeIf { it.id in existing } ?: continue
+            anchors += "avbase:$talentId" to person
+        }
+    }
+    val sourceCount = anchors.groupingBy { it.first }.eachCount()
+    val personCount = anchors.groupingBy { it.second.id }.eachCount()
+    val proven = anchors.filter { sourceCount[it.first] == 1 && personCount[it.second.id] == 1 }.toMap()
     val subs by lazy { catalog.subtitlesByPath() }
     return catalog.videos.filter { (row, _) -> row.id !in known }.mapNotNull { (row, path) ->
         val recent = row.created.take(10) >= from
@@ -62,13 +81,26 @@ fun freshVideos(
         // 旧的只要归不到已有的人就不用算番号：大多是没有人物、本来就不在索引里的
         if (plugin == null && !recent && owner == null && root != JAV_ROOT && root != STUDIO_ROOT) return@mapNotNull null
         val code = if (root == JAV_ROOT) rules?.javName(stemOf(row.name))?.code else null
-        val actors = if (plugin == null) code?.let(actorsOf).orEmpty() else emptyList()
-        val sources = personNames.resolveAll(plugin ?: (listOfNotNull(owner) + actors +
+        val cast = if (plugin == null) code?.let(identifiedActorsOf).orEmpty() else emptyList()
+        val identified = cast.mapNotNull { actor ->
+            val source = actor.talentId?.let { "avbase:$it" } ?: return@mapNotNull null
+            personNames.identified(actor, source, proven[source])
+        }.distinctBy { it.id }.filter { recent || it.id in ids }
+        val identifiedNames = cast.filter { it.talentId != null }.mapNotNull { personNames.resolve(it.name) }.toSet()
+        val actors = when {
+            plugin != null -> emptyList()
+            cast.isEmpty() -> code?.let(actorsOf).orEmpty()
+            else -> cast.filter { it.talentId == null && personNames.resolve(it.name) !in identifiedNames }.map { it.name }
+        }
+        val folderOwner = owner?.takeUnless { raw ->
+            personNames.resolve(raw) in identifiedNames
+        }
+        val sources = personNames.resolveAll(plugin ?: (listOfNotNull(folderOwner) + actors +
             (if (root == STUDIO_ROOT) performersOf(row).orEmpty() else emptyList())))
         val found = sources.keys.toList()
         // 电脑不开时挪进来的旧视频也算：只归到已有的人，去掉了、并走了的人不会被它认回来，没人物的旧视频照旧不算
         val people = if (recent) found else found.filter { personIdOf(it) in ids || it in names }
-        if (!recent && people.isEmpty()) return@mapNotNull null
+        if (!recent && people.isEmpty() && identified.isEmpty()) return@mapNotNull null
         val kind = when (root) {
             JAV_ROOT -> PersonKind.CODE
             STUDIO_ROOT -> PersonKind.WESTERN
@@ -77,7 +109,7 @@ fun freshVideos(
         val automaticNames = if (actors.isEmpty()) emptyMap() else people.mapNotNull { name ->
             personNames.automaticDisplay(name, actors)?.let { name to it }
         }.toMap()
-        FreshVideo(row, path, people, kind, hasSubtitles(row, path, subs), sources, automaticNames)
+        FreshVideo(row, path, people, kind, hasSubtitles(row, path, subs), sources, automaticNames, identified)
     }
 }
 
@@ -98,7 +130,7 @@ fun PeopleIndex.present(catalog: CatalogView): PeopleIndex {
 
 /** 还要去查出演者的番号。 */
 fun unknownCodes(fresh: List<FreshVideo>, rules: ImportRules): List<String> =
-    fresh.filter { it.people.isEmpty() && it.path.startsWith("$JAV_ROOT/") }.mapNotNull { rules.javName(stemOf(it.row.name))?.code }.distinct()
+    fresh.filter { it.people.isEmpty() && it.identifiedPeople.isEmpty() && it.path.startsWith("$JAV_ROOT/") }.mapNotNull { rules.javName(stemOf(it.row.name))?.code }.distinct()
 
 /** 索引加上新来的视频。没有新来的就是原来那个。 */
 fun PeopleIndex.growing(fresh: List<FreshVideo>): PeopleIndex {
@@ -173,8 +205,21 @@ private fun PeopleIndex.addingPeopleVideos(fresh: List<FreshVideo>, updateRecent
             also = (person.also + aliases[person.id].orEmpty()).distinct(),
         )
     }
+    val withSources = (grown + new).associateByTo(linkedMapOf()) { it.id }
+    val fromSources = fresh.flatMap { video -> video.identifiedPeople.map { it to video } }.groupBy { it.first.id }
+    for ((id, pairs) in fromSources) {
+        val base = withSources[id] ?: pairs.first().first
+        val videos = pairs.map { it.second }.sortedByDescending { it.row.created }
+        withSources[id] = base.changed(
+            videoIds = (base.videoIds.take(1) + videos.map { it.row.id } + base.videoIds.drop(1)).distinct(),
+            latest = maxOf(base.latest, videos.first().row.created),
+            kinds = (base.kinds.takeIf { base.videoIds.isNotEmpty() }.orEmpty() + videos.map { it.kind }).toSet(),
+            also = (base.also + pairs.flatMap { it.first.also }).distinct(),
+            sourceIds = base.sourceIds + pairs.flatMap { it.first.sourceIds },
+        )
+    }
     return changed(
-        people = grown + new,
+        people = withSources.values.toList(),
         recent = if (updateRecent) (fresh.sortedByDescending { it.row.created }.map { it.row.id } + recent).distinct().take(RECENT) else recent,
         subtitled = subtitled?.plus(fresh.filter { it.subtitled }.map { it.row.id }),
         files = files + fresh.associate { it.row.id to IndexedVideo(it.row.name, it.row.size, it.row.created, it.row.hash) },

@@ -253,8 +253,11 @@ class ViewerWork(
                 false
             }
             if (rules != null) {
-                for (code in unknownCodes(fresh, rules).filter { avbase.known(it) == null }.take(LOOKUPS)) {
-                    val work = avbase.work(code) ?: break
+                val unknown = unknownCodes(fresh, rules).filter { avbase.known(it) == null }
+                val legacy = fresh.asSequence().filter { it.path.startsWith("/日本番号/") }
+                    .mapNotNull { rules.javName(stemOf(it.row.name))?.code }.distinct().toList().filter { avbase.needsIdentity(it) }
+                for (code in (unknown + legacy).distinct().take(LOOKUPS)) {
+                    val work = avbase.work(code, refreshIdentity = true) ?: break
                     learned = learned || work.found
                 }
             }
@@ -324,13 +327,17 @@ class ViewerWork(
             return
         }
         val codes = mutableMapOf<String, List<String>>()
+        val identified = mutableMapOf<String, List<AvbaseActor>>()
         if (rules != null) {
             for (code in context.infoIn(view, rules).values.mapNotNull { it?.code }) {
-                if (code !in codes) avbase.known(code)?.takeIf { it.found }?.let { work -> codes[code] = work.actors }
+                if (code !in codes) avbase.known(code)?.takeIf { it.found }?.let { work ->
+                    codes[code] = work.actors
+                    identified[code] = work.cast.orEmpty()
+                }
             }
         }
         val assigned = classified(index, view, rules)
-        fresh = freshVideos(index, view, rules, { codes[it] }, performers, assigned)
+        fresh = freshVideos(index, view, rules, { codes[it] }, performers, assigned) { identified[it].orEmpty() }
         val dress = pictures.dressing(index, view)
         val found = fresh
         val personNames = PersonNames(index, rules?.data)

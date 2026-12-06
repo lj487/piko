@@ -77,7 +77,11 @@ internal fun stampOf(millis: Long, zone: TimeZone = TimeZone.currentSystemDefaul
 /** 人物、视频、头像、海报、最近这些看得见的内容的指纹：一样就不用再写。 */
 internal fun indexDigest(index: PeopleIndex): String {
     val text = buildString {
-        for (person in index.people.sortedBy { it.id }) append(person.id).append('|').append(person.name).append('|').append(person.avatarHash).append('|').append(person.videoIds.joinToString(",")).append('\n')
+        for (person in index.people.sortedBy { it.id }) {
+            append(person.id).append('|').append(person.name).append('|').append(person.avatarHash).append('|').append(person.videoIds.joinToString(","))
+            if (person.sourceIds.isNotEmpty()) append('|').append(person.sourceIds.sorted().joinToString(","))
+            append('\n')
+        }
         for ((video, poster) in index.posters.entries.sortedBy { it.key }) append(video).append('=').append(poster).append('\n')
         append(index.recent.joinToString(","))
     }
@@ -103,6 +107,7 @@ internal fun phoneIndexText(index: PeopleIndex, base: String, stamp: String): St
                 putJsonArray("videos") { person.videoIds.forEach { add(it) } }
                 if (person.also.isNotEmpty()) putJsonArray("also") { person.also.forEach { add(it) } }
                 person.automaticNameSource?.let { put("automaticNameSource", it) }
+                if (person.sourceIds.isNotEmpty()) putJsonArray("sourceIds") { person.sourceIds.sorted().forEach { add(it) } }
             }
         }
         putJsonObject("posters") { index.posters.entries.sortedBy { it.key }.forEach { (video, poster) -> put(video, poster) } }

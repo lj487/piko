@@ -7,6 +7,7 @@ import dev.piko.shared.viewer.imports.RuleData
 internal class PersonNames(index: PeopleIndex, private val rules: RuleData?) {
     private val indexed = index.people.filter { it.folderId == null }
     private val byId = indexed.associateBy { it.id }
+    private val bySource = indexed.flatMap { person -> person.sourceIds.map { it to person } }.groupBy({ it.first }, { it.second })
     private val byName = indexed.filter { it.automaticNameSource == null }.groupBy { key(it.name) }
     private val translations = rules?.names.orEmpty().entries.groupBy({ key(it.key) }, { it.value })
     private val aliasGroups = buildMap<String, Set<String>> {
@@ -30,6 +31,31 @@ internal class PersonNames(index: PeopleIndex, private val rules: RuleData?) {
         if (byId[personIdOf(name)] != null || byName[key(name)].orEmpty().isNotEmpty()) return null
         if (key(name) in translations || sources.none { key(name) == key(it) }) return null
         return japanesePersonDisplay(name, rules?.trad.orEmpty())
+    }
+
+    fun legacyMatch(name: String): Person? {
+        val resolved = resolve(name) ?: return null
+        return (byName[key(resolved)].orEmpty().singleOrNull() ?: byId[personIdOf(resolved)])
+            ?.takeIf { it.sourceIds.none { source -> source.startsWith("avbase:") } }
+    }
+
+    fun identified(actor: AvbaseActor, source: String, anchor: Person?): Person? {
+        val raw = clean(actor.name)
+        if (raw.isBlank() || key(raw) in hidden) return null
+        val bound = bySource[source].orEmpty()
+        if (bound.size > 1) return null
+        val existing = bound.singleOrNull() ?: anchor
+        if (existing != null) {
+            if (key(existing.name) in hidden) return null
+            return existing.changed(also = (existing.also + raw).filterNot { it == existing.name }.distinct(),
+                sourceIds = existing.sourceIds + source)
+        }
+        val approved = translations[key(raw)].orEmpty().distinctBy(::key).singleOrNull()
+        val automatic = if (approved == null) japanesePersonDisplay(raw, rules?.trad.orEmpty()) else null
+        val label = approved ?: automatic ?: raw
+        if (key(label) in hidden) return null
+        return Person(personIdOf(source), label, also = listOf(raw).filterNot { it == label },
+            automaticNameSource = raw.takeIf { automatic != null }, sourceIds = setOf(source))
     }
 
     fun applyConfirmedDisplay(index: PeopleIndex): PeopleIndex {

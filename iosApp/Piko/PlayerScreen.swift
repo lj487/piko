@@ -170,11 +170,11 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         guard let compatibility else { return .inactive }
         if compatibilityFailed || compatibility.state == .error { return .failed }
         if compatibilityStart != nil { return .opening }
+        if compatibility.state == .ended { return .ended }
+        if compatibility.isPlaying { return .playing }
         switch compatibility.state {
-        case .playing: return .playing
         case .opening, .buffering: return .opening
-        case .ended: return .ended
-        default: return compatibility.isPlaying ? .playing : .paused
+        default: return .paused
         }
     }
 
@@ -330,7 +330,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     var positionMs: Int64 { Int64(position * 1000) }
 
-    var playing: Bool { compatibility.map { $0.state == .playing } ?? ((player?.rate ?? 0) > 0) }
+    var playing: Bool { compatibility?.isPlaying ?? ((player?.rate ?? 0) > 0) }
 
     func tapped() {
         if panel != nil { return closePanel() }
@@ -847,7 +847,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private func togglePlay() {
         if let compatibility {
             guard compatibilityStart == nil, !compatibilityFailed, compatibility.state != .error else { return }
-            if compatibility.state == .playing || compatibility.state == .buffering { compatibility.pause() }
+            if compatibility.isPlaying || compatibility.state == .buffering { compatibility.pause() }
             else { compatibility.play() }
             showState()
             return

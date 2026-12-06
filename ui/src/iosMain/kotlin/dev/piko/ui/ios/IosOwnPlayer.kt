@@ -93,6 +93,9 @@ interface IosPlayerHost {
     /** 这个片子在这里放不了，换系统播放器。 */
     fun useSystemPlayer()
 
+    val canUseCompatibility: Boolean
+    fun useCompatibilityPlayer()
+
     /** 手机解不了，挑别的播放器。 */
     fun openElsewhere()
 
@@ -132,6 +135,7 @@ interface IosPlayerScreen {
     /** When a local file cannot be decoded by AVPlayer, reuse the current UIKit controls. */
     fun playLocalCompatibility(path: String, startMs: Long, playing: Boolean, rate: Float): Boolean
     fun playCloudCompatibility(proxyUrl: String, startMs: Long, playing: Boolean, rate: Float): Boolean
+    fun cancelCompatibility()
 
     val compatibilityState: IosCompatibilityState
 

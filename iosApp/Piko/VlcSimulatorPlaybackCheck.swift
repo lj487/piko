@@ -44,6 +44,8 @@ enum VlcSimulatorPlaybackCheck {
             }
             screen.doubleTapped(side: 0)
             await expect("play after seek", within: 2, screen: screen) { screen.positionMs >= target + 250 && screen.playing }
+            screen.cancelCompatibility()
+            precondition(screen.compatibilityState == .inactive && !screen.playing, "VLC source did not detach")
             print("PlayerScreen played, paused, and sought in synthetic H.264 MKV using MobileVLCKit")
         }
     }

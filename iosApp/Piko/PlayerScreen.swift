@@ -270,6 +270,31 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         showState()
     }
 
+    func cancelCompatibility() {
+        guard compatibility != nil else { return }
+        removeCompatibility()
+        picture.playerLayer.player = player
+        route.isHidden = false
+        pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
+        qualityButton.isHidden = false
+        subtitleButton.isHidden = false
+        stuck = false
+        refresh()
+    }
+
+    private func removeCompatibility() {
+        compatibilityTimer?.invalidate()
+        compatibilityTimer = nil
+        compatibility?.close()
+        compatibility = nil
+        compatibilitySurface?.removeFromSuperview()
+        compatibilitySurface = nil
+        compatibilityStart = nil
+        compatibilityFailed = false
+        compatibilitySeek = nil
+        resumeAfterCompatibilitySeek = false
+    }
+
     func detach(waitingFor: String) {
         loadViewIfNeeded()
         drop()
@@ -1015,16 +1040,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         pendingSeek = nil
         seekTicket += 1
         fastOn = false
-        compatibilityTimer?.invalidate()
-        compatibilityTimer = nil
-        compatibility?.close()
-        compatibility = nil
-        compatibilitySurface?.removeFromSuperview()
-        compatibilitySurface = nil
-        compatibilityStart = nil
-        compatibilityFailed = false
-        compatibilitySeek = nil
-        resumeAfterCompatibilitySeek = false
+        removeCompatibility()
         picture.playerLayer.player = nil
         player = nil
         host = nil
@@ -1212,7 +1228,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         if compatibility != nil { return [direction, gestures] }
         let shape = UIMenu(title: "画面比例", image: UIImage(systemName: "aspectratio"), children: shapeMenu())
         let system = UIAction(title: "这个用系统播放器放", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.host?.useSystemPlayer() }
-        return [direction, shape, gestures, system]
+        var actions: [UIMenuElement] = [direction, shape, gestures, system]
+        if host.canUseCompatibility {
+            actions.append(UIAction(title: "兼容播放", image: UIImage(systemName: "play.square")) { [weak self] _ in
+                self?.host?.useCompatibilityPlayer()
+            })
+        }
+        return actions
     }
 
     private func qualityMenu(known: Bool) -> [UIMenuElement] {

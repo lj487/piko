@@ -1338,28 +1338,63 @@ private class PlayerSession(
         }
     }
 
-    private fun startLocalCompatibility(current: Showing, ticket: Long, resume: ResumeSnapshot): Boolean {
+    private suspend fun startLocalCompatibility(
+        current: Showing, ticket: Long, resume: ResumeSnapshot, verifyBeforeSwitch: Boolean = false,
+    ): Boolean {
         val path = activeLocalPath ?: return false
         val screen = current.own ?: return false
+        if (verifyBeforeSwitch) flushActiveProgress(urgent = false, triggerFlush = false)
         if (!screen.playLocalCompatibility(path, resume.position, resume.playing, resume.rate)) return false
+        if (verifyBeforeSwitch && !confirmCompatibility(current, screen, ticket, resume)) return false
         beginCompatibility(current, screen, ticket, stream = null)
         return true
     }
 
-    private suspend fun startCloudCompatibility(current: Showing, ticket: Long, resume: ResumeSnapshot): Boolean {
+    private suspend fun startCloudCompatibility(
+        current: Showing, ticket: Long, resume: ResumeSnapshot, verifyBeforeSwitch: Boolean = false,
+    ): Boolean {
         val screen = current.own ?: return false
+        if (activeFileId.isBlank()) return false
         val existing = playback?.takeIf { it.info.isOrigin && it.proxyUrl != null }
         val candidate = existing ?: prepareExactQuality(activeFileId, "", resume.position) ?: return false
         var adopted = false
         try {
             val proxy = candidate.proxyUrl ?: return false
             if (!stillShowing(current, ticket) || externalActive || pipActive) return false
+            if (verifyBeforeSwitch) flushActiveProgress(urgent = false, triggerFlush = false)
             if (!screen.playCloudCompatibility(proxy, resume.position, resume.playing, resume.rate)) return false
+            if (verifyBeforeSwitch && !confirmCompatibility(current, screen, ticket, resume)) return false
             adopted = true
             beginCompatibility(current, screen, ticket, stream = candidate)
             return true
         } finally {
             if (!adopted && candidate !== existing) candidate.close()
+        }
+    }
+
+    private suspend fun confirmCompatibility(
+        current: Showing, screen: IosPlayerScreen, ticket: Long, resume: ResumeSnapshot,
+    ): Boolean {
+        monitorJob?.cancel()
+        monitorJob = null
+        checkingQuality = true
+        var confirmed = false
+        try {
+            withTimeoutOrNull(COMPATIBILITY_SWITCH_TIMEOUT_MS) {
+                while (stillShowing(current, ticket) && screen.compatibilityState == IosCompatibilityState.OPENING) {
+                    delay(READY_POLL_MS)
+                }
+            }
+            confirmed = stillShowing(current, ticket) && !externalActive && !pipActive && screen.pictureReady &&
+                (screen.compatibilityState == IosCompatibilityState.PLAYING || screen.compatibilityState == IosCompatibilityState.PAUSED)
+            return confirmed
+        } finally {
+            checkingQuality = false
+            if (!confirmed && stillShowing(current, ticket)) {
+                screen.cancelCompatibility()
+                resumeAtRate(current.player, resume.playing, resume.rate)
+                current.player.currentItem?.let { startMonitoring(current, it, ticket) }
+            }
         }
     }
 
@@ -1948,6 +1983,25 @@ private class PlayerSession(
             if (current) start(request, system = true)
         }
 
+        override val canUseCompatibility: Boolean
+            get() = current && !externalActive && !pipActive && !checkingQuality &&
+                screen.compatibilityState == IosCompatibilityState.INACTIVE &&
+                (activeLocalPath != null || activeFileId.isNotBlank())
+
+        override fun useCompatibilityPlayer() {
+            if (!canUseCompatibility) return
+            launchQualityChange {
+                if (!canUseCompatibility) return@launchQualityChange
+                val resume = resumeSnapshot(mine)
+                val switched = if (activeLocalPath == null) startCloudCompatibility(mine, ticket, resume, verifyBeforeSwitch = true)
+                    else startLocalCompatibility(mine, ticket, resume, verifyBeforeSwitch = true)
+                if (!switched && current) {
+                    screen.tell(tr("兼容播放未能打开，已保留当前来源", "Compatibility playback could not open; current source retained",
+                        "互換再生を開始できませんでした", "호환 재생을 열 수 없습니다", "相容播放未能開啟，已保留目前來源"))
+                }
+            }
+        }
+
         override fun openElsewhere() {
             if (!current) return
             val path = activeLocalPath
@@ -2118,6 +2172,7 @@ private class PlayerSession(
         const val QUALITY_TIMEOUT_MS = 15_000L
 
         const val READY_POLL_MS = 50L
+        const val COMPATIBILITY_SWITCH_TIMEOUT_MS = 13_000L
         const val MONITOR_POLL_MS = 1_000L
         const val BACKGROUND_FLUSH_TIMEOUT_MS = 2_000L
         const val MODAL_TRANSITION_TIMEOUT_MS = 1_500L

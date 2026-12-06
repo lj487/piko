@@ -215,6 +215,26 @@ class CatalogTest {
     }
 
     @Test
+    fun `confirmed aliases and compatibility forms keep the existing person ID after a scan`() = runBlocking {
+        val named = Person("stable", "中文名", videoIds = listOf("old1"))
+        val prior = PeopleIndex(listOf(named), updated = index.updated)
+        val naming = ImportRules(assertNotNull(RuleData.parse(
+            """{"version":1,"watermarks":["sample"],"useless":["sample"],"junk_ext":[".txt"],"code_stop":["part"],"uncensored":{"demo":"Demo"},"names":{"原かな":"中文名"},"person_aliases":[["別　表記","中文名"]]}""",
+        )))
+        val videos = freshVideos(
+            prior, view(), naming, { listOf(" 原かな ", "別 表記") }, { null },
+            assigned = mapOf("a1" to listOf("中文名　")),
+        )
+        val result = prior.growing(videos)
+        assertEquals(listOf("stable"), result.people.map { it.id })
+        assertEquals("中文名", result.person("stable")?.name)
+        assertEquals(setOf("原かな", "別 表記"), result.person("stable")?.also?.toSet())
+        assertEquals(setOf("old1", "a1", "d1"), result.person("stable")?.videoIds?.toSet())
+        assertEquals(setOf("a1", "d1"), result.present(view()).person("stable")?.videoIds?.toSet())
+        assertEquals(listOf("stable"), result.growing(freshVideos(result, view(), naming, { listOf("原かな") }, { null })).people.map { it.id })
+    }
+
+    @Test
     fun `what the index has is not new, and old videos only join people who are there`() {
         val old = base.map { if (it.id == "a1") it.copy(createdTime = "2026-11-20T00:00:00") else it }
         // 电脑不开时把旧视频挪进 Amy 的文件夹：Amy 在索引里，照样算进去

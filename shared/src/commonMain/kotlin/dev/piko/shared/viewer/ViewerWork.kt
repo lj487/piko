@@ -326,7 +326,7 @@ class ViewerWork(
         val codes = mutableMapOf<String, List<String>>()
         if (rules != null) {
             for (code in context.infoIn(view, rules).values.mapNotNull { it?.code }) {
-                if (code !in codes) avbase.known(code)?.takeIf { it.found }?.let { work -> codes[code] = work.actors.map { rules.data.names[it] ?: it } }
+                if (code !in codes) avbase.known(code)?.takeIf { it.found }?.let { work -> codes[code] = work.actors }
             }
         }
         val assigned = classified(index, view, rules)
@@ -334,8 +334,9 @@ class ViewerWork(
         val dress = pictures.dressing(index, view)
         val found = fresh
         val recognised = view.videos.mapNotNull { (row, _) -> faces.recognised(row.hash).takeIf { it.isNotEmpty() }?.let { row to it } }
-        context.people.grow(local = { it.growingWestern(view, performers, assigned.keys) }) { plain ->
-            dress(plain.present(view).growing(found).recognised(recognised))
+        context.people.grow(local = { it.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
+            // Keep the person's ID when their old videos disappeared during the same scan.
+            dress(plain.growing(found).present(view).recognised(recognised))
         }
     }
 

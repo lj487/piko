@@ -1,0 +1,55 @@
+package dev.piko.shared.viewer
+
+import dev.piko.shared.search.nfkcNormalize
+import dev.piko.shared.viewer.imports.RuleData
+
+/** Resolve confirmed names before assigning newly discovered videos. */
+internal class PersonNames(index: PeopleIndex, rules: RuleData?) {
+    private val indexed = index.people.filter { it.folderId == null }
+    private val byId = indexed.associateBy { it.id }
+    private val byName = indexed.groupBy { key(it.name) }
+    private val translations = rules?.names.orEmpty().entries.groupBy({ key(it.key) }, { it.value })
+    private val aliasGroups = buildMap<String, Set<String>> {
+        for (group in rules?.personAliases.orEmpty()) {
+            val names = group.map(::key).filter { it.isNotEmpty() }.toSet()
+            for (name in names) put(name, get(name).orEmpty() + names)
+        }
+    }
+    private val hidden = index.edits.orEmpty().filter { it.kind == EditKind.HIDE && it.state == DoneEdit.State.OK }
+        .mapTo(mutableSetOf()) { key(it.from) }
+
+    private val resolved = mutableMapOf<String, String?>()
+
+    fun resolve(source: String): String? = resolved.getOrPut(source) { resolveUncached(source) }
+
+    fun resolveAll(sources: List<String>): Map<String, List<String>> =
+        sources.mapNotNull { source -> resolve(source)?.let { it to source.trim() } }
+            .groupBy({ it.first }, { it.second })
+
+    private fun resolveUncached(source: String): String? {
+        val sourceKey = key(source)
+        if (sourceKey.isEmpty() || sourceKey in hidden) return null
+        val existing = byName[sourceKey].orEmpty()
+        if (existing.size > 1) return null
+        if (existing.isNotEmpty()) return existing.single().name
+        // The original hash still identifies a person renamed in the index.
+        byId[personIdOf(source)]?.let { person -> return source.takeUnless { key(person.name) in hidden } }
+
+        val mapped = translations[sourceKey].orEmpty().distinctBy(::key)
+        if (mapped.size > 1) return null
+        val preferred = mapped.singleOrNull()
+        val aliases = aliasGroups[sourceKey].orEmpty() + listOfNotNull(preferred?.let(::key))
+        val matches = aliases.flatMap { byName[it].orEmpty() }.distinctBy { it.id }
+        if (matches.isNotEmpty()) return matches.singleOrNull()?.name?.takeUnless { key(it) in hidden }
+
+        return (preferred ?: clean(source)).takeUnless { key(it) in hidden }
+    }
+
+    private fun key(name: String): String = clean(name).lowercase()
+
+    private fun clean(name: String): String = nfkcNormalize(name).trim().replace(spaces, " ")
+
+    private companion object {
+        val spaces = Regex("[\\s\\p{Z}]+")
+    }
+}

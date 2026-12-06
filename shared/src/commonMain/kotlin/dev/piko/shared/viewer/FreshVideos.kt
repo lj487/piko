@@ -24,7 +24,14 @@ internal fun personOfFolder(path: String): String? {
 }
 
 /** 一个还没进索引的视频，和它该算谁的。 */
-class FreshVideo(val row: CatalogRow, val path: String, val people: List<String>, val kind: PersonKind, val subtitled: Boolean)
+class FreshVideo(
+    val row: CatalogRow,
+    val path: String,
+    val people: List<String>,
+    val kind: PersonKind,
+    val subtitled: Boolean,
+    internal val sourceNames: Map<String, List<String>> = emptyMap(),
+)
 
 /**
  * 索引写成以后新来的视频。索引里没有人物的视频不列在里面，所以只看最近几天的，不然会把那些也当成新来的。
@@ -44,8 +51,7 @@ fun freshVideos(
     val from = dayBefore(index.updated) ?: return emptyList()
     val ids = index.people.mapTo(HashSet()) { it.id }
     val names = index.people.mapTo(HashSet()) { it.name }
-    // 电脑去掉了的人：新视频也不再把他认回来
-    val hidden = index.edits.orEmpty().filter { it.kind == EditKind.HIDE && it.state == DoneEdit.State.OK }.mapTo(HashSet()) { it.from }
+    val personNames = PersonNames(index, rules?.data)
     val subs by lazy { catalog.subtitlesByPath() }
     return catalog.videos.filter { (row, _) -> row.id !in known }.mapNotNull { (row, path) ->
         val recent = row.created.take(10) >= from
@@ -55,7 +61,9 @@ fun freshVideos(
         // 旧的只要归不到已有的人就不用算番号：大多是没有人物、本来就不在索引里的
         if (plugin == null && !recent && owner == null && root != JAV_ROOT && root != STUDIO_ROOT) return@mapNotNull null
         val code = if (root == JAV_ROOT) rules?.javName(stemOf(row.name))?.code else null
-        val found = (plugin ?: (listOfNotNull(owner) + code?.let(actorsOf).orEmpty() + (if (root == STUDIO_ROOT) performersOf(row).orEmpty() else emptyList()))).distinct().filter { it !in hidden }
+        val sources = personNames.resolveAll(plugin ?: (listOfNotNull(owner) + code?.let(actorsOf).orEmpty() +
+            (if (root == STUDIO_ROOT) performersOf(row).orEmpty() else emptyList())))
+        val found = sources.keys.toList()
         // 电脑不开时挪进来的旧视频也算：只归到已有的人，去掉了、并走了的人不会被它认回来，没人物的旧视频照旧不算
         val people = if (recent) found else found.filter { personIdOf(it) in ids || it in names }
         if (!recent && people.isEmpty()) return@mapNotNull null
@@ -64,7 +72,7 @@ fun freshVideos(
             STUDIO_ROOT -> PersonKind.WESTERN
             else -> PersonKind.PERSON
         }
-        FreshVideo(row, path, people, kind, hasSubtitles(row, path, subs))
+        FreshVideo(row, path, people, kind, hasSubtitles(row, path, subs), sources)
     }
 }
 
@@ -105,14 +113,16 @@ internal fun PeopleIndex.growingWestern(
     catalog: CatalogView,
     performersOf: (CatalogRow) -> List<String>?,
     assigned: Set<String> = emptySet(),
+    rules: ImportRules? = null,
 ): PeopleIndex {
-    val hidden = edits.orEmpty().filter { it.kind == EditKind.HIDE && it.state == DoneEdit.State.OK }.mapTo(HashSet()) { it.from }
+    val personNames = PersonNames(this, rules?.data)
     val subtitles by lazy { catalog.subtitlesByPath() }
     val matches = catalog.westernWithoutCast(this).mapNotNull { (row, path) ->
         if (row.id in assigned) return@mapNotNull null
-        val names = performersOf(row).orEmpty().distinct().filter { it !in hidden }
+        val sources = personNames.resolveAll(performersOf(row).orEmpty())
+        val names = sources.keys.toList()
         if (names.isEmpty()) return@mapNotNull null
-        FreshVideo(row, path, names, PersonKind.WESTERN, hasSubtitles(row, path, subtitles))
+        FreshVideo(row, path, names, PersonKind.WESTERN, hasSubtitles(row, path, subtitles), sources)
     }.toList()
     return addingPeopleVideos(matches, updateRecent = false)
 }
@@ -132,14 +142,18 @@ private fun PeopleIndex.addingPeopleVideos(fresh: List<FreshVideo>, updateRecent
     val byId = indexed.associateBy { it.id }
     val byName = indexed.associateBy { it.name }
     val more = mutableMapOf<String, MutableList<FreshVideo>>()
+    val aliases = mutableMapOf<String, MutableSet<String>>()
     val new = mutableListOf<Person>()
     for ((name, videos) in added) {
-        val person = byId[personIdOf(name)] ?: byName[name]
+        val person = byName[name] ?: byId[personIdOf(name)]
+        val sourceNames = videos.flatMap { it.sourceNames[name].orEmpty() }.toSet()
         if (person != null) {
             more.getOrPut(person.id) { mutableListOf() } += videos
+            aliases.getOrPut(person.id) { mutableSetOf() }.addAll(sourceNames - person.name)
         } else {
             val sorted = videos.sortedByDescending { it.row.created }
-            new += Person(personIdOf(name), name, videoIds = sorted.map { it.row.id }, kinds = sorted.mapTo(mutableSetOf()) { it.kind }, latest = sorted.first().row.created)
+            new += Person(personIdOf(name), name, videoIds = sorted.map { it.row.id }, kinds = sorted.mapTo(mutableSetOf()) { it.kind },
+                latest = sorted.first().row.created, also = (sourceNames - name).toList())
         }
     }
     val grown = people.map { person ->
@@ -149,6 +163,7 @@ private fun PeopleIndex.addingPeopleVideos(fresh: List<FreshVideo>, updateRecent
             videoIds = (person.videoIds.take(1) + videos.map { it.row.id } + person.videoIds.drop(1)).distinct(),
             latest = maxOf(person.latest, videos.first().row.created),
             kinds = person.kinds + videos.map { it.kind },
+            also = (person.also + aliases[person.id].orEmpty()).distinct(),
         )
     }
     return changed(

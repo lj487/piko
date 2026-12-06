@@ -102,6 +102,7 @@ internal fun phoneIndexText(index: PeopleIndex, base: String, stamp: String): St
                 put("latest", person.latest)
                 putJsonArray("videos") { person.videoIds.forEach { add(it) } }
                 if (person.also.isNotEmpty()) putJsonArray("also") { person.also.forEach { add(it) } }
+                person.automaticNameSource?.let { put("automaticNameSource", it) }
             }
         }
         putJsonObject("posters") { index.posters.entries.sortedBy { it.key }.forEach { (video, poster) -> put(video, poster) } }

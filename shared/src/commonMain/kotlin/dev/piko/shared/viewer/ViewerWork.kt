@@ -333,10 +333,11 @@ class ViewerWork(
         fresh = freshVideos(index, view, rules, { codes[it] }, performers, assigned)
         val dress = pictures.dressing(index, view)
         val found = fresh
+        val personNames = PersonNames(index, rules?.data)
         val recognised = view.videos.mapNotNull { (row, _) -> faces.recognised(row.hash).takeIf { it.isNotEmpty() }?.let { row to it } }
         context.people.grow(local = { it.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
             // Keep the person's ID when their old videos disappeared during the same scan.
-            dress(plain.growing(found).present(view).recognised(recognised))
+            dress(personNames.applyConfirmedDisplay(plain.growing(found)).present(view).recognised(recognised))
         }
     }
 

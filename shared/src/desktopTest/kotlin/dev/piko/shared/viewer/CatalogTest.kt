@@ -235,6 +235,16 @@ class CatalogTest {
     }
 
     @Test
+    fun `the same automatic display name never merges different source names`() {
+        val prior = PeopleIndex(emptyList(), updated = index.updated)
+        val videos = freshVideos(prior, view(), rules, { listOf("さくら", "サクラ") }, { null })
+        val ones = prior.growing(videos).people.filter { it.name == "萨库拉" }
+        assertEquals(setOf(personIdOf("さくら"), personIdOf("サクラ")), ones.map { it.id }.toSet())
+        assertEquals(setOf("さくら", "サクラ"), ones.map { it.automaticNameSource }.toSet())
+        assertTrue(ones.all { it.videoIds == listOf("d1") })
+    }
+
+    @Test
     fun `what the index has is not new, and old videos only join people who are there`() {
         val old = base.map { if (it.id == "a1") it.copy(createdTime = "2026-11-20T00:00:00") else it }
         // 电脑不开时把旧视频挪进 Amy 的文件夹：Amy 在索引里，照样算进去

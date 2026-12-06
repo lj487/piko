@@ -4,10 +4,10 @@ import dev.piko.shared.search.nfkcNormalize
 import dev.piko.shared.viewer.imports.RuleData
 
 /** Resolve confirmed names before assigning newly discovered videos. */
-internal class PersonNames(index: PeopleIndex, rules: RuleData?) {
+internal class PersonNames(index: PeopleIndex, private val rules: RuleData?) {
     private val indexed = index.people.filter { it.folderId == null }
     private val byId = indexed.associateBy { it.id }
-    private val byName = indexed.groupBy { key(it.name) }
+    private val byName = indexed.filter { it.automaticNameSource == null }.groupBy { key(it.name) }
     private val translations = rules?.names.orEmpty().entries.groupBy({ key(it.key) }, { it.value })
     private val aliasGroups = buildMap<String, Set<String>> {
         for (group in rules?.personAliases.orEmpty()) {
@@ -25,6 +25,23 @@ internal class PersonNames(index: PeopleIndex, rules: RuleData?) {
     fun resolveAll(sources: List<String>): Map<String, List<String>> =
         sources.mapNotNull { source -> resolve(source)?.let { it to source.trim() } }
             .groupBy({ it.first }, { it.second })
+
+    fun automaticDisplay(name: String, sources: List<String>): String? {
+        if (byId[personIdOf(name)] != null || byName[key(name)].orEmpty().isNotEmpty()) return null
+        if (key(name) in translations || sources.none { key(name) == key(it) }) return null
+        return japanesePersonDisplay(name, rules?.trad.orEmpty())
+    }
+
+    fun applyConfirmedDisplay(index: PeopleIndex): PeopleIndex {
+        if (translations.isEmpty()) return index
+        val names = index.people.map { person ->
+            val raw = person.automaticNameSource ?: return@map person
+            val approved = translations[key(raw)].orEmpty().distinctBy(::key).singleOrNull()
+                ?.takeUnless { it.isBlank() || key(it) in hidden } ?: return@map person
+            person.changed(name = approved, also = (person.also + raw).distinct(), automaticNameSource = null)
+        }
+        return if (names == index.people) index else index.changed(people = names)
+    }
 
     private fun resolveUncached(source: String): String? {
         val sourceKey = key(source)

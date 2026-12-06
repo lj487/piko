@@ -367,7 +367,9 @@ private class PlayerSession(
     }
 
     private fun wantsOwn(): Boolean =
-        ViewerMode.data?.settings?.flow?.value?.ownPlayer == true && OwnPlayer.guard?.broken?.value == null && IosPlayerBridge.current() != null
+        ViewerMode.data?.settings?.flow?.value?.ownPlayer == true && canUseOwn()
+
+    private fun canUseOwn(): Boolean = OwnPlayer.guard?.broken?.value == null && IosPlayerBridge.current() != null
 
     /** 开着的自绘界面，换片子时接着用，不闪回列表。小窗里的不留。 */
     private fun keptFrame(): Frame? {
@@ -531,8 +533,8 @@ private class PlayerSession(
 
     fun open(request: VideoPlayerRequest) = start(request, system = false)
 
-    /** [system] 时一定用系统播放器。 */
-    private fun start(request: VideoPlayerRequest, system: Boolean) {
+    /** A compatibility retry opens the in-app controls for this source. */
+    private fun start(request: VideoPlayerRequest, system: Boolean, compatibilityResume: ResumeSnapshot? = null) {
         val ticket = ++generation
         val sessionClient = services.clientManager.currentClient.value
         val account = sessionClient?.account
@@ -541,7 +543,7 @@ private class PlayerSession(
             var prepared: PreparedPlayback? = null
             var bridgeHandle: WrappedAvPlayerUrl? = null
             try {
-                val own = !system && wantsOwn()
+                val own = !system && (compatibilityResume != null || wantsOwn())
                 val kept = if (own) keptFrame() else null
                 if (waiting !== kept) dropWaiting(dismiss = true)
                 val previousController = releasePlayer(flushProgress = true, keep = kept)
@@ -778,7 +780,9 @@ private class PlayerSession(
                 }
 
                 if (reused == null) host.presentViewController(next.controller, animated = true, completion = null)
-                if (!deferInitialSeek) {
+                if (compatibilityResume != null) {
+                    if (!startLocalCompatibility(next, ticket, compatibilityResume)) playbackFailed(next, compatibilityFailureText())
+                } else if (!deferInitialSeek) {
                     if (resumeStartMs > 0L) {
                         PikoLog.d(TAG, "Resuming iOS AVPlayer at ${resumeStartMs}ms: $targetLog")
                         avPlayer.seekToTime(CMTimeMake(resumeStartMs, 1000))
@@ -1292,7 +1296,16 @@ private class PlayerSession(
         val resume = resumeSnapshot(current, afterFailure = true)
         launchQualityChange {
             if (!stillShowing(current, ticket)) return@launchQualityChange
-            if (!externalActive && !pipActive && startLocalCompatibility(current, ticket, resume)) return@launchQualityChange
+            if (!externalActive && !pipActive) {
+                if (startLocalCompatibility(current, ticket, resume)) return@launchQualityChange
+                val path = activeLocalPath
+                val request = activeRequest
+                if (current.own == null && path != null && request != null && canUseOwn()) {
+                    val retry = VideoPlayerRequest(request.fileId, request.fileName, path, request.playlist, resume.position)
+                    start(retry, system = false, compatibilityResume = resume)
+                    return@launchQualityChange
+                }
+            }
             if (activeFileId.isBlank() || externalActive || pipActive) {
                 playbackFailed(current, failureText(failure))
                 return@launchQualityChange
@@ -1346,7 +1359,7 @@ private class PlayerSession(
                 val state = screen.compatibilityState
                 IosPlaying.on = state == IosCompatibilityState.PLAYING
                 if (state == IosCompatibilityState.FAILED) {
-                    playbackFailed(current, tr("兼容引擎也无法播放这个文件", "Compatibility playback could not open this file", "互換再生でもこのファイルを開けません", "호환 재생에서도 이 파일을 열 수 없습니다", "相容引擎也無法播放這個檔案"))
+                    playbackFailed(current, compatibilityFailureText())
                     return@launch
                 }
                 if (state != last && (state == IosCompatibilityState.PAUSED || state == IosCompatibilityState.ENDED)) {
@@ -1365,6 +1378,9 @@ private class PlayerSession(
         }
         return true
     }
+
+    private fun compatibilityFailureText(): String =
+        tr("兼容引擎也无法播放这个文件", "Compatibility playback could not open this file", "互換再生でもこのファイルを開けません", "호환 재생에서도 이 파일을 열 수 없습니다", "相容引擎也無法播放這個檔案")
 
     // --- 清晰度 ---
 

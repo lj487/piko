@@ -1,11 +1,19 @@
 package dev.piko.shared.viewer
 
+import dev.piko.shared.data.DesktopPikoTreeDatabaseFactory
 import dev.piko.shared.data.PikoCacheStore
+import dev.piko.shared.data.PikoDriveRepository
+import dev.piko.shared.smoke.FakePikPakServer
+import dev.piko.shared.smoke.smoke
 import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.InMemorySessionStore
+import io.github.nihildigit.pikpak.PikPakClient
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -52,6 +60,47 @@ class LibraryScanTest {
         assertEquals(100L, restarted.flow.value.lastSuccess)
         restarted.open("B")
         assertNull(restarted.flow.value.lastSuccess)
+    }
+
+    @Test
+    fun `manual scan applies a drive delta and consumes the formal index`() = smoke { scope ->
+        val directory = Files.createTempDirectory("piko-library-scan").toFile()
+        val server = FakePikPakServer()
+        val library = server.addFolder("_片库")
+        val peopleFolder = server.addFolder("按人物")
+        val personFolder = server.addFolder("Person", peopleFolder.id)
+        val old = server.addVideo("old.mp4", personFolder.id)
+        fun index(name: String) = """{"version":1,"people":[{"id":"p","name":"$name","videos":["${old.id}"]}]}""".encodeToByteArray()
+        val formalName = "people-20261205-120000.json"
+        server.addFile(formalName, library.id, content = index("Formal"))
+        server.addFile("people-20261206-120000-phone.json", library.id, content = index("Phone"))
+        val http = server.httpClient()
+        val client = PikPakClient("smoke@piko.dev", "pw", sessionStore = InMemorySessionStore(), httpClient = http)
+        val repository = PikoDriveRepository(server.provider(client), treeDatabaseFactory = DesktopPikoTreeDatabaseFactory(directory))
+        try {
+            repository.warmDriveTree().getOrThrow()
+            val added = server.addVideo("new.mp4", personFolder.id)
+            val web = object : ViewerWeb {
+                override suspend fun page(url: String) = ""
+                override suspend fun part(url: String, start: Long, length: Int) = ByteArray(0)
+                override suspend fun picture(url: String) = ByteArray(0)
+                override suspend fun ask(url: String, key: String, body: String) = "{}"
+            }
+            val data = ViewerData(store, store, scope, { client }, { repository }, web = web, now = { time })
+            data.scanLibraryNow()
+            val result = withTimeout(5_000) {
+                data.libraryScan.first { it.phase != LibraryScanPhase.IDLE && it.phase != LibraryScanPhase.RUNNING }
+            }
+            assertEquals(LibraryScanPhase.COMPLETED, result.phase)
+            assertEquals(time, result.lastSuccess)
+            assertEquals(formalName, data.people.state.value.fileName)
+            assertEquals("Formal", data.people.state.value.index?.people?.single()?.name)
+            assertEquals("new.mp4", repository.driveTreeIndex.file(added.id)?.name)
+        } finally {
+            repository.enterAccount(null)
+            http.close()
+            directory.deleteRecursively()
+        }
     }
 
     @Test

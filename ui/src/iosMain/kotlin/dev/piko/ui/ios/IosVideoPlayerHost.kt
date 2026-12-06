@@ -1676,6 +1676,7 @@ private class PlayerSession(
             var previousPosition: Double? = null
             while (item.status == AVPlayerItemStatusReadyToPlay) {
                 val audioOnly = trackLayout(item, videoTranscode) == PlaybackTrackLayout.AUDIO_ONLY
+                if (nativePictureOnly && audioOnly) return@withTimeoutOrNull false
                 val position = if ((audioOnly || nativePictureOnly) && player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
                     CMTimeGetSeconds(player.currentTime()).takeIf { it.isFinite() }
                 } else null

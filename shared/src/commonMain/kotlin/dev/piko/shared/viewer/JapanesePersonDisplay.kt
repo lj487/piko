@@ -6,7 +6,7 @@ import dev.piko.shared.search.nfkcNormalize
 internal fun japanesePersonDisplay(source: String, variants: Map<Char, Char>): String? {
     val input = nfkcNormalize(source)
     val kana = input.map { if (it in 'ァ'..'ヶ' || it in 'ヽ'..'ヾ') it - 0x60 else it }.joinToString("")
-    if (kana.none { it in 'ぁ'..'ゖ' } && !hanName.matches(kana)) return null
+    if (kana.none { it in 'ぁ'..'ゖ' } && !kana.all { it.isNameHan() || it.isWhitespace() || it == '・' }) return null
     val display = buildString {
         var at = 0
         while (at < kana.length) {
@@ -31,7 +31,7 @@ internal fun japanesePersonDisplay(source: String, variants: Map<Char, Char>): S
                 when {
                     single != null -> append(single)
                     char.isWhitespace() || char == '・' -> append(char)
-                    han.matches(char.toString()) -> append(variants[char] ?: japaneseVariants[char] ?: char)
+                    char.isNameHan() -> append(variants[char] ?: japaneseVariants[char] ?: char)
                     else -> return null
                 }
             }
@@ -40,8 +40,10 @@ internal fun japanesePersonDisplay(source: String, variants: Map<Char, Char>): S
     return display.takeIf { it != input }
 }
 
-private val han = Regex("\\p{script=Han}")
-private val hanName = Regex("[\\p{script=Han}\\s・]+")
+// Kotlin/Native does not support the Han script property in its regular expressions.
+private fun Char.isNameHan(): Boolean = code in 0x3400..0x4DBF || code in 0x4E00..0x9FFF || code in 0xF900..0xFAFF ||
+    this == '々' || this == '〇' || this == '〻'
+
 private val smallKana = "ゃゅょぁぃぅぇぉ"
 private const val longOVowels = "おこごそぞとどのほぼぽもよろをょぉ"
 private val japaneseVariants = mapOf(

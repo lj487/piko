@@ -33,6 +33,7 @@ class PersonNamesTest {
     fun generatesDisplayNamesWithoutGuessingKanjiReadings() {
         assertEquals("樱泽", japanesePersonDisplay("桜沢", emptyMap()))
         assertEquals("樱泽", japanesePersonDisplay("桜澤", emptyMap()))
+        assertEquals("樱々㐀", japanesePersonDisplay("桜々㐀", emptyMap()))
         assertEquals("萨库拉", japanesePersonDisplay("さくら", emptyMap()))
         assertEquals("萨库拉", japanesePersonDisplay("ｻｸﾗ", emptyMap()))
         assertEquals("乔科", japanesePersonDisplay("きょうこ", emptyMap()))

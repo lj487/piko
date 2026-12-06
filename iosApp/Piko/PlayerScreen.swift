@@ -1163,7 +1163,6 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 self?.host?.changeGesture(index: index, on: !on)
             }
         })
-        let shape = UIMenu(title: "画面比例", image: UIImage(systemName: "aspectratio"), children: shapeMenu())
         let orientations: [(Int32, String, String)] = [
             (0, "跟随手机", "iphone"),
             (1, "固定横屏", "rectangle"),
@@ -1174,6 +1173,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 self?.orient(mode)
             }
         })
+        if compatibility != nil { return [direction, gestures] }
+        let shape = UIMenu(title: "画面比例", image: UIImage(systemName: "aspectratio"), children: shapeMenu())
         let system = UIAction(title: "这个用系统播放器放", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.host?.useSystemPlayer() }
         return [direction, shape, gestures, system]
     }

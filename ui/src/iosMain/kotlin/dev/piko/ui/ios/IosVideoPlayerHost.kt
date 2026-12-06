@@ -1914,10 +1914,17 @@ private class PlayerSession(
         }
 
         override fun openElsewhere() {
+            if (!current) return
+            val path = activeLocalPath
+            val files = platform?.localFiles
+            if (path != null && files?.exists(path) == true) {
+                files.openExternally(path, isMedia = true)
+                return
+            }
             val client = activeSessionClient ?: return
             val fileId = activeFileId
             val title = activeTitle
-            if (!current || fileId.isBlank()) return
+            if (fileId.isBlank()) return
             mine.player.pause()
             scope.launch {
                 try {

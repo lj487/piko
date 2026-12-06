@@ -224,6 +224,15 @@ class ViewerWork(
 
     // ---- 新视频进人物 ----
 
+    internal suspend fun scanCompleteTree(owner: String): LibraryScanPhase = turn.withLock {
+        if (context.owner != owner || account != owner) return@withLock LibraryScanPhase.FAILED
+        val index = indexedPeople() ?: return@withLock LibraryScanPhase.WAITING_INDEX
+        val view = catalog.completeTreeView(owner) ?: return@withLock LibraryScanPhase.WAITING_DIRECTORY
+        if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
+        show(index, view, peopleRules(index))
+        if (context.owner == owner) LibraryScanPhase.COMPLETED else LibraryScanPhase.FAILED
+    }
+
     /** 看有没有新来的视频，先用已经知道的显示，再去查不知道的。出错只记一笔：没有它人物照样能看。 */
     suspend fun refresh(atOnce: Boolean = false) {
         val owner = context.owner ?: return

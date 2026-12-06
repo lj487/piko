@@ -265,7 +265,7 @@ open class PikoDriveRepository(
         val manifestsTotal: Int = 0,
     )
 
-    enum class CanaryProbeResult { UNCHANGED, INCREMENTAL_PATCH, FULL_REBUILD }
+    enum class CanaryProbeResult { UNCHANGED, INCREMENTAL_PATCH, FULL_REBUILD, DEFERRED }
 
     internal class SyncFolderCache {
         private data class CachedListing(val folderId: String, val entries: List<FileStat>, val fetchedAt: TimeMark)
@@ -443,8 +443,8 @@ open class PikoDriveRepository(
     override suspend fun warmDriveTree(): Result<Unit> = indexCoordinator.warmDriveTree()
     override fun requestTreeRebuild() = indexCoordinator.requestTreeRebuild()
     override fun onRootPullRefresh() = indexCoordinator.onRootPullRefresh()
-    suspend fun probeRemoteChanges(asked: PikPakClient = client, force: Boolean = false): Result<CanaryProbeResult> =
-        indexCoordinator.probeRemoteChanges(asked, force)
+    suspend fun probeRemoteChanges(asked: PikPakClient = client, force: Boolean = false, incrementalOnly: Boolean = false): Result<CanaryProbeResult> =
+        indexCoordinator.probeRemoteChanges(asked, force, incrementalOnly)
     override fun searchRecursive(query: String, parentId: String): Flow<SearchHit> = librarySource.searchRecursive(query, parentId)
     override fun searchLocalFolders(query: String, limit: Int): Flow<FolderSearchSnapshot> = librarySource.searchLocalFolders(query, limit)
 

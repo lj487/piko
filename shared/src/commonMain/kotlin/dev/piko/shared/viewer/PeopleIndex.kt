@@ -196,9 +196,11 @@ private fun JsonElement?.ids(): List<String> =
     (this as? JsonArray).orEmpty().map { it.text() }.filter { it.isNotBlank() }.distinct()
 
 /** 索引文件叫 `people-20261130-030000.json`，时间就在名字里，取最新的一份。 */
-internal fun newestPeopleFile(files: List<FileStat>): FileStat? = files
-    .filter { !it.isFolder && !it.trashed && it.name.startsWith("people-") && it.name.endsWith(".json") && it.sizeBytes in 1..MAX_INDEX_BYTES }
-    .maxByOrNull { it.name }
+internal fun newestPeopleFile(files: List<FileStat>, preferFormal: Boolean = false): FileStat? {
+    val valid = files.filter { !it.isFolder && !it.trashed && it.name.startsWith("people-") && it.name.endsWith(".json") && it.sizeBytes in 1..MAX_INDEX_BYTES }
+    return if (preferFormal) valid.maxWithOrNull(compareBy<FileStat> { !it.name.endsWith("-phone.json") }.thenBy { it.name })
+    else valid.maxByOrNull { it.name }
+}
 
 /** 读到的人物和来历。[raw] 是索引原文，拿去存在手机上；按文件夹列的没有原文，[problem] 说明为什么没用索引。 */
 class LoadedPeople(val index: PeopleIndex, val fileName: String = "", val raw: String? = null, val problem: LoadProblem? = null)
@@ -208,10 +210,10 @@ class LoadedPeople(val index: PeopleIndex, val fileName: String = "", val raw: S
  *
  * [knownFile] 是手机上存着的那一份的文件名：网盘里最新的还是它就不再下载，返回 null。
  */
-suspend fun loadPeople(client: PikPakClient, repository: PikoDriveRepository, knownFile: String = ""): LoadedPeople? {
+suspend fun loadPeople(client: PikPakClient, repository: PikoDriveRepository, knownFile: String = "", preferFormal: Boolean = false): LoadedPeople? {
     val root = client.listFiles("")
     val library = root.singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER }
-    val file = library?.let { newestPeopleFile(client.listFiles(it.id)) }
+    val file = library?.let { newestPeopleFile(client.listFiles(it.id), preferFormal) }
     var problem = LoadProblem.NO_INDEX
     if (file != null) {
         if (file.name == knownFile) return null

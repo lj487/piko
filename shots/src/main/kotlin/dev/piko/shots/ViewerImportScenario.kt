@@ -92,6 +92,15 @@ internal fun verifyViewerImport() {
                 server.addFile("Brand new.mp4", 700_000_000L, parentId = people.id, modified = "2026-12-01T11:00:00.000+08:00").hash = "A".repeat(40)
                 app.click("我的")
                 check(app.pumpUntil { app.hasText("导入整理") }) { app.texts() }
+                app.click("片库增量扫描")
+                check(app.pumpUntil { app.hasText("每 6 小时") }) { app.texts() }
+                app.semanticsClick("每 6 小时")
+                check(app.pumpUntil { data.settings.flow.value.libraryScanHours == 6 }) { app.texts() }
+                app.semanticsClick("立即扫描")
+                check(app.pumpUntil { app.hasText("等待网盘目录同步完成") }) { app.texts() }
+                app.semanticsClick("关闭自动扫描")
+                app.semanticsClick("关闭")
+                check(app.pumpUntil { !app.hasText("立即扫描") && data.settings.flow.value.libraryScanHours == 0 }) { app.texts() }
                 shot("1-me")
                 app.click("导入整理")
                 check(app.pumpUntil { app.hasText("粘贴磁力或 ED2K 链接") }) { app.texts() }

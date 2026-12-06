@@ -53,7 +53,7 @@ class ViewerData(
     kept: PikoCacheStore,
     private val scope: CoroutineScope,
     private val client: () -> PikPakClient?,
-    repository: () -> PikoDriveRepository,
+    private val repository: () -> PikoDriveRepository,
     val lock: ViewerLock? = null,
     /** 查资料用的网络；没有就不做新视频、海报这些。 */
     web: ViewerWeb? = null,
@@ -74,13 +74,15 @@ class ViewerData(
     val onWifi: Boolean get() = tools?.onWifi == true
 
     private val opening = Mutex()
+    private val scan = LibraryScan(kept, now)
+    val libraryScan = scan.flow
     val problems = ViewerProblems(now)
     val history = WatchHistory(kept, scope, now)
     val settings = ViewerSettings(kept, scope)
     val people = PeopleStore(
         cache = cache,
         now = now,
-        load = { known -> loadPeople(signedIn(), repository(), known) },
+        load = { known -> loadPeople(signedIn(), repository(), known, preferFormal = settings.flow.value.libraryScanHours > 0) },
         videos = { loadVideos(signedIn(), it) },
         files = { loadVideosById(signedIn(), it) },
         onProblem = { problems.note(it.code) },
@@ -107,12 +109,40 @@ class ViewerData(
     /** 换了账号，或应用刚打开。 */
     suspend fun open(account: String) = opening.withLock {
         settings.open(account)
+        scan.open(account)
         history.open(account)
         edits.open(account)
         gone.open(account)
         people.edited(edits.pending.value)
         people.dropped(hidden())
         work?.open(account)
+    }
+
+    fun scanLibraryNow() {
+        scope.launch(Dispatchers.Default) { ViewerBusy.holding { scanLibrary(manual = true) } }
+    }
+
+    private suspend fun scanLibrary(manual: Boolean) {
+        val drive = client() ?: return
+        val work = work ?: return
+        val owner = drive.account
+        open(owner)
+        if (client()?.account != owner) return
+        scan.run(owner, settings.flow.value.libraryScanHours, manual) {
+            val driveRepository = repository()
+            people.open(owner, force = true) { known ->
+                if (driveRepository.currentAccount != owner) error("Scan account changed")
+                val loaded = loadPeople(drive, driveRepository, known, preferFormal = true)
+                if (driveRepository.currentAccount != owner) error("Scan account changed")
+                loaded
+            }
+            val problem = people.state.value.problem
+            when {
+                problem == LoadProblem.NO_INDEX || problem == LoadProblem.BAD_INDEX || problem == LoadProblem.NEWER_INDEX -> LibraryScanPhase.WAITING_INDEX
+                problem != null -> LibraryScanPhase.FAILED
+                else -> work.scanCompleteTree(owner)
+            }
+        }
     }
 
     /** 索引有几 MB，读它、摆它都不占界面那条线。 */
@@ -169,7 +199,7 @@ class ViewerData(
         people.open(account)
         val work = work ?: return@holding false
         work.imports.tick()
-        work.refresh()
+        if (settings.flow.value.libraryScanHours > 0) scanLibrary(manual = false) else work.refresh()
         true
     }
 
@@ -179,7 +209,7 @@ class ViewerData(
         open(account)
         people.open(account)
         val work = work ?: return@holding false
-        work.refresh()
+        if (settings.flow.value.libraryScanHours > 0) scanLibrary(manual = false) else work.refresh()
         work.pictures.make()
         work.faces.recognise()
         people.loadCovers()

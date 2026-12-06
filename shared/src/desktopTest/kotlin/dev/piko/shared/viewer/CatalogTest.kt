@@ -113,15 +113,15 @@ class CatalogTest {
         val synced = mutableListOf<Boolean>()
         var read = 0
         var broken = false
-        override suspend fun sync(account: String, force: Boolean): String? {
+        override suspend fun sync(account: String, force: Boolean, incrementalOnly: Boolean): String? {
             synced += force
             if (broken) error("offline")
             return version.takeIf { account == "me" }
         }
 
-        override fun rows(): List<CatalogRow> {
+        override fun rows(account: String): List<CatalogRow>? {
             read++
-            return files.map(::rowOf)
+            return files.map(::rowOf).takeIf { account == "me" }
         }
     }
 
@@ -143,6 +143,20 @@ class CatalogTest {
         tree.broken = true
         assertFailsWith<IllegalStateException> { catalog.view("me", fresh = 0) }
         Unit
+    }
+
+    @Test
+    fun `a scheduled scan waits for the shared tree without listing the drive`() = runBlocking {
+        val drive = Drive(listOf(base))
+        val tree = Tree(version = null)
+        val catalog = DriveCatalog(Memory(), { 0 }, drive.changes, tree)
+        assertNull(catalog.completeTreeView("me"))
+        assertTrue(drive.asked.isEmpty())
+        tree.version = "1"
+        tree.files = base.filter { !it.trashed }
+        assertEquals(3, assertNotNull(catalog.completeTreeView("me")).videos.size)
+        assertNull(catalog.completeTreeView("other"))
+        assertTrue(drive.asked.isEmpty())
     }
 
     @Test

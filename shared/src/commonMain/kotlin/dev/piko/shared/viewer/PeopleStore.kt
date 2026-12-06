@@ -92,10 +92,10 @@ class PeopleStore(
     val coverLinks: StateFlow<Map<String, String>> = covers.asStateFlow()
 
     /** 打开人物页时叫一次。[force] 是用户要求刷新；不然十分钟内核对过就不再去。 */
-    suspend fun open(account: String, force: Boolean = false) = loading.withLock {
+    suspend fun open(account: String, force: Boolean = false, loader: suspend (String) -> LoadedPeople? = load) = loading.withLock {
         val before = begin(account, force) ?: return@withLock
         try {
-            val loaded = load(if (before.index?.fromFolders == false) before.fileName else "")
+            val loaded = loader(if (before.index?.fromFolders == false) before.fileName else "")
             // 已经有索引时，不让“网盘里暂时没有”或“读不懂”把它换成文件夹
             val keep = loaded == null || (loaded.raw == null && before.index != null && !before.index.fromFolders)
             turn.withLock {

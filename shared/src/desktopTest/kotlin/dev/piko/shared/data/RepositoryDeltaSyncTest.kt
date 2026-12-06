@@ -69,6 +69,12 @@ class RepositoryDeltaSyncTest {
             requests.clear()
             server.syncVersionOutdated = true
             existing.name = "rebuilt.mp4"
+            assertEquals(PikoDriveRepository.CanaryProbeResult.DEFERRED,
+                repository.probeRemoteChanges(force = true, incrementalOnly = true).getOrThrow())
+            assertEquals(listOf(previousCursor to ""), requests.toList())
+            assertEquals(previousCursor, repository.driveTreeIndex.syncCursor)
+            assertEquals("after.mp4", repository.driveTreeIndex.file(existing.id)?.name)
+            requests.clear()
             assertEquals(PikoDriveRepository.CanaryProbeResult.FULL_REBUILD,
                 repository.probeRemoteChanges(force = true).getOrThrow())
             assertEquals(previousCursor, requests.first().first)

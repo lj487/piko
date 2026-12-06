@@ -1502,7 +1502,8 @@ private class PlayerSession(
                 } else null
                 val audioAdvancing = audioPosition != null && previousAudioPosition?.let { audioPosition > it } == true
                 previousAudioPosition = audioPosition
-                if (pictureReady(current) == true || audioAdvancing) {
+                val confirmed = if (audioOnly) audioAdvancing else pictureReady(current) == true
+                if (confirmed) {
                     if (!resume.playing) {
                         player.pause()
                         if (!seekCandidate(player, resume.position)) return@withTimeoutOrNull false

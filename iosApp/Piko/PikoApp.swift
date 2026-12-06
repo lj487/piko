@@ -3,9 +3,6 @@ import AVKit
 import SwiftUI
 import UIKit
 import PikoKit
-#if DEBUG && targetEnvironment(simulator)
-import MobileVLCKit
-#endif
 
 /// 供 SwiftUI 根窗口统一裁决屏幕方向，避免子 VC 的 `supportedInterfaceOrientations` 被系统忽略。
 final class PikoAppDelegate: NSObject, UIApplicationDelegate {
@@ -21,10 +18,6 @@ final class PikoAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        #if DEBUG && targetEnvironment(simulator)
-        let compatibilityPlayer = VLCMediaPlayer(options: [])
-        precondition(!compatibilityPlayer.isPlaying, "MobileVLCKit launched with unexpected playback")
-        #endif
         // 系统在后台叫醒要用的，启动完之前登记
         Background.shared.registerTasks()
         IosBackgroundBridge.shared.register(delegate: Background.shared)
@@ -248,6 +241,9 @@ private final class PikoContainerViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        #if DEBUG && targetEnvironment(simulator)
+        VlcSimulatorPlaybackCheck.start(in: view)
+        #endif
         view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
         IosHostBridge.shared.turned()
         // 播放器收起来了：手机上主界面竖着（已经是该有的方向就不动）

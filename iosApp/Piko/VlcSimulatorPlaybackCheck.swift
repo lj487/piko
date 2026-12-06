@@ -1,0 +1,93 @@
+#if DEBUG && targetEnvironment(simulator)
+import Foundation
+import MobileVLCKit
+import UIKit
+
+@MainActor
+enum VlcSimulatorPlaybackCheck {
+    private static var started = false
+
+    static func start(in host: UIView) {
+        guard !started else { return }
+        started = true
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("piko-vlc-\(UUID().uuidString).mkv")
+        guard let mediaBytes = Data(base64Encoded: fixture, options: .ignoreUnknownCharacters) else {
+            preconditionFailure("Invalid local MKV fixture")
+        }
+        do {
+            try mediaBytes.write(to: file, options: .atomic)
+        } catch {
+            preconditionFailure("Could not stage the local MKV fixture: \(error)")
+        }
+
+        let surface = UIView(frame: CGRect(x: 0, y: 0, width: 96, height: 64))
+        surface.isUserInteractionEnabled = false
+        host.insertSubview(surface, at: 0)
+
+        let player = VLCMediaPlayer(options: ["--avcodec-hw=none"])
+        player.drawable = surface
+        player.media = VLCMedia(url: file)
+        player.play()
+
+        Task { @MainActor in
+            defer {
+                player.stop()
+                player.drawable = nil
+                player.media = nil
+                surface.removeFromSuperview()
+                try? FileManager.default.removeItem(at: file)
+            }
+            let deadline = ProcessInfo.processInfo.systemUptime + 8
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                if player.hasVideoOut && player.videoSize.width == 96 && player.videoSize.height == 64 &&
+                    player.time.intValue >= 500 {
+                    print("MobileVLCKit played synthetic 96x64 H.264 MKV")
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            preconditionFailure("MobileVLCKit MKV probe timed out: state \(player.state.rawValue), time \(player.time.intValue), size \(player.videoSize)")
+        }
+    }
+
+    // FFmpeg color source, 96x64 at 10 fps for four seconds, H.264, no audio.
+    private static let fixture = """
+    GkXfo6NChoEBQveBAULygQRC84EIQoKIbWF0cm9za2FCh4EEQoWBAhhTgGcBAAAAAAAHdxFNm3TA
+    v4Qze1JpTbuLU6uEFUmpZlOsgaFNu4tTq4QWVK5rU6yBzE27jFOrhBJUw2dTrIIBYU27jFOrhBxT
+    u2tTrIIHIuwBAAAAAAAAUwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUmpZqa/hMaz2foq17GD
+    D0JATYCETGF2ZldBhExhdmZEiYhAr0AAAAAAABZUrmtAj7+E9fxkea4BAAAAAAAAgNeBAXPFiAAA
+    AAAAAAABnIEAIrWcg3VuZIiBAIaPVl9NUEVHNC9JU08vQVZDg4EBI+ODhAX14QDgkLCBYLqBQJqB
+    AlWwhFW5gQFV7oEA7AEAAAAAAAACAABjoqUBQsAK/+EAFmdCwAraGJsBEAAAAwAQAAADAUjxImoB
+    AARozg/IElTDZ9e/hOotzzFzc85jwItjxYgAAAAAAAAAAWfImUWjh0VOQ09ERVJEh4xMYXZjIGxp
+    YngyNjRnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjA0LjAwMDAwMDAwMAAfQ7Z1RV+/hJe9EefngQCj
+    QoOBAACAAAACUgYF//9O3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NSByMzIyMyAwNDgw
+    Y2IwIC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyNSAtIGh0dHA6
+    Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTAgcmVmPTEgZGVi
+    bG9jaz0wOjA6MCBhbmFseXNlPTA6MCBtZT1kaWEgc3VibWU9MCBwc3k9MSBwc3lfcmQ9MS4wMDow
+    LjAwIG1peGVkX3JlZj0wIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MCA4eDhkY3Q9
+    MCBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0wIHRo
+    cmVhZHM9MSBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0
+    ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJh
+    bWVzPTAgd2VpZ2h0cD0wIGtleWludD0xMCBrZXlpbnRfbWluPTEgc2NlbmVjdXQ9MCBpbnRyYV9y
+    ZWZyZXNoPTAgcmM9Y3JmIG1idHJlZT0wIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1h
+    eD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTAAgAAAACVliIQ6EYoAAjFxwABDyjgACAXJ
+    ycnJyddddddddddddddddddeo46BAGQAAAAABkGaIBCgzKOOgQDIAAAAAAZBmkARoMyjjoEBLAAA
+    AAAGQZpgEaDMo46BAZAAAAAABkGagBGgzKOOgQH0AAAAAAZBmqARoMyjjoECWAAAAAAGQZrAEaDM
+    o46BArwAAAAABkGa4BGgzKOOgQMgAAAAAAZBmwARoMyjjoEDhAAAAAAGQZsgEaDMo66BA+iAAAAA
+    JmWIggE6EYoAA1fxwABbWjgACHzJycnJyddddddddddddddddddeo46BBEwAAAAABkGaIBCgzKOO
+    gQSwAAAAAAZBmkARoMyjjoEFFAAAAAAGQZpgEaDMo46BBXgAAAAABkGagBGgzKOOgQXcAAAAAAZB
+    mqARoMyjjoEGQAAAAAAGQZrAEaDMo46BBqQAAAAABkGa4BGgzKOOgQcIAAAAAAZBmwARoMyjjoEH
+    bAAAAAAGQZsgEaDMo66BB9CAAAAAJmWIhAToRigADV/HAAFtaOAAIfMnJycnJ111111111111111
+    1114o46BCDQAAAAABkGaIBCgzKOOgQiYAAAAAAZBmkARoMyjjoEI/AAAAAAGQZpgEaDMo46BCWAA
+    AAAABkGagBGgzKOOgQnEAAAAAAZBmqARoMyjjoEKKAAAAAAGQZrAEaDMo46BCowAAAAABkGa4BGg
+    zKOOgQrwAAAAAAZBmwARoMyjjoELVAAAAAAGQZsgEaDMo66BC7iAAAAAJmWIggFKEYoAA4mxwABf
+    WjgACJDJycnJyddddddddddddddddddeo46BDBwAAAAABkGaIBCgzKOOgQyAAAAAAAZBmkARoMyj
+    joEM5AAAAAAGQZpgEaDMo46BDUgAAAAABkGagBGgzKOOgQ2sAAAAAAZBmqARoMyjjoEOEAAAAAAG
+    QZrAEaDMo46BDnQAAAAABkGa4BGgzKOOgQ7YAAAAAAZBmwARoMyjjoEPPAAAAAAGQZsgEaDMHFO7
+    a9C/hEZw+N27j7OBALeK94EB8YIBvfCBCbuRs4ID6LeL94EB8YIBvfCCAx+7kbOCB9C3i/eBAfGC
+    Ab3wggPfu5Gzggu4t4v3gQHxggG98IIEnw==
+    """
+}
+#endif

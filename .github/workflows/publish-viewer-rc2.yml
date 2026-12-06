@@ -1,0 +1,116 @@
+name: Publish validated viewer 1.7.0 RC 2
+on:
+  push:
+    branches: [codex/publish-viewer-1.7.0-rc.2]
+    paths: [.github/workflows/publish-viewer-rc2.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.repository == 'lj487/piko'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_REPO: lj487/piko
+      RELEASE_COMMIT: 38321f00bfe9778cd6a97b8185f8160cd007b46d
+      RELEASE_TAG: viewer-1.7.0-rc.2
+      ARTIFACT_SHA256: 95511f66927969cfaadb1344ae06859cd35bfcbe0a35ea1b118aeabf77bf6b86
+    steps:
+      - name: Verify build and validation runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for run in 47688635670 47688636860; do
+            gh run view "$run" --json headSha,status,conclusion |
+              jq -e --arg sha "$RELEASE_COMMIT" '.headSha == $sha and .status == "completed" and .conclusion == "success"'
+          done
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          repository: lj487/piko
+          run-id: 47688636860
+          artifact-ids: 16007261581
+          path: release-artifact
+          skip-decompress: true
+      - name: Verify IPA contents and digest
+        run: |
+          set -euo pipefail
+          asset="release-artifact/piko-ios-arm64-1.7.0.ipa"
+          printf '%s  %s\n' "$ARTIFACT_SHA256" "$asset" | sha256sum --check
+          python3 - "$asset" <<'PY'
+          import hashlib
+          import plistlib
+          import struct
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          ipa = Path(sys.argv[1])
+          root = "Payload/Piko.app/"
+          with ZipFile(ipa) as archive:
+              assert archive.testzip() is None, "An IPA member failed CRC verification"
+              info = plistlib.loads(archive.read(root + "Info.plist"))
+              expected = {
+                  "CFBundleShortVersionString": "1.7.0",
+                  "CFBundleVersion": "34",
+                  "MinimumOSVersion": "15.0",
+              }
+              for key, value in expected.items():
+                  assert info.get(key) == value, (key, info.get(key))
+              host = archive.read(root + "Piko")
+              framework = archive.read(root + "Frameworks/MobileVLCKit.framework/MobileVLCKit")
+              for name, image in [("Piko host", host), ("MobileVLCKit", framework)]:
+                  magic, cpu = struct.unpack_from("<II", image)
+                  assert magic == 0xFEEDFACF and cpu == 0x100000C, f"{name} is not arm64"
+              assert b"MobileVLCKit.framework/MobileVLCKit" in host
+              license_text = archive.read(root + "COPYING.txt").decode("utf-8", errors="replace")
+              assert "GNU LESSER GENERAL PUBLIC LICENSE" in license_text.upper()
+              assert any(name.startswith(root + "compose-resources/") for name in archive.namelist())
+              print("Bundle id:", info.get("CFBundleIdentifier"))
+              print("Provisioning profile embedded:", root + "embedded.mobileprovision" in archive.namelist())
+
+          with ipa.open("rb") as handle:
+              print("SHA-256:", hashlib.file_digest(handle, "sha256").hexdigest())
+          print("IPA bytes:", ipa.stat().st_size)
+          PY
+          mv "$asset" release-artifact/piko-viewer-1.7.0-rc.2.ipa
+      - name: Publish pre-release with verified IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          asset="release-artifact/piko-viewer-1.7.0-rc.2.ipa"
+          cat > release-notes.md <<'NOTES'
+          ## iOS 1.7.0 RC 2
+
+          适用于 iOS 15 或更新版本的 arm64 iPhone，构建号 34。
+
+          - 本地与云端原画加入 VLC 兼容播放。暂停后定位会在继续播放时应用最后选中的位置。
+          - 多音轨 MKV 可切换音轨，内嵌字幕可选择、关闭并按秒调整时间。已加载的云端外挂字幕会跟随当前播放时钟。
+          - 可从兼容播放切回已确认能播放的系统源，继续使用现有画中画和 AirPlay 控件。
+          - 修复片库扫描后可能生成重复人物页的问题。有身份依据时沿用已有的人物卡和影片归属，保留不同来源 ID 的同名演员。
+
+          iOS 模拟器覆盖原失败样片的暂停后定位恢复，以及多轨样片的音轨切换与内嵌字幕启停。真机画中画、AirPlay 和真实 PikPak 回放仍待现场验收。[iOS 验证](https://github.com/lj487/piko/actions/runs/47688635670) · [IPA 构建](https://github.com/lj487/piko/actions/runs/47688636860)
+
+          未签名 IPA，需签名后侧载。
+          NOTES
+          printf '\nSHA-256 `%s`\n' "$ARTIFACT_SHA256" >> release-notes.md
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" "$asset" \
+              --target "$RELEASE_COMMIT" --title 'Piko 看片版 1.7.0 RC 2' \
+              --notes-file release-notes.md --draft --prerelease
+          fi
+          gh release view "$RELEASE_TAG" --json targetCommitish,isPrerelease,assets |
+            jq -e --arg sha "$RELEASE_COMMIT" --arg digest "sha256:$ARTIFACT_SHA256" \
+              '.targetCommitish == $sha and .isPrerelease and (.assets | any(.name == "piko-viewer-1.7.0-rc.2.ipa" and .digest == $digest))'
+          if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = "true" ]; then
+            gh release edit "$RELEASE_TAG" --draft=false
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          url=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | select(.name == "piko-viewer-1.7.0-rc.2.ipa") | .url')
+          curl -fsSL --retry 2 --max-time 150 --output public.ipa "$url"
+          printf '%s  %s\n' "$ARTIFACT_SHA256" public.ipa | sha256sum --check

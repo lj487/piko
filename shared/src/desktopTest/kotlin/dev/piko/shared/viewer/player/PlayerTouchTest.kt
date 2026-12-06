@@ -28,7 +28,9 @@ class PlayerTouchTest {
         }
         override fun levelEnded() { did += "level" }
         override fun fast(on: Boolean) { did += "fast $on" }
-        override fun pinched(fill: Boolean) { did += "fill $fill" }
+        override fun pinchStarted(x: Float, y: Float) { did += "pinch $x $y" }
+        override fun pinchChanged(scale: Float, x: Float, y: Float) { did += "scale $scale $x $y" }
+        override fun pinchEnded(cancelled: Boolean) { did += "pinch ended $cancelled" }
         override fun episodeSwiping(direction: Int, armed: Boolean) { did += "episode? $direction $armed" }
         override fun episodeEnded(direction: Int) { did += "episode $direction" }
         override fun tick(kind: TouchTick) = Unit
@@ -228,20 +230,35 @@ class PlayerTouchTest {
     }
 
     @Test
-    fun `two fingers apart fill the screen and together fit it`() {
+    fun `pinching reports continuous scale and focus until one finger lifts`() {
         touch.down(1, 350f, 200f, now)
         touch.down(2, 450f, 200f, now)
-        touch.move(2, 500f, 200f, now)
+        touch.move(2, 459f, 200f, now)
         touch.move(2, 520f, 200f, now)
         touch.move(2, 420f, 200f, now)
         touch.up(1, 350f, 200f, now)
         touch.move(2, 700f, 200f, now)
         touch.up(2, 700f, 200f, now)
         wait(1.0)
-        assertEquals(listOf("fill true", "fill false"), sink.did)
+        assertEquals(listOf(
+            "pinch 400.0 200.0", "scale 1.09 404.5 200.0", "scale 1.7 435.0 200.0",
+            "scale 0.7 385.0 200.0", "pinch ended false",
+        ), sink.did)
         tap(400f)
         wait(1.0)
         assertEquals("tap", sink.did.last())
+    }
+
+    @Test
+    fun `an interruption cancels a pinch without triggering a tap or completing it`() {
+        touch.down(1, 350f, 200f, now)
+        touch.down(2, 450f, 200f, now)
+        touch.move(2, 550f, 200f, now)
+        touch.cancel()
+        touch.up(1, 350f, 200f, now)
+        touch.up(2, 550f, 200f, now)
+        wait(1.0)
+        assertEquals(listOf("pinch 400.0 200.0", "scale 2.0 450.0 200.0", "pinch ended true"), sink.did)
     }
 
     @Test

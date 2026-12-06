@@ -42,7 +42,11 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private var closed = false
 
     // 画面，从下到上
+    private let pictureViewport = UIView()
     private let picture = PictureView()
+    private var zoomScale: CGFloat = 1
+    private var zoomOffset = CGPoint.zero
+    private var pinchOrigin: (scale: CGFloat, offset: CGPoint, focus: CGPoint)?
     private let subtitles = UIView()
     private let fingers = TouchView()
     private let chrome = PassView()
@@ -129,11 +133,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private var videoRect: CGRect {
+        let rect: CGRect
         if let compatibility, compatibility.videoSize != .zero {
-            return AVMakeRect(aspectRatio: compatibility.videoSize, insideRect: picture.bounds)
+            rect = AVMakeRect(aspectRatio: compatibility.videoSize, insideRect: picture.bounds)
+        } else {
+            rect = picture.playerLayer.videoRect
         }
-        let rect = picture.playerLayer.videoRect
-        let shown = rect.intersection(picture.bounds)
+        let shown = picture.convert(rect, to: pictureViewport).intersection(pictureViewport.bounds)
         return shown.isNull ? .zero : shown
     }
 
@@ -472,11 +478,50 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         }
     }
 
-    func pinched(fill: Bool) {
-        guard compatibility == nil else { return }
-        use(fill ? .resizeAspectFill : .resizeAspect)
-        hud.show(fill ? "铺满" : "完整画面", symbol: fill ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
+    func pinchStarted(x: Float, y: Float) {
+        guard player != nil else { return }
+        pinchOrigin = (zoomScale, zoomOffset, CGPoint(x: CGFloat(x), y: CGFloat(y)))
+    }
+
+    func pinchChanged(scale: Float, x: Float, y: Float) {
+        guard let origin = pinchOrigin, scale.isFinite else { return }
+        let bounds = pictureViewport.bounds
+        zoomScale = min(5, max(1, origin.scale * CGFloat(scale)))
+        let change = zoomScale / origin.scale
+        zoomOffset = CGPoint(
+            x: CGFloat(x) - bounds.midX - (origin.focus.x - bounds.midX - origin.offset.x) * change,
+            y: CGFloat(y) - bounds.midY - (origin.focus.y - bounds.midY - origin.offset.y) * change
+        )
+        applyZoom()
+        hud.show("\(Int((zoomScale * 100).rounded()))%", symbol: "magnifyingglass")
+    }
+
+    func pinchEnded(cancelled: Bool) {
+        guard let origin = pinchOrigin else { return }
+        pinchOrigin = nil
+        if cancelled {
+            zoomScale = origin.scale
+            zoomOffset = origin.offset
+            applyZoom()
+        }
         hud.hide(after: 0.6)
+    }
+
+    private func applyZoom() {
+        let bounds = pictureViewport.bounds
+        let maxX = bounds.width * (zoomScale - 1) / 2
+        let maxY = bounds.height * (zoomScale - 1) / 2
+        zoomOffset.x = min(maxX, max(-maxX, zoomOffset.x))
+        zoomOffset.y = min(maxY, max(-maxY, zoomOffset.y))
+        picture.transform = CGAffineTransform(scaleX: zoomScale, y: zoomScale)
+        picture.center = CGPoint(x: bounds.midX + zoomOffset.x, y: bounds.midY + zoomOffset.y)
+    }
+
+    private func resetZoom() {
+        pinchOrigin = nil
+        zoomScale = 1
+        zoomOffset = .zero
+        applyZoom()
     }
 
     func episodeSwiping(direction: Int32, armed: Bool) {
@@ -507,11 +552,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         overrideUserInterfaceStyle = .dark
         subtitles.isUserInteractionEnabled = false
         fingers.owner = self
-        for part in [picture, subtitles, fingers, chrome] {
+        pictureViewport.clipsToBounds = true
+        pictureViewport.addSubview(picture)
+        for part in [pictureViewport, subtitles, fingers, chrome] {
             part.frame = view.bounds
             part.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             view.addSubview(part)
         }
+        picture.frame = pictureViewport.bounds
         buildChrome()
         buildCenter()
         // 等画面和提示都不该挡手指
@@ -524,6 +572,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        picture.bounds = CGRect(origin: .zero, size: pictureViewport.bounds.size)
+        applyZoom()
         host?.touchSize(width: Double(view.bounds.width), height: Double(view.bounds.height))
         hud.place(in: view.bounds, top: view.safeAreaInsets.top + 64)
         panel?.place(in: view.bounds, insets: view.safeAreaInsets)
@@ -1019,6 +1069,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     private func use(_ value: AVLayerVideoGravity) {
         gravity = value
+        resetZoom()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         picture.playerLayer.videoGravity = value
@@ -1074,6 +1125,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         pendingSeek = nil
         seekTicket += 1
         fastOn = false
+        resetZoom()
         removeCompatibility()
         picture.playerLayer.player = nil
         player = nil
@@ -1265,6 +1317,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         if compatibility != nil {
             var actions: [UIMenuElement] = [direction, gestures]
             if let audio = compatibilityAudioMenu() { actions.append(audio) }
+            if zoomScale > 1 { actions.append(resetZoomAction()) }
             actions.append(UIAction(title: "切回系统解码，可用小窗和投屏", image: UIImage(systemName: "pip.enter")) { [weak self] _ in
                 self?.host?.useNativePlayback()
             })
@@ -1273,12 +1326,19 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let shape = UIMenu(title: "画面比例", image: UIImage(systemName: "aspectratio"), children: shapeMenu())
         let system = UIAction(title: "这个用系统播放器放", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.host?.useSystemPlayer() }
         var actions: [UIMenuElement] = [direction, shape, gestures, system]
+        if zoomScale > 1 { actions.append(resetZoomAction()) }
         if host.canUseCompatibility {
             actions.append(UIAction(title: "兼容播放", image: UIImage(systemName: "play.square")) { [weak self] _ in
                 self?.host?.useCompatibilityPlayer()
             })
         }
         return actions
+    }
+
+    private func resetZoomAction() -> UIAction {
+        UIAction(title: "恢复画面大小", image: UIImage(systemName: "arrow.down.right.and.arrow.up.left")) { [weak self] _ in
+            self?.resetZoom()
+        }
     }
 
     private func compatibilityAudioMenu() -> UIMenu? {
@@ -1591,6 +1651,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     #if DEBUG && targetEnvironment(simulator)
     var compatibilityCheckTimelineMs: Int64 { Int64(Double(bar.value) * Double(durationMs)) }
+    var compatibilityCheckZoom: CGFloat { picture.transform.a }
     var compatibilityCheckCanSeek: Bool { bar.isEnabled }
     var compatibilityCheckAudioMenuCount: Int { compatibilityAudioMenu()?.children.count ?? 0 }
     var compatibilityCheckAudioTrack: Int32? { compatibility?.selectedAudioTrack }

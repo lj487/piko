@@ -44,6 +44,21 @@ enum VlcSimulatorPlaybackCheck {
             screen.pictureReady && screen.positionMs >= 500 && screen.durationMs >= 11_900 &&
                 screen.compatibilityCheckCanSeek
         }
+        screen.pinchStarted(x: 120, y: 100)
+        screen.pinchChanged(scale: 1.37, x: 124, y: 96)
+        screen.pinchEnded(cancelled: false)
+        precondition(abs(screen.compatibilityCheckZoom - 1.37) < 0.01, "MKV zoom did not retain the continuous scale")
+        screen.pinchStarted(x: 124, y: 96)
+        screen.pinchChanged(scale: 1.22, x: 130, y: 93)
+        precondition(abs(screen.compatibilityCheckZoom - 1.6714) < 0.01, "MKV zoom did not build on the previous scale")
+        screen.pinchEnded(cancelled: true)
+        precondition(abs(screen.compatibilityCheckZoom - 1.37) < 0.01, "Cancelled pinch changed the retained scale")
+        screen.pinchStarted(x: 124, y: 96)
+        screen.pinchChanged(scale: 0.5, x: 124, y: 96)
+        screen.pinchEnded(cancelled: false)
+        precondition(screen.compatibilityCheckZoom == 1, "Pinching inward should restore the original size")
+        record("MKV continuous zoom and cancellation passed")
+
         screen.doubleTapped(side: 0)
         await expect("pause", within: 2, screen: screen) { screen.compatibilityState == .paused && !screen.playing }
         let target: Int64 = 7_000

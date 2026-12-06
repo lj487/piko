@@ -186,7 +186,9 @@ interface IosPlayerScreen {
     fun changeVolume(value: Float): Float
     fun levelEnded()
     fun fast(on: Boolean)
-    fun pinched(fill: Boolean)
+    fun pinchStarted(x: Float, y: Float)
+    fun pinchChanged(scale: Float, x: Float, y: Float)
+    fun pinchEnded(cancelled: Boolean)
     fun episodeSwiping(direction: Int, armed: Boolean)
     fun episodeEnded()
 

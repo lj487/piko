@@ -2131,7 +2131,9 @@ private class PlayerSession(
         override fun changeLevel(kind: TouchLevel, value: Float): Float = if (kind == TouchLevel.BRIGHTNESS) screen.changeBrightness(value) else screen.changeVolume(value)
         override fun levelEnded() = screen.levelEnded()
         override fun fast(on: Boolean) = screen.fast(on)
-        override fun pinched(fill: Boolean) = screen.pinched(fill)
+        override fun pinchStarted(x: Float, y: Float) = screen.pinchStarted(x, y)
+        override fun pinchChanged(scale: Float, x: Float, y: Float) = screen.pinchChanged(scale, x, y)
+        override fun pinchEnded(cancelled: Boolean) = screen.pinchEnded(cancelled)
         override fun episodeSwiping(direction: Int, armed: Boolean) = screen.episodeSwiping(direction, armed)
 
         override fun episodeEnded(direction: Int) {

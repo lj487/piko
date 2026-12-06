@@ -40,7 +40,9 @@ interface PlayerTouchSink {
     fun changeLevel(kind: TouchLevel, value: Float): Float
     fun levelEnded()
     fun fast(on: Boolean)
-    fun pinched(fill: Boolean)
+    fun pinchStarted(x: Float, y: Float)
+    fun pinchChanged(scale: Float, x: Float, y: Float)
+    fun pinchEnded(cancelled: Boolean)
 
     /** 竖划换视频：1 下一个，-1 上一个，0 还没定；[armed] 时松手就换。 */
     fun episodeSwiping(direction: Int, armed: Boolean)
@@ -81,7 +83,7 @@ class PlayerTouch(private val sink: PlayerTouchSink) {
 
         class Fast(val id: Int) : State
 
-        class Pinch(val first: Int, val other: Int, val distance: Float, var sent: Boolean? = null) : State
+        class Pinch(val first: Int, val other: Int, val distance: Float) : State
 
         /** 这次触摸不再认任何东西，等手指全抬起来。 */
         data object Over : State
@@ -129,7 +131,13 @@ class PlayerTouch(private val sink: PlayerTouchSink) {
             }
             is State.Pressed -> {
                 longPressAt = 0.0
-                state = if (locked) State.Over else State.Pinch(s.id, id, apart(s.id, id).coerceAtLeast(1f))
+                if (locked) {
+                    state = State.Over
+                } else {
+                    val (firstX, firstY) = fingers.getValue(s.id)
+                    state = State.Pinch(s.id, id, hypot(firstX - x, firstY - y).coerceAtLeast(1f))
+                    sink.pinchStarted((firstX + x) / 2, (firstY + y) / 2)
+                }
             }
             // 拖着、按着时多出来的手指不管
             else -> Unit
@@ -160,7 +168,10 @@ class PlayerTouch(private val sink: PlayerTouchSink) {
                 state = State.Idle
                 release(s, x, now)
             }
-            is State.Pinch -> if (id == s.first || id == s.other) state = State.Over
+            is State.Pinch -> if (id == s.first || id == s.other) {
+                state = State.Over
+                finish(s, commit = true)
+            }
             State.Idle, State.Over -> Unit
             else -> if (id == owner()) {
                 state = State.Over
@@ -289,18 +300,10 @@ class PlayerTouch(private val sink: PlayerTouchSink) {
     }
 
     private fun pinch(s: State.Pinch) {
-        val ratio = apart(s.first, s.other) / s.distance
-        val fill = if (ratio > PINCH_OUT) true else if (ratio < PINCH_IN) false else return
-        if (s.sent == fill) return
-        s.sent = fill
-        sink.tick(TouchTick.TAP)
-        sink.pinched(fill)
-    }
-
-    private fun apart(one: Int, two: Int): Float {
-        val a = fingers[one] ?: return 0f
-        val b = fingers[two] ?: return 0f
-        return hypot(a.first - b.first, a.second - b.second)
+        val (firstX, firstY) = fingers.getValue(s.first)
+        val (otherX, otherY) = fingers.getValue(s.other)
+        val ratio = hypot(firstX - otherX, firstY - otherY) / s.distance
+        sink.pinchChanged(ratio, (firstX + otherX) / 2, (firstY + otherY) / 2)
     }
 
     private fun finish(s: State, commit: Boolean) {
@@ -309,6 +312,7 @@ class PlayerTouch(private val sink: PlayerTouchSink) {
             is State.Adjust -> sink.levelEnded()
             is State.Episode -> sink.episodeEnded(if (commit && s.armed) s.direction else 0)
             is State.Fast -> sink.fast(false)
+            is State.Pinch -> sink.pinchEnded(cancelled = !commit)
             else -> Unit
         }
     }
@@ -326,8 +330,6 @@ class PlayerTouch(private val sink: PlayerTouchSink) {
         private const val TRAVEL = 0.75f
         private const val EPISODE = 0.14f
         private const val EPISODE_LEAST = 48f
-        private const val PINCH_OUT = 1.15f
-        private const val PINCH_IN = 0.87f
     }
 }
 

@@ -14,7 +14,23 @@ final class VlcPlayback {
 
     var state: VLCMediaPlayerState { player.state }
     var positionMs: Int32 { max(0, player.time.intValue) }
+    var durationMs: Int32 { max(0, player.media?.length.intValue ?? 0) }
     var videoSize: CGSize { player.hasVideoOut ? player.videoSize : .zero }
+    var isPlaying: Bool { player.isPlaying }
+    var rate: Float {
+        get { player.rate }
+        set { player.rate = newValue }
+    }
+    var volume: Float {
+        get {
+            let audio: VLCAudio? = player.audio
+            return min(1, max(0, Float(audio?.volume ?? 100) / 100))
+        }
+        set {
+            let audio: VLCAudio? = player.audio
+            audio?.volume = Int32((min(1, max(0, newValue)) * 100).rounded())
+        }
+    }
 
     func play() { player.play() }
 
@@ -28,6 +44,7 @@ final class VlcPlayback {
     }
 
     func close() {
+        guard player.media != nil else { return }
         player.stop()
         player.drawable = nil
         player.media = nil

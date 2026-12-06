@@ -175,6 +175,7 @@ private class PlayerSession(
     private var activePositionKey: String = ""
     private var activeTitle: String = ""
     private var activeRequest: VideoPlayerRequest? = null
+    private var activeLocalPath: String? = null
 
     /** 这一次打开以后放起来过。 */
     private var everPlayed: Boolean = false
@@ -248,9 +249,15 @@ private class PlayerSession(
 
     fun isActive(): Boolean = showing != null || preparing?.isActive == true
 
-    fun isVideoPlaying(): Boolean =
-        preparing?.isActive == true ||
-            showing?.player?.let { it.timeControlStatus != AVPlayerTimeControlStatusPaused } == true
+    fun isVideoPlaying(): Boolean {
+        if (preparing?.isActive == true) return true
+        val current = showing ?: return false
+        return when (current.own?.compatibilityState) {
+            IosCompatibilityState.OPENING, IosCompatibilityState.PLAYING -> true
+            IosCompatibilityState.PAUSED, IosCompatibilityState.ENDED, IosCompatibilityState.FAILED -> false
+            else -> current.player.timeControlStatus != AVPlayerTimeControlStatusPaused
+        }
+    }
 
     fun isClipFeedOpen(): Boolean = clipFeedOpenState
 
@@ -473,6 +480,7 @@ private class PlayerSession(
         activePositionKey = ""
         activeTitle = ""
         activeRequest = null
+        activeLocalPath = null
         everPlayed = false
         activeDurationMs = 0L
         pendingInitialSeekMs = 0L
@@ -734,6 +742,7 @@ private class PlayerSession(
                 activePositionKey = positionKey
                 activeTitle = request.fileName
                 activeRequest = request
+                activeLocalPath = localPath
                 everPlayed = false
                 quality = playback?.info?.transcodeName.orEmpty()
                 speed.reset()
@@ -1283,6 +1292,7 @@ private class PlayerSession(
         val resume = resumeSnapshot(current, afterFailure = true)
         launchQualityChange {
             if (!stillShowing(current, ticket)) return@launchQualityChange
+            if (!externalActive && !pipActive && startLocalCompatibility(current, ticket, resume)) return@launchQualityChange
             if (activeFileId.isBlank() || externalActive || pipActive) {
                 playbackFailed(current, failureText(failure))
                 return@launchQualityChange
@@ -1311,6 +1321,49 @@ private class PlayerSession(
             }
             playbackFailed(current, message)
         }
+    }
+
+    private fun startLocalCompatibility(current: Showing, ticket: Long, resume: ResumeSnapshot): Boolean {
+        val path = activeLocalPath ?: return false
+        val screen = current.own ?: return false
+        if (!screen.playLocalCompatibility(path, resume.position, resume.playing, resume.rate)) return false
+        current.player.replaceCurrentItemWithPlayerItem(null)
+        wrappedUrl?.close()
+        wrappedUrl = null
+        subtitleJob?.cancel()
+        subtitleOverlay?.dispose()
+        subtitleOverlay = null
+        carDelegate?.detach()
+        carDelegate = null
+        pendingInitialSeekMs = 0L
+        screen.tell(tr("切换到兼容播放", "Using compatibility playback", "互換再生に切り替えます", "호환 재생으로 전환합니다", "切換到相容播放"))
+
+        monitorJob?.cancel()
+        monitorJob = scope.launch(Dispatchers.Main.immediate) {
+            var last = IosCompatibilityState.OPENING
+            var savedAt = TimeSource.Monotonic.markNow()
+            while (stillShowing(current, ticket)) {
+                val state = screen.compatibilityState
+                IosPlaying.on = state == IosCompatibilityState.PLAYING
+                if (state == IosCompatibilityState.FAILED) {
+                    playbackFailed(current, tr("兼容引擎也无法播放这个文件", "Compatibility playback could not open this file", "互換再生でもこのファイルを開けません", "호환 재생에서도 이 파일을 열 수 없습니다", "相容引擎也無法播放這個檔案"))
+                    return@launch
+                }
+                if (state != last && (state == IosCompatibilityState.PAUSED || state == IosCompatibilityState.ENDED)) {
+                    flushActiveProgress(urgent = true, triggerFlush = false)
+                    if (state == IosCompatibilityState.ENDED && ViewerMode.data?.settings?.flow?.value?.playNext == true) {
+                        playAdjacent(1)
+                    }
+                }
+                if (state == IosCompatibilityState.PLAYING && savedAt.elapsedNow().inWholeMilliseconds >= PERIODIC_PERSIST_INTERVAL_MS) {
+                    savedAt = TimeSource.Monotonic.markNow()
+                    flushActiveProgress(urgent = false, triggerFlush = false)
+                }
+                last = state
+                delay(250)
+            }
+        }
+        return true
     }
 
     // --- 清晰度 ---
@@ -1696,7 +1749,8 @@ private class PlayerSession(
 
         // 本机转出来的分段流取不了单张画面
         override val previewAllowed: Boolean
-            get() = current && wrappedUrl?.isHls != true && ViewerMode.data?.let { it.settings.flow.value.scrubPreview && it.onWifi } == true
+            get() = current && screen.compatibilityState == IosCompatibilityState.INACTIVE && wrappedUrl?.isHls != true &&
+                ViewerMode.data?.let { it.settings.flow.value.scrubPreview && it.onWifi } == true
 
         override fun playNext() {
             if (current) playAdjacent(1)
@@ -1911,12 +1965,22 @@ private class PlayerSession(
 
     private fun flushActiveProgress(urgent: Boolean, triggerFlush: Boolean) {
         if (checkingQuality || pendingInitialSeekMs > 0L) return
-        val avPlayer = showing?.player ?: return
-        val item = avPlayer.currentItem
-        val posSec = CMTimeGetSeconds(avPlayer.currentTime())
-        if (!posSec.isFinite() || posSec < 0.0) return
-        val posMs = (posSec * 1_000.0).roundToLong().coerceAtLeast(0L)
-        val durMs = item?.let(::resolveDurationMillis)?.takeIf { it > 0L } ?: activeDurationMs
+        val current = showing ?: return
+        val screen = current.own
+        val compat = screen?.compatibilityState ?: IosCompatibilityState.INACTIVE
+        val posMs: Long
+        val durMs: Long
+        if (screen != null && compat != IosCompatibilityState.INACTIVE) {
+            if (compat == IosCompatibilityState.OPENING || compat == IosCompatibilityState.FAILED) return
+            durMs = screen.durationMs.takeIf { it > 0L } ?: activeDurationMs
+            posMs = if (compat == IosCompatibilityState.ENDED && durMs > 0L) durMs else screen.positionMs
+        } else {
+            val avPlayer = current.player
+            val posSec = CMTimeGetSeconds(avPlayer.currentTime())
+            if (!posSec.isFinite() || posSec < 0.0) return
+            posMs = (posSec * 1_000.0).roundToLong().coerceAtLeast(0L)
+            durMs = avPlayer.currentItem?.let(::resolveDurationMillis)?.takeIf { it > 0L } ?: activeDurationMs
+        }
 
         if (activePositionKey.isNotBlank()) {
             val toSave = when {

@@ -108,6 +108,8 @@ interface IosPlayerHost {
     fun touchTick(now: Double): Double
 }
 
+enum class IosCompatibilityState { INACTIVE, OPENING, PLAYING, PAUSED, ENDED, FAILED }
+
 /** 自绘的播放界面，由 `PlayerScreen.swift` 实现。 */
 interface IosPlayerScreen {
     val controller: UIViewController
@@ -126,6 +128,11 @@ interface IosPlayerScreen {
 
     /** 换一个片子放。倍速、画面比例照上一个的。 */
     fun attach(player: AVPlayer, host: IosPlayerHost)
+
+    /** When a local file cannot be decoded by AVPlayer, reuse the current UIKit controls. */
+    fun playLocalCompatibility(path: String, startMs: Long, playing: Boolean, rate: Float): Boolean
+
+    val compatibilityState: IosCompatibilityState
 
     /** 放下现在这个片子，留着界面等下一个。 */
     fun detach(waitingFor: String)

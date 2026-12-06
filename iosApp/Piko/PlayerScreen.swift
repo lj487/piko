@@ -18,6 +18,18 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     private var player: AVPlayer?
     private var host: (any IosPlayerHost)?
+    private var compatibility: VlcPlayback?
+    private var compatibilitySurface: UIView?
+    private var compatibilityTimer: Timer?
+    private var compatibilityFailed = false
+    private struct CompatibilityStart {
+        let positionMs: Int32
+        let playing: Bool
+        let volume: Float
+        let deadline: CFTimeInterval
+        var seekIssued = false
+    }
+    private var compatibilityStart: CompatibilityStart?
     private var speed: Float = 1
     private var gravity = AVLayerVideoGravity.resizeAspect
     private var closed = false
@@ -110,6 +122,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private var videoRect: CGRect {
+        if let compatibility, compatibility.videoSize != .zero {
+            return AVMakeRect(aspectRatio: compatibility.videoSize, insideRect: picture.bounds)
+        }
         let rect = picture.playerLayer.videoRect
         let shown = rect.intersection(picture.bounds)
         return shown.isNull ? .zero : shown
@@ -131,6 +146,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         closed = false
         stuck = false
         retry.setTitle("用系统播放器打开", for: .normal)
+        route.isHidden = false
+        pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
+        qualityButton.isHidden = false
+        subtitleButton.isHidden = false
         self.player = player
         self.host = host
         if #available(iOS 16.0, *) { player.defaultRate = speed }
@@ -145,6 +164,86 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         preparePip()
         refresh()
         showChrome(true)
+    }
+
+    var compatibilityState: IosCompatibilityState {
+        guard let compatibility else { return .inactive }
+        if compatibilityFailed || compatibility.state == .error { return .failed }
+        if compatibilityStart != nil { return .opening }
+        switch compatibility.state {
+        case .playing: return .playing
+        case .opening, .buffering: return .opening
+        case .ended: return .ended
+        default: return compatibility.isPlaying ? .playing : .paused
+        }
+    }
+
+    func playLocalCompatibility(path: String, startMs: Int64, playing: Bool, rate: Float) -> Bool {
+        guard let player, compatibility == nil, FileManager.default.isReadableFile(atPath: path) else { return false }
+        let surface = UIView(frame: picture.bounds)
+        surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surface.isUserInteractionEnabled = false
+        picture.addSubview(surface)
+        #if targetEnvironment(simulator)
+        let options = ["--avcodec-hw=none"]
+        #else
+        let options: [String] = []
+        #endif
+        let engine = VlcPlayback(url: URL(fileURLWithPath: path), surface: surface, options: options)
+        let desiredVolume = player.volume
+        player.pause()
+        clearPreview()
+        pendingSeek = nil
+        scrubbing = false
+        seekTicket += 1
+        fastOn = false
+        picture.playerLayer.player = nil
+        closePanel()
+        compatibility = engine
+        compatibilitySurface = surface
+        compatibilityFailed = false
+        speed = rate
+        compatibilityStart = CompatibilityStart(
+            positionMs: Int32(clamping: startMs), playing: playing, volume: desiredVolume,
+            deadline: CACurrentMediaTime() + 12
+        )
+        route.isHidden = true
+        pipButton.isHidden = true
+        qualityButton.isHidden = true
+        subtitleButton.isHidden = true
+        pip?.canStartPictureInPictureAutomaticallyFromInline = false
+        stuck = false
+        engine.volume = 0
+        engine.play()
+        compatibilityTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            DispatchQueue.main.async { self?.updateCompatibility() }
+        }
+        refresh()
+        return true
+    }
+
+    private func updateCompatibility() {
+        guard let compatibility else { return }
+        if compatibility.state == .error || compatibilityStart.map({ CACurrentMediaTime() >= $0.deadline }) == true {
+            compatibilityFailed = true
+            compatibilityTimer?.invalidate()
+            compatibilityTimer = nil
+            compatibility.close()
+            compatibilityStart = nil
+        } else if var start = compatibilityStart, compatibility.videoSize != .zero, compatibility.positionMs > 0 {
+            if start.positionMs > 0, !start.seekIssued {
+                if compatibility.seek(to: start.positionMs) {
+                    start.seekIssued = true
+                    compatibilityStart = start
+                }
+            } else if !start.seekIssued || abs(Int64(compatibility.positionMs) - Int64(start.positionMs)) <= 1_250 {
+                compatibilityStart = nil
+                compatibility.rate = speed
+                if !start.playing { compatibility.pause() }
+                compatibility.volume = start.volume
+            }
+        }
+        showState()
     }
 
     func detach(waitingFor: String) {
@@ -197,7 +296,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         showState()
     }
 
-    var pictureReady: Bool { picture.playerLayer.isReadyForDisplay }
+    var pictureReady: Bool { compatibility.map { $0.videoSize != .zero } ?? picture.playerLayer.isReadyForDisplay }
 
     func loading(text: String) {
         loadingLabel.text = text
@@ -231,7 +330,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     var positionMs: Int64 { Int64(position * 1000) }
 
-    var playing: Bool { (player?.rate ?? 0) > 0 }
+    var playing: Bool { compatibility.map { $0.state == .playing } ?? ((player?.rate ?? 0) > 0) }
 
     func tapped() {
         if panel != nil { return closePanel() }
@@ -267,7 +366,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     var brightness: Float { Float(screen.brightness) }
-    var volume: Float { player?.volume ?? 1 }
+    var volume: Float { compatibility?.volume ?? player?.volume ?? 1 }
 
     func changeBrightness(value: Float) -> Float {
         if savedBrightness == nil { savedBrightness = screen.brightness }
@@ -280,7 +379,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     func changeVolume(value: Float) -> Float {
-        player?.volume = value
+        if let compatibility { compatibility.volume = value } else { player?.volume = value }
         sound.show(value, symbol: value <= 0 ? "speaker.slash.fill" : value < 0.4 ? "speaker.wave.1.fill" : value < 0.7 ? "speaker.wave.2.fill" : "speaker.wave.3.fill")
         return value
     }
@@ -293,18 +392,21 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     func fast(on: Bool) {
         guard let player, let host else { return }
         if on {
-            guard player.rate > 0 else { return }
+            guard playing, compatibilityStart == nil else { return }
             fastOn = true
-            player.rate = host.fastRate
+            if let compatibility { compatibility.rate = host.fastRate } else { player.rate = host.fastRate }
             hud.show("\(Self.speedText(host.fastRate)) 快放", symbol: "forward.fill")
         } else if fastOn {
             fastOn = false
-            if player.rate > 0 { player.rate = speed }
+            if playing {
+                if let compatibility { compatibility.rate = speed } else { player.rate = speed }
+            }
             hud.hide(after: 0)
         }
     }
 
     func pinched(fill: Bool) {
+        guard compatibility == nil else { return }
         use(fill ? .resizeAspectFill : .resizeAspect)
         hud.show(fill ? "铺满" : "完整画面", symbol: fill ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
         hud.hide(after: 0.6)
@@ -728,17 +830,28 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     // MARK: - 播放
 
     private var duration: Double? {
+        if let compatibility {
+            return compatibility.durationMs > 0 ? Double(compatibility.durationMs) / 1_000 : nil
+        }
         guard let seconds = player?.currentItem?.duration.seconds, seconds.isFinite, seconds > 0 else { return nil }
         return seconds
     }
 
     private var position: Double {
         if let pendingSeek { return pendingSeek }
+        if let compatibility { return Double(compatibility.positionMs) / 1_000 }
         guard let seconds = player?.currentTime().seconds, seconds.isFinite else { return 0 }
         return max(0, seconds)
     }
 
     private func togglePlay() {
+        if let compatibility {
+            guard compatibilityStart == nil, !compatibilityFailed, compatibility.state != .error else { return }
+            if compatibility.state == .playing || compatibility.state == .buffering { compatibility.pause() }
+            else { compatibility.play() }
+            showState()
+            return
+        }
         guard let player else { return }
         if player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
             player.pause()
@@ -752,6 +865,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private func play() {
+        if let compatibility {
+            compatibility.play()
+            return
+        }
         guard let player else { return }
         if #available(iOS 16.0, *) { player.play() } else { player.rate = speed }
     }
@@ -770,9 +887,16 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     /// 拖出来的位置不用太准，准了要多等。
     private func seek(to seconds: Double, loose: Bool) {
-        guard let player, player.currentItem?.status == .readyToPlay else { return }
+        guard seconds.isFinite else { return }
         let end = duration.map { max(0, $0 - 0.5) } ?? .greatestFiniteMagnitude
         let target = max(0, min(seconds, end))
+        if let compatibility {
+            guard compatibilityStart == nil else { return }
+            compatibility.seek(to: Int32(min(Double(Int32.max), target * 1_000)))
+            tickUi()
+            return
+        }
+        guard let player, player.currentItem?.status == .readyToPlay else { return }
         pendingSeek = target
         seekTicket += 1
         let ticket = seekTicket
@@ -790,7 +914,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private func use(speed value: Float) {
         speed = min(3, max(0.25, value))
         host?.step(word: "倍速")
-        if let player {
+        if let compatibility {
+            if !fastOn { compatibility.rate = speed }
+        } else if let player {
             if #available(iOS 16.0, *) { player.defaultRate = speed }
             if player.rate > 0, !fastOn { player.rate = speed }
         }
@@ -855,6 +981,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         pendingSeek = nil
         seekTicket += 1
         fastOn = false
+        compatibilityTimer?.invalidate()
+        compatibilityTimer = nil
+        compatibility?.close()
+        compatibility = nil
+        compatibilitySurface?.removeFromSuperview()
+        compatibilitySurface = nil
+        compatibilityStart = nil
+        compatibilityFailed = false
         picture.playerLayer.player = nil
         player = nil
         host = nil
@@ -865,6 +999,17 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     private func showState() {
         guard isViewLoaded, let player else { return }
+        if compatibility != nil {
+            let state = compatibilityState
+            let going = state == .opening || state == .playing
+            transport.play.setImage(Self.symbol(going ? "pause.fill" : "play.fill", 28), for: .normal)
+            transport.play.accessibilityLabel = going ? "暂停" : "播放"
+            showWaiting(state == .opening)
+            notice.isHidden = !stuck
+            retry.isHidden = !stuck
+            tickUi()
+            return
+        }
         let item = player.currentItem
         let failed = item?.status == .failed
         let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate || item == nil || item?.status == .unknown
@@ -922,6 +1067,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private var bufferedEnd: Double {
+        if compatibility != nil { return duration ?? position }
         let now = position
         for value in player?.currentItem?.loadedTimeRanges ?? [] {
             let range = value.timeRangeValue
@@ -1297,6 +1443,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         pipByButton = true
         pip.startPictureInPicture()
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    func startLocalCompatibilityCheck(path: String) -> Bool {
+        loadViewIfNeeded()
+        player = AVPlayer()
+        return playLocalCompatibility(path: path, startMs: 0, playing: true, rate: 1)
+    }
+    #endif
 }
 
 extension PlayerScreen: AVPictureInPictureControllerDelegate {

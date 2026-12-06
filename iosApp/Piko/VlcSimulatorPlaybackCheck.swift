@@ -1,6 +1,5 @@
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
-import MobileVLCKit
 import UIKit
 
 @MainActor
@@ -21,29 +20,28 @@ enum VlcSimulatorPlaybackCheck {
             preconditionFailure("Could not stage the local MKV fixture: \(error)")
         }
 
-        let surface = UIView(frame: CGRect(x: 0, y: 0, width: 96, height: 64))
-        surface.isUserInteractionEnabled = false
-        host.insertSubview(surface, at: 0)
-
-        let player = VlcPlayback(url: file, surface: surface, options: ["--avcodec-hw=none"])
-        player.play()
+        let screen = PlayerScreen()
+        screen.view.frame = host.bounds
+        screen.view.isUserInteractionEnabled = false
+        host.insertSubview(screen.view, at: 0)
+        precondition(screen.startLocalCompatibilityCheck(path: file.path), "Could not open the MKV in PlayerScreen")
 
         Task { @MainActor in
             defer {
-                player.close()
-                surface.removeFromSuperview()
+                screen.close()
+                screen.view.removeFromSuperview()
                 try? FileManager.default.removeItem(at: file)
             }
             await expect("video output and progress", within: 7) {
-                player.videoSize == CGSize(width: 96, height: 64) && player.positionMs >= 500
+                screen.pictureReady && screen.positionMs >= 500 && screen.durationMs >= 3_900
             }
-            player.pause()
-            await expect("pause", within: 2) { player.state == .paused }
-            let target: Int32 = 2_500
-            precondition(player.seek(to: target), "MobileVLCKit local MKV was not seekable")
-            player.play()
-            await expect("play after seek", within: 3) { player.positionMs >= target && player.state == .playing }
-            print("MobileVLCKit played, paused, and sought in synthetic 96x64 H.264 MKV")
+            screen.doubleTapped(side: 0)
+            await expect("pause", within: 2) { screen.compatibilityState == .paused }
+            let target: Int64 = 2_500
+            screen.seekEnded(targetMs: target)
+            screen.doubleTapped(side: 0)
+            await expect("play after seek", within: 3) { screen.positionMs >= target && screen.playing }
+            print("PlayerScreen played, paused, and sought in synthetic H.264 MKV using MobileVLCKit")
         }
     }
 

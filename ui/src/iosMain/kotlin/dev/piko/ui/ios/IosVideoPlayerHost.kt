@@ -1239,10 +1239,14 @@ private class PlayerSession(
         return playbackTrackLayout(AVMediaTypeVideo in types, AVMediaTypeAudio in types, videoTranscode)
     }
 
-    private fun expectsPicture(item: AVPlayerItem): Boolean = when (trackLayout(item, wrappedUrl?.isHls == true)) {
-        PlaybackTrackLayout.VIDEO -> true
-        PlaybackTrackLayout.AUDIO_ONLY -> false
-        PlaybackTrackLayout.UNKNOWN -> playback?.info?.kind == PlayableMediaKind.Video || activeTitle.isPlayableVideo()
+    private fun expectsPicture(item: AVPlayerItem): Boolean {
+        val info = playback?.info
+        val isVideoTranscode = info?.isOrigin == false && info.kind == PlayableMediaKind.Video
+        return when (trackLayout(item, isVideoTranscode)) {
+            PlaybackTrackLayout.VIDEO -> true
+            PlaybackTrackLayout.AUDIO_ONLY -> false
+            PlaybackTrackLayout.UNKNOWN -> info?.kind == PlayableMediaKind.Video || wrappedUrl?.isHls == true || activeTitle.isPlayableVideo()
+        }
     }
 
     private fun stillShowing(current: Showing, ticket: Long): Boolean =
@@ -1429,7 +1433,8 @@ private class PlayerSession(
             player.replaceCurrentItemWithPlayerItem(candidate)
             var committed = false
             try {
-                val videoTranscode = prepared?.info?.isOrigin == false || bridge?.isHls == true
+                val candidateInfo = prepared?.info
+                val videoTranscode = candidateInfo?.isOrigin == false && candidateInfo.kind == PlayableMediaKind.Video
                 val usable = verifyCandidate(current, candidate, resume, prepared, videoTranscode)
                 if (!usable || !stillShowing(current, ticket) || externalActive || pipActive) return false
                 val before = playback

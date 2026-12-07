@@ -81,6 +81,7 @@ import io.github.nihildigit.pikpak.getFile
 import io.github.nihildigit.pikpak.withApiPriority
 import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

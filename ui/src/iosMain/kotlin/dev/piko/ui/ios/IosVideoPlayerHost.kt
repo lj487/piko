@@ -795,11 +795,20 @@ private class PlayerSession(
                     launchQualityChange {
                         if (!stillShowing(next, ticket)) return@launchQualityChange
                         triedPreferredCompatibility = true
+                        checkingQuality = true
+                        screen.refresh()
                         val resume = ResumeSnapshot(resumeStartMs, playing = true, rate = 1f)
-                        val switched = if (localPath != null) {
-                            startLocalCompatibility(next, ticket, resume, verifyBeforeSwitch = true, restoreNativeOnFailure = false)
-                        } else {
-                            startCloudCompatibility(next, ticket, resume, verifyBeforeSwitch = true, restoreNativeOnFailure = false)
+                        val switched = try {
+                            if (localPath != null) {
+                                startLocalCompatibility(next, ticket, resume, verifyBeforeSwitch = true, restoreNativeOnFailure = false)
+                            } else {
+                                startCloudCompatibility(next, ticket, resume, verifyBeforeSwitch = true, restoreNativeOnFailure = false)
+                            }
+                        } finally {
+                            if (stillShowing(next, ticket)) {
+                                checkingQuality = false
+                                screen.refresh()
+                            }
                         }
                         if (!switched && stillShowing(next, ticket)) startNative()
                     }

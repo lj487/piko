@@ -45,6 +45,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: "$(PIKO_BUNDLE_ID)"
         DEVELOPMENT_TEAM: "$(PIKO_TEAM_ID)"
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: "$(PIKO_DLNA_ENTITLEMENTS)"
         INFOPLIST_FILE: Piko/Info.plist
         # Kotlin 框架由下面的构建脚本产出到这个目录，名字见 ui/build.gradle.kts 的 baseName
         FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../ui/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"

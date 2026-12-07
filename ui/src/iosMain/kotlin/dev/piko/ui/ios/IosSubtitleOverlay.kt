@@ -78,6 +78,7 @@ internal class IosSubtitleOverlay(
     private var disposed = false
 
     val hasExternal: Boolean get() = selected != null
+    val selectedCues: SubtitleCueTrack? get() = selected?.cues
 
     /** 现在画着的那句。 */
     val currentText: String? get() = shownText

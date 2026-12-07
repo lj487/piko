@@ -3,7 +3,9 @@ import AVKit
 import CoreImage
 import CoreLocation
 import CoreMotion
+import Darwin
 import MediaPlayer
+import Network
 import ObjectiveC
 import PikoKit
 import UIKit
@@ -14,6 +16,38 @@ import UIKit
 /// 送画面的办法来自 Burak4Arslan/video-on-carplay（MIT，见 docs/THIRD-PARTY-CARPLAY.md）；停车锁在 Kotlin 的 ParkingLock 里，没有关掉它的开关。
 final class CarPlayback: NSObject, IosCarPlaybackDelegate {
     private var session: CarSession?
+    private let network = NWPathMonitor()
+
+    override init() {
+        super.init()
+        network.start(queue: DispatchQueue(label: "dev.piko.airplay.network"))
+    }
+
+    func airPlayNetwork() -> IosAirPlayNetwork? {
+        let path = network.currentPath
+        let names = Set(path.availableInterfaces.filter {
+            ($0.type == .wifi || $0.type == .wiredEthernet) && path.usesInterfaceType($0.type)
+        }.map(\.name))
+        guard !names.isEmpty else { return nil }
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0, let first else { return nil }
+        defer { freeifaddrs(first) }
+        for interface in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let item = interface.pointee
+            guard names.contains(String(cString: item.ifa_name)), let address = item.ifa_addr,
+                  address.pointee.sa_family == UInt8(AF_INET), let mask = item.ifa_netmask,
+                  let ip = numericAddress(address), let netmask = numericAddress(mask) else { continue }
+            return IosAirPlayNetwork(address: ip, mask: netmask)
+        }
+        return nil
+    }
+
+    private func numericAddress(_ address: UnsafePointer<sockaddr>) -> String? {
+        let count = Int(NI_MAXHOST)
+        var name = [CChar](repeating: 0, count: count)
+        guard getnameinfo(address, socklen_t(address.pointee.sa_len), &name, socklen_t(count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+        return String(cString: name)
+    }
 
     func attach(view: UIView, player: AVPlayer, host: any IosCarPlaybackHost, title: String, artworkUrl: String?) {
         session?.stop()

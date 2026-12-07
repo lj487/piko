@@ -29,7 +29,10 @@ interface IosCarPlaybackHost {
 }
 
 /** 车载与锁屏的“正在播放”、方向盘按键、停车小画面，由 `CarPlayback.swift` 实现。 */
+class IosAirPlayNetwork(val address: String, val mask: String)
+
 interface IosCarPlaybackDelegate {
+    fun airPlayNetwork(): IosAirPlayNetwork?
     /** [view] 上放「车屏」按钮。 */
     fun attach(view: UIView, player: AVPlayer, host: IosCarPlaybackHost, title: String, artworkUrl: String?)
     fun queueChanged(artworkUrl: String?)

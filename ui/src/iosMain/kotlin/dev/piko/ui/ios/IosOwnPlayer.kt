@@ -12,6 +12,12 @@ interface IosPlayerReply {
     fun done(ok: Boolean)
 }
 
+class IosDlnaSource(val url: String, val mime: String)
+
+interface IosDlnaReply {
+    fun done(sources: List<IosDlnaSource>)
+}
+
 /** 播放会话给 `PlayerScreen.swift` 用的那一面。只在主线程调用；[detach] 以后的会话什么都不做。 */
 interface IosPlayerHost {
     val name: String
@@ -36,6 +42,7 @@ interface IosPlayerHost {
     fun queueName(index: Int): String
     fun queuePicture(index: Int): String?
     fun playAt(index: Int)
+    fun dlnaSources(index: Int, reply: IosDlnaReply)
 
     val subtitleCount: Int
 

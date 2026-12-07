@@ -110,7 +110,7 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>连着 CarPlay 放视频时，用来判断车停住没有，停住才在车屏显示画面。位置不保存，也不发出去。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>在播放器中选择查找 Piko 电视时，用来发现同一局域网的电视接收端。</string>
+	<string>在播放器中选择投屏时，用来发现并连接同一局域网内的电视和播放器。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_piko-cast._tcp</string>

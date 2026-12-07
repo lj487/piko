@@ -36,7 +36,7 @@ final class PikoAppDelegate: NSObject, UIApplicationDelegate {
     static func playerOnTop(in window: UIWindow?) -> Bool {
         var top = window?.rootViewController
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
-        return top is PlayerScreen || top is AVPlayerViewController
+        return top is PlayerScreen || top is AVPlayerViewController || top is DLNACastController
             || (top as? UINavigationController)?.visibleViewController is TelevisionDiscovery
     }
 

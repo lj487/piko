@@ -625,7 +625,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         route.tintColor = .white
         route.activeTintColor = .systemYellow
         route.prioritizesVideoDevices = true
-        route.accessibilityLabel = "投屏"
+        route.accessibilityLabel = "AirPlay 投屏"
         titleLabel.textColor = .white
         titleLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
             for: .systemFont(ofSize: 15, weight: .semibold), maximumPointSize: 21
@@ -1324,8 +1324,11 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             let discovery = TelevisionDiscovery(style: .insetGrouped)
             self?.present(UINavigationController(rootViewController: discovery), animated: true)
         }
+        let dlna = UIAction(title: "DLNA 投屏", image: UIImage(systemName: "tv.and.mediabox")) { [weak self] _ in
+            self?.openDLNA()
+        }
         if compatibility != nil {
-            var actions: [UIMenuElement] = [direction, gestures, television]
+            var actions: [UIMenuElement] = [direction, gestures, television, dlna]
             if let audio = compatibilityAudioMenu() { actions.append(audio) }
             if zoomScale > 1 { actions.append(resetZoomAction()) }
             actions.append(UIAction(title: "切回系统解码，可用小窗和投屏", image: UIImage(systemName: "pip.enter")) { [weak self] _ in
@@ -1335,9 +1338,32 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         }
         let shape = UIMenu(title: "画面比例", image: UIImage(systemName: "aspectratio"), children: shapeMenu())
         let system = UIAction(title: "这个用系统播放器放", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.host?.useSystemPlayer() }
-        var actions: [UIMenuElement] = [direction, shape, gestures, television, system]
+        var actions: [UIMenuElement] = [direction, shape, gestures, television, dlna, system]
         if zoomScale > 1 { actions.append(resetZoomAction()) }
         return actions
+    }
+
+    private func openDLNA() {
+        guard let host else { return }
+        let controls = DLNACastControls(host: host, startPosition: Int(max(0, min(timelinePosition, 35_999_999))), pausePhone: { [weak self] in
+            guard let self else { return }
+            if let compatibility {
+                compatibilityPlayingRequested = false
+                compatibilitySeek?.resumeFromMs = nil
+                compatibility.pause()
+            } else {
+                player?.pause()
+            }
+            showState()
+        }, close: { [weak self] message in
+            self?.presentedViewController?.dismiss(animated: true) { [weak self] in
+                if let message { self?.tell(text: message) }
+            }
+        })
+        let controller = DLNACastController(rootView: controls)
+        controller.modalPresentationStyle = .formSheet
+        controller.isModalInPresentation = true
+        present(controller, animated: true)
     }
 
     private func resetZoomAction() -> UIAction {

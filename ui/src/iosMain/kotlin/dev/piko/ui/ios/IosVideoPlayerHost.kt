@@ -222,6 +222,8 @@ private class PlayerSession(
     /** 这一部不投屏时也由系统直接放；卡住、放不了就改回本机地址，不再试。 */
     private var preferDirect: Boolean = false
     private var externalActive: Boolean = false
+    private var airPlaySource: AirPlaySource? = null
+    private var airPlayTriedTranscode = false
 
     /** 直接放时本机地址不急着备好，快卡住了才去备。 */
     private var backing: Job? = null
@@ -427,6 +429,7 @@ private class PlayerSession(
         usingDirect = false
         preferDirect = false
         externalActive = false
+        airPlayTriedTranscode = false
         backing?.cancel()
         backing = null
         backingTries = 0
@@ -476,6 +479,8 @@ private class PlayerSession(
         if (!kept) previous?.controller?.transitioningDelegate = null
         previous?.player?.pause()
         previous?.player?.replaceCurrentItemWithPlayerItem(null)
+        airPlaySource?.close()
+        airPlaySource = null
         previous?.system?.player = null
         wrappedUrl?.close()
         wrappedUrl = null
@@ -1062,7 +1067,7 @@ private class PlayerSession(
                         },
                         onExternalShown = {
                             current.own?.disableCompatibilitySubtitles()
-                            if (subtitlesAutoSelected) current.player.currentItem?.let(::hideEmbeddedSubtitle)
+                            if (subtitlesAutoSelected && airPlaySource == null) current.player.currentItem?.let(::hideEmbeddedSubtitle)
                         },
                     ).also {
                         subtitleOverlay = it
@@ -1165,9 +1170,14 @@ private class PlayerSession(
             val fetchingBackup = broken && usingDirect && backing?.isActive == true
             val waitingForData = avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate ||
                 (pendingInitialSeekMs > 0L && playAfterSeek && item.status == AVPlayerItemStatusUnknown)
-            val connecting = watched(current) && (fetchingBackup || waitingForData && !advancing) &&
+            val connecting = (watched(current) || externalActive && UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateActive) &&
+                (fetchingBackup || waitingForData && !advancing) &&
                 playback?.isReactivating?.value != true
             val timeout = connection.see(now, connecting, if (connecting) receivedBytes(item) else 0L)
+            if ((broken || timeout) && externalActive && !airPlayTriedTranscode && airPlaySource == null && activeFileId.isNotBlank()) {
+                onExternalPlayback(true, current, ticket, forceTranscode = true)
+                return
+            }
             if (timeout) {
                 playbackFailed(current, connectionTimeoutText())
                 return
@@ -1194,7 +1204,11 @@ private class PlayerSession(
                 AVPlayerItemStatusReadyToPlay -> {
                     if (!subtitlesAutoSelected) {
                         subtitlesAutoSelected = true
-                        if (subtitleOverlay?.hasExternal == true) hideEmbeddedSubtitle(item)
+                        if (airPlaySource?.hasSubtitle == true) {
+                            val group = item.asset.mediaSelectionGroupForMediaCharacteristic(AVMediaCharacteristicLegible)
+                            val option = group?.options?.filterIsInstance<AVMediaSelectionOption>()?.firstOrNull()
+                            if (group != null && option != null) item.selectMediaOption(option, inMediaSelectionGroup = group)
+                        } else if (subtitleOverlay?.hasExternal == true) hideEmbeddedSubtitle(item)
                         else selectPreferredEmbeddedSubtitle(item)
                     }
                     val deferredSeek = pendingInitialSeekMs
@@ -1807,24 +1821,101 @@ private class PlayerSession(
         return NSURL.URLWithString(info.currentUrl)
     }
 
-    private fun onExternalPlayback(active: Boolean, current: Showing, ticket: Long) {
+    private class AirPlaySource(
+        val url: NSURL,
+        val bridge: IosAvPlayerMediaBridge,
+        val playback: PreparedPlayback,
+        val hasSubtitle: Boolean,
+    ) : AutoCloseable {
+        override fun close() {
+            bridge.close()
+            playback.close()
+        }
+    }
+
+    private suspend fun prepareAirPlaySource(current: Showing, ticket: Long): AirPlaySource? {
+        val network = carDelegate?.airPlayNetwork() ?: return null
+        val fileId = activeFileId.takeIf { it.isNotBlank() } ?: return null
+        val name = playback?.info?.transcodeName
+            ?: withTimeoutOrNull(QUALITY_TIMEOUT_MS) { knownQualities(fileId)?.firstOrNull()?.name }
+            ?: return null
+        val position = resumeSnapshot(current, afterFailure = true).position
+        val made = prepareExactQuality(fileId, name, position) ?: return null
+        var bridge: IosAvPlayerMediaBridge? = null
+        var transferred = false
+        try {
+            val upstream = made.proxyUrl ?: return null
+            val duration = made.info.durationSeconds.takeIf { it > 0 } ?: (activeDurationMs / 1000).takeIf { it > 0 } ?: return null
+            if (!stillShowing(current, ticket) || !externalActive) return null
+            val subtitles = subtitleOverlay?.selectedCues?.cues
+            val relay = IosAvPlayerMediaBridge(bindAddress = network.address, lanMask = network.mask)
+            bridge = relay
+            val bandwidth = (made.estimatedBytesPerSecond ?: 1_000_000L).coerceAtMost(100_000_000L) * 8
+            val wrapped = relay.wrapAirPlayTs(upstream, duration, bandwidth, subtitles, activeSubtitleDelayMs)
+            val url = NSURL.URLWithString(wrapped.playbackUrl) ?: return null
+            transferred = true
+            return AirPlaySource(url, relay, made, subtitles != null)
+        } finally {
+            if (!transferred) {
+                bridge?.close()
+                made.close()
+            }
+        }
+    }
+
+    private fun onExternalPlayback(active: Boolean, current: Showing, ticket: Long, forceTranscode: Boolean = false) {
         externalJob?.cancel()
         externalJob = scope.launch(Dispatchers.Main.immediate) {
             if (active) externalActive = true
             // 换地址的那一下系统会短暂报“没在投”，收回来要等一等再信
             if (!active) delay(EXTERNAL_RETURN_DELAY_MS)
             externalActive = active
-            val requestedDirect = active || preferDirect
-            if (!stillShowing(current, ticket) || requestedDirect == usingDirect) return@launch
-            if ((if (requestedDirect) directUrl else proxiedUrl) == null) return@launch
+            if (!stillShowing(current, ticket) || active && airPlaySource != null) return@launch
             qualityJob?.cancelAndJoin()
             qualityTurn.withLock {
                 if (!stillShowing(current, ticket)) return@withLock
-                val direct = active || preferDirect
-                val url = (if (direct) directUrl else proxiedUrl) ?: return@withLock
-                if (direct == usingDirect) return@withLock
-                usingDirect = direct
-                replaceItem(current, url, ticket)
+                if (!active) {
+                    airPlayTriedTranscode = false
+                    val old = airPlaySource
+                    val local = (if (preferDirect) directUrl else proxiedUrl) ?: directUrl ?: return@withLock
+                    if (old != null || usingDirect != preferDirect) {
+                        airPlaySource = null
+                        usingDirect = preferDirect
+                        replaceItem(current, local, ticket)
+                        old?.close()
+                    }
+                    return@withLock
+                }
+                val wantsSubtitle = subtitleOverlay?.selectedCues != null
+                if (!airPlayTriedTranscode && (forceTranscode || directUrl == null || wantsSubtitle)) {
+                    airPlayTriedTranscode = true
+                    val alternate = try {
+                        prepareAirPlaySource(current, ticket)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        PikoLog.w(TAG, "Could not prepare the AirPlay relay: ${e::class.simpleName}")
+                        null
+                    }
+                    if (alternate != null) {
+                        if (!stillShowing(current, ticket) || !externalActive) {
+                            alternate.close()
+                            return@withLock
+                        }
+                        airPlaySource = alternate
+                        usingDirect = false
+                        replaceItem(current, alternate.url, ticket)
+                        return@withLock
+                    }
+                }
+                if (forceTranscode) {
+                    playbackFailed(current, "AirPlay 无法播放原画，也未找到可投屏的转码。")
+                } else if (directUrl == null) {
+                    current.own?.tell("未找到可用于 AirPlay 的网盘转码，请确认设备在同一局域网。")
+                } else if (!usingDirect) {
+                    usingDirect = true
+                    replaceItem(current, checkNotNull(directUrl), ticket)
+                }
             }
         }
     }
@@ -1918,6 +2009,53 @@ private class PlayerSession(
 
         override fun playAt(index: Int) {
             if (current && index != queueIndex) carQueue.getOrNull(index)?.let { play(it) }
+        }
+
+        override fun dlnaSources(index: Int, reply: IosDlnaReply) {
+            val file = if (current) carQueue.getOrNull(index) else null
+            if (file == null) return reply.done(emptyList())
+            val account = services.clientManager.currentClient.value ?: return reply.done(emptyList())
+            scope.launch(Dispatchers.Main.immediate) {
+                try {
+                    val info = withTimeoutOrNull(QUALITY_TIMEOUT_MS) {
+                        services.mediaRepository.prepareMedia(file.id, ORIGINAL_QUALITY).getOrNull()
+                    }
+                    if (!current || account !== services.clientManager.currentClient.value || info == null) {
+                        return@launch reply.done(emptyList())
+                    }
+                    val sources = buildList<IosDlnaSource> {
+                        if (info.isOrigin && info.currentUrl.startsWith("https://")) {
+                            val mime = when (file.name.substringAfterLast('.').lowercase()) {
+                                "mp4", "m4v" -> "video/mp4"
+                                "mov" -> "video/quicktime"
+                                "mkv" -> "video/x-matroska"
+                                "ts", "m2ts", "mts" -> "video/mp2t"
+                                "webm" -> "video/webm"
+                                "avi" -> "video/x-msvideo"
+                                else -> "application/octet-stream"
+                            }
+                            add(IosDlnaSource(info.currentUrl, mime))
+                        }
+                        info.availableVariants.filter {
+                            !it.isOrigin && it.video != null && it.link.url.startsWith("https://")
+                        }.maxByOrNull { it.video?.height ?: 0 }?.let { variant ->
+                            val url = variant.link.url
+                            val mime = when (url.substringBefore('?').substringAfterLast('.').lowercase()) {
+                                "m3u8" -> "application/vnd.apple.mpegurl"
+                                "mp4" -> "video/mp4"
+                                else -> "video/mp2t"
+                            }
+                            if (none { it.url == url }) add(IosDlnaSource(url, mime))
+                        }
+                    }
+                    reply.done(sources)
+                } catch (e: CancellationException) {
+                    reply.done(emptyList())
+                    throw e
+                } catch (e: Exception) {
+                    reply.done(emptyList())
+                }
+            }
         }
 
         override val qualityName: String get() = if (current) quality.ifEmpty { originalName() } else ""

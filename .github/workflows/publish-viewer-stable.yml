@@ -1,0 +1,134 @@
+name: Publish validated viewer 1.7.0
+on:
+  push:
+    branches: [codex/publish-viewer-1.7.0]
+    paths: [.github/workflows/publish-viewer-stable.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.repository == 'lj487/piko'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_REPO: lj487/piko
+      RELEASE_COMMIT: c2ed18b6379ee41cd49c8f3f199bf846be1c6362
+      RELEASE_TAG: viewer-1.7.0
+      ARTIFACT_SHA256: aefeec4cb8310cabeab9c73b193e8ac3e8642dbe7a5eeb99b89f8913e20491bb
+    steps:
+      - name: Verify build and validation runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for run in 47878835227 47878845649; do
+            gh run view "$run" --json headSha,status,conclusion |
+              jq -e --arg sha "$RELEASE_COMMIT" '.headSha == $sha and .status == "completed" and .conclusion == "success"'
+          done
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          repository: lj487/piko
+          run-id: 47878845649
+          artifact-ids: 16095141387
+          path: release-artifact
+          skip-decompress: true
+      - name: Verify IPA and upload stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          original="release-artifact/piko-ios-arm64-1.7.0.ipa"
+          python3 - "$original" "$ARTIFACT_SHA256" <<'VERIFY'
+          import hashlib
+          import plistlib
+          import struct
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          def device_slice(image):
+              magic, count = struct.unpack_from(">II", image)
+              offsets = [0]
+              if magic in (0xCAFEBABE, 0xCAFEBABF):
+                  fmt = ">IIQQII" if magic == 0xCAFEBABF else ">IIIII"
+                  offsets = [part[2] for part in (struct.unpack_from(fmt, image, 8 + i * struct.calcsize(fmt))
+                                                for i in range(count)) if part[0] == 0x100000C]
+              for offset in offsets:
+                  signature, cpu, _, _, commands = struct.unpack_from("<IIIII", image, offset)
+                  if signature != 0xFEEDFACF or cpu != 0x100000C:
+                      continue
+                  platform, signed = False, False
+                  cursor = offset + 32
+                  for _ in range(commands):
+                      command, length = struct.unpack_from("<II", image, cursor)
+                      assert length >= 8 and cursor + length <= len(image)
+                      platform |= command == 0x25 or (command == 0x32 and struct.unpack_from("<I", image, cursor + 8)[0] == 2)
+                      signed |= command == 0x1D
+                      cursor += length
+                  if platform:
+                      return signed
+              return None
+
+          ipa, expected = Path(sys.argv[1]), sys.argv[2].lower()
+          with ipa.open("rb") as file:
+              digest = hashlib.file_digest(file, "sha256").hexdigest()
+          assert digest == expected, (digest, expected)
+          with ZipFile(ipa) as package:
+              assert package.testzip() is None, "Corrupt IPA member"
+              names = package.namelist()
+              assert all(not name.startswith("/") and ".." not in name.split("/") for name in names)
+              root = "Payload/Piko.app/"
+              info = plistlib.loads(package.read(root + "Info.plist"))
+              for key, value in {"CFBundleShortVersionString": "1.7.0", "CFBundleVersion": "38", "MinimumOSVersion": "15.0"}.items():
+                  assert info.get(key) == value, (key, info.get(key))
+              binary = package.read(root + "Piko")
+              assert device_slice(binary) is not None
+              vlc = package.read(root + "Frameworks/MobileVLCKit.framework/MobileVLCKit")
+              assert device_slice(vlc) is not None
+              assert b"MobileVLCKit.framework/MobileVLCKit" in binary
+              assert b"GNU LESSER GENERAL PUBLIC LICENSE" in package.read(root + "COPYING.txt").upper()
+              assert any(n.startswith(root + "compose-resources/") for n in names)
+              assert root + "embedded.mobileprovision" not in names
+              assert not any(n.startswith(root + "_CodeSignature/") for n in names)
+              assert all(fragment not in binary for fragment in (b"C:\\Users\\liu", b"/Users/liu/", b"MKV pause/seek/resume probe"))
+              print(info["CFBundleIdentifier"], "1.7.0 (38), iOS 15+, arm64", ipa.stat().st_size, digest)
+          VERIFY
+          asset="release-artifact/piko-viewer-1.7.0.ipa"
+          mv "$original" "$asset"
+          cat > release-notes.md <<'NOTES'
+          ## iOS 1.7.0
+
+          适用于 iOS 15 或更新版本的 arm64 iPhone，构建号 38。
+
+          - 新增 VLC 兼容播放。MKV 等格式优先尝试兼容引擎，支持暂停后定位、切换音轨、选择内嵌字幕和按秒调整字幕偏移。
+          - 播放器支持连续捏合缩放，可切回系统解码使用画中画及 AirPlay。
+          - DLNA 支持在播放器中手动输入电视 IP 或设备描述地址、切换原画和网盘转码，以及遥控播放、暂停、定位和切下一支。自动发现需要为应用签入 Apple 多播权限。
+          - AirPlay 原画失败时可尝试网盘转码，转码路径可将已选的外挂字幕和偏移转换为 WebVTT。实际电视兼容性、续播和字幕同步仍待现场验收。
+          - 再次确认导入相同的磁力或 ED2K 链接时，也会提交到 PikPak。下载完成后按规则整理，缺少规则时先保留已下载文件。
+          - 片库扫描后可自动或手动生成人物索引，显示汇总和写入进度。支持按索引整理视频和字幕，同目录里的候选版本进入查重。保留的版本缺字幕时，沿用被移走版本的字幕并按保留版名称改名。`-LTX` 统一为 `-U`，保留 `-U`、`-C`、`-UC`。
+          - 修复片库扫描后的重复人物页。确认是同一人物时沿用已有的人物卡与影片归属。
+
+          IPA 未签名，需要签名后侧载。[模拟器验证](https://github.com/lj487/piko/actions/runs/47878835227) · [Release 构建](https://github.com/lj487/piko/actions/runs/47878845649)
+
+          Windows x64 安装包与便携包可从对应版本下载。[Windows 1.6.2 正式版](https://github.com/lj487/piko/releases/tag/desktop-1.6.2)
+          NOTES
+          printf '\nSHA-256 `%s`\n' "$ARTIFACT_SHA256" >> release-notes.md
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" "$asset" --target "$RELEASE_COMMIT" \
+              --title 'Piko 看片版 1.7.0' --notes-file release-notes.md --draft --latest=false
+          fi
+          gh release view "$RELEASE_TAG" --json targetCommitish,isPrerelease,assets |
+            jq -e --arg sha "$RELEASE_COMMIT" --arg digest "sha256:$ARTIFACT_SHA256" \
+              '.targetCommitish == $sha and (.isPrerelease | not) and (.assets | any(.name == "piko-viewer-1.7.0.ipa" and .digest == $digest))'
+          if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = "true" ]; then
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          url=$(gh api "repos/$GH_REPO/releases/latest" --jq '.assets[] | select(.name == "piko-viewer-1.7.0.ipa") | .browser_download_url')
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$RELEASE_TAG"
+          curl -fsSL --retry 2 --max-time 150 --output published.ipa "$url"
+          printf '%s  %s\n' "$ARTIFACT_SHA256" published.ipa | sha256sum --check

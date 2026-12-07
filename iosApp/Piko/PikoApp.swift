@@ -37,6 +37,7 @@ final class PikoAppDelegate: NSObject, UIApplicationDelegate {
         var top = window?.rootViewController
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
         return top is PlayerScreen || top is AVPlayerViewController
+            || (top as? UINavigationController)?.visibleViewController is TelevisionDiscovery
     }
 
     /// 方向变了：场景里每个窗口从最底下的控制器到最上面的都说一声，系统才会重新问 [allowed]。

@@ -122,7 +122,11 @@ class ViewerData(
         scope.launch(Dispatchers.Default) { ViewerBusy.holding { scanLibrary(manual = true) } }
     }
 
-    private suspend fun scanLibrary(manual: Boolean) {
+    fun generatePeopleIndexNow() {
+        scope.launch(Dispatchers.Default) { ViewerBusy.holding { scanLibrary(manual = true, generate = true) } }
+    }
+
+    private suspend fun scanLibrary(manual: Boolean, generate: Boolean = false) {
         val drive = client() ?: return
         val work = work ?: return
         val owner = drive.account
@@ -137,10 +141,12 @@ class ViewerData(
                 loaded
             }
             val problem = people.state.value.problem
+            val buildIndex = generate || settings.flow.value.autoPeopleIndex
             when {
-                problem == LoadProblem.NO_INDEX || problem == LoadProblem.BAD_INDEX || problem == LoadProblem.NEWER_INDEX -> LibraryScanPhase.WAITING_INDEX
-                problem != null -> LibraryScanPhase.FAILED
-                else -> work.scanCompleteTree(owner)
+                problem == LoadProblem.NEWER_INDEX -> LibraryScanPhase.WAITING_INDEX
+                !buildIndex && (problem == LoadProblem.NO_INDEX || problem == LoadProblem.BAD_INDEX) -> LibraryScanPhase.WAITING_INDEX
+                problem != null && problem != LoadProblem.NO_INDEX && problem != LoadProblem.BAD_INDEX -> LibraryScanPhase.FAILED
+                else -> work.scanCompleteTree(owner, buildIndex, forceIndex = generate)
             }
         }
     }

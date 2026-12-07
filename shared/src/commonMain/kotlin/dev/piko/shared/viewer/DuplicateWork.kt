@@ -56,11 +56,18 @@ class DuplicateWork internal constructor(
 
     /** 处理过的组。 */
     private val settled = KeptState(context.kept, ListSerializer(String.serializer()), emptyList(), "alike")
+    private val organized = KeptState(context.kept, ListSerializer(ListSerializer(String.serializer())), emptyList(), "organized-duplicates")
+    private val organizedTurn = Mutex()
+    private var organizedOwner = ""
 
     private fun signedIn(): String = context.owner ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
 
     internal suspend fun open(account: String) {
         settled.open(account)
+        organizedTurn.withLock {
+            organized.open(account)
+            organizedOwner = account
+        }
         duplicateState.value = DuplicateProgress()
         alikeState.value = AlikeProgress(done = settled.value.toSet())
         alikeFile.forget()
@@ -74,17 +81,42 @@ class DuplicateWork internal constructor(
         scope.launch(Dispatchers.Default) {
             try {
                 val owner = signedIn()
-                val rules = context.bookOf(context.rules() ?: throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序"))
+                val rules = context.bookOf(context.rules() ?: organizationRules)
                 val view = if (again) catalog.view(owner, fresh = 0) else catalog.view(owner)
                 val infos = context.infoIn(view, rules)
-                val report = findDuplicates(view, rules) { infos[it] }
-                duplicateState.update { it.copy(report = report, busy = false, problem = null) }
+                val report = withOrganized(view, findDuplicates(view, rules) { infos[it] })
+                if (context.owner == owner) duplicateState.update { it.copy(report = report, busy = false, problem = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 duplicateState.update { it.copy(busy = false, problem = context.reason(e)) }
             }
         }
+    }
+
+    internal suspend fun stageGroups(owner: String, groups: List<List<String>>) = organizedTurn.withLock {
+        if (context.owner != owner || organizedOwner != owner || groups.isEmpty()) return@withLock
+        organized.change { saved ->
+            val ids = groups.flatten().toSet()
+            (saved.filterNot { group -> group.any { it in ids } } + groups).distinct()
+        }
+    }
+
+    private fun withOrganized(view: CatalogView, ordinary: DuplicateReport): DuplicateReport {
+        val copies = Copies(view)
+        val queued = organized.value.mapNotNull { group ->
+            val rows = group.mapNotNull rowLoop@{ id ->
+                val row = view.rows[id]?.takeIf { it.isVideo } ?: return@rowLoop null
+                val path = view.pathOf(row.parent)?.takeUnless(::isPendingPath) ?: return@rowLoop null
+                copies.of(row, path)
+            }
+            if (rows.size < 2) null else SameCode("整理待确认", 0, rows)
+        }
+        val ids = queued.flatMapTo(HashSet()) { group -> group.copies.map { it.row.id } }
+        return DuplicateReport(
+            ordinary.same.filter { group -> group.keep.row.id !in ids && group.extra.none { it.row.id in ids } },
+            queued + ordinary.unclear.filter { group -> group.copies.none { it.row.id in ids } },
+        )
     }
 
     /** 移动攒成一批一起做，界面不等。 */
@@ -119,8 +151,22 @@ class DuplicateWork internal constructor(
     fun settle(group: SameCode, gone: List<Copy>) {
         val report = duplicateState.value.report ?: return
         if (group !in report.unclear) return
+        if (gone.size >= group.copies.size || gone.any { it !in group.copies }) return
         duplicateState.update { it.copy(report = DuplicateReport(report.same, report.unclear - group), problem = null) }
-        if (gone.isEmpty() || gone.size >= group.copies.size) return
+        if (gone.isEmpty()) {
+            if (group.code == "整理待确认") {
+                val owner = context.owner
+                val ids = group.copies.mapTo(HashSet()) { it.row.id }
+                inTurn {
+                    organizedTurn.withLock {
+                        if (context.owner == owner && organizedOwner == owner) {
+                            organized.change { it.filterNot { queued -> queued.count { id -> id in ids } >= 2 } }
+                        }
+                    }
+                }
+            }
+            return
+        }
         duplicateState.update { it.copy(left = it.left + gone.size) }
         moves.add(listOf(jobOf(gone, group.copies.filter { it !in gone }) { left -> DuplicateReport(left.same, left.unclear + group) }))
     }

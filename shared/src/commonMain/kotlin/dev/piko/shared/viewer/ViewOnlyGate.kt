@@ -121,9 +121,9 @@ class ViewOnlyGate {
         return folderPermit("edit", parentId, name, block)
     }
 
-    /** [block] 里只许在 [parentId] 里建名叫 [name] 的文件夹。根目录仅允许导入目录。 */
+    /** [block] 里只许在 [parentId] 里建名叫 [name] 的文件夹。根目录仅允许应用的片库和整理目录。 */
     suspend fun <T> permittingNewFolder(parentId: String, name: String, block: suspend () -> T): T {
-        require(parentId.isNotBlank() || (parentId.isEmpty() && "/$name" == IMPORT_ROOT))
+        require(parentId.isNotBlank() || (parentId.isEmpty() && name in WORK_ROOTS))
         require(name.isNotBlank() && '/' !in name && name.length <= 200)
         return folderPermit("folder", parentId, name, block)
     }
@@ -282,6 +282,7 @@ class ViewOnlyGate {
     private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     private companion object {
+        val WORK_ROOTS = setOf(IMPORT_ROOT.removePrefix("/"), LIBRARY_FOLDER, "按人物", "日本番号", "欧美片商", "其他", PENDING_DELETE_FOLDER)
         const val TAG = "ViewOnly"
         const val MAX_NOTES = 40
         val SIGN_IN_HOSTS = PikPakDomain.entries.map { "user.${it.root}" }.toSet()

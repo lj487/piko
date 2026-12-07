@@ -185,7 +185,7 @@ class MoveQueueTest {
     fun `subtitles go first and a video whose subtitle did not go stays`() = runBlocking {
         val good = copy("/其他/Good.mp4", "Good.zh.srt")
         val bad = copy("/按人物/Someone/Bad.mp4", "Bad.zh.srt")
-        val stays = copy("/其他/Stay.mp4")
+        val stays = copy("/其他/Stay.mp4", "Stay.zh.srt")
         cloud.refuse = { ids -> if (bad.subtitles.single().first.id in ids) IllegalStateException("offline") else null }
         val results = move(listOf(good) to listOf(stays), listOf(bad) to listOf(stays))
         assertEquals(listOf(good.row.id), results[0].moved)
@@ -194,6 +194,16 @@ class MoveQueueTest {
         assertEquals("offline", results[1].problem)
         assertTrue(fake.files().containsAll(listOf("/_待删除/重复/其他/Good.mp4", "/_待删除/重复/其他/Good.zh.srt", "/按人物/Someone/Bad.mp4", "/按人物/Someone/Bad.zh.srt")))
         assertTrue(cloud.sent.indexOf(listOf(good.subtitles.single().first.id)) < cloud.sent.indexOf(listOf(good.row.id)))
+    }
+
+    @Test
+    fun `a retained video without subtitles inherits the selected duplicate subtitle`() = runBlocking {
+        val donor = copy("/其他/Old-LTX.mp4", "Old-LTX.zh.source.ass")
+        val keeper = copy("/其他/Kept-U.mkv")
+        val results = move(listOf(donor) to listOf(keeper))
+        assertEquals(listOf(donor.row.id), results.single().moved)
+        assertNull(results.single().problem)
+        assertEquals("/其他/字幕/Kept-U.zh.source.ass", fake.pathOf(donor.subtitles.single().first.id))
     }
 
     @Test

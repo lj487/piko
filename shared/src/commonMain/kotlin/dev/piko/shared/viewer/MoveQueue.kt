@@ -74,6 +74,7 @@ internal class MoveQueue(
 
     private class Plan(val job: MoveJob, val gone: List<Copy>, val stay: List<Copy>, val handled: Int) {
         val going = mutableListOf<Copy>()
+        var keeper: Copy? = null
         var problem: String? = null
 
         /** 要移的现在已经在 `/_待删除` 里，或者已经没了：之前处理过，不用再移，也不算出错。 */
@@ -126,6 +127,7 @@ internal class MoveQueue(
 
     private suspend fun choose(plans: List<Plan>, seen: Seen) {
         val away = lock.withLock { leaving.toHashSet() }
+        val keepers = HashSet<String>()
         fun here(row: CatalogRow): Boolean {
             val item = seen.at[row.parent]?.get(row.id) ?: return false
             return row.id !in away && item.name == row.name && item.size == row.size && item.hash.uppercase() == row.hash.uppercase()
@@ -139,15 +141,17 @@ internal class MoveQueue(
             return pathOf(parent)?.let(::isPendingPath) == true
         }
         for (plan in plans) {
+            plan.keeper = plan.stay.firstOrNull { here(it.row) }
             for (copy in plan.gone) {
                 if (handled(copy.row)) {
                     plan.absent++
                     continue
                 }
-                if (!here(copy.row) || plan.stay.none { here(it.row) }) continue
+                if (!here(copy.row) || copy.row.id in keepers || plan.keeper == null) continue
                 plan.going += copy
                 away += copy.row.id
             }
+            if (plan.going.isNotEmpty()) plan.keeper?.let { keepers += it.row.id }
         }
     }
 
@@ -173,21 +177,70 @@ internal class MoveQueue(
             }
         }
 
-        val steps = plans.flatMap { plan -> plan.going.map { it to movesOf(it, plan.stay) } }
+        val inherited = HashSet<String>()
+        for (plan in plans) {
+            val keep = plan.keeper?.takeIf { it.subtitles.isEmpty() } ?: continue
+            val donor = plan.going.firstOrNull { it.subtitles.isNotEmpty() } ?: continue
+            val why = guarded({ it }) {
+                inherited += inheritSubtitles(drive, folders, donor, keep, plan.stay)
+                null
+            }
+            if (why != null) {
+                plan.problem = why
+                plan.going.clear()
+            }
+        }
+        fun stepsOf(copy: Copy, plan: Plan) = movesOf(copy, plan.stay).filter { it.first !in inherited }
+        val steps = plans.flatMap { plan -> plan.going.map { it to stepsOf(it, plan) } }
         put(steps.flatMap { (copy, moves) -> moves.filter { it.first != copy.row.id } })
         // 字幕有没发成的，先看看到底到了没有
         val unsure = where.filterKeys { it in doubtful }
         if (unsure.isNotEmpty()) drive.arrived(unsure, unsure.keys).forEach { failed -= it }
         for (plan in plans) {
             plan.going.removeAll { copy ->
-                val why = movesOf(copy, plan.stay).firstNotNullOfOrNull { (id, _) -> failed[id].takeIf { id != copy.row.id } }
+                val why = stepsOf(copy, plan).firstNotNullOfOrNull { (id, _) -> failed[id].takeIf { id != copy.row.id } }
                 if (why != null) plan.problem = why
                 why != null
             }
         }
-        put(plans.flatMap { plan -> plan.going.flatMap { copy -> movesOf(copy, plan.stay).filter { it.first == copy.row.id } } })
+        put(plans.flatMap { plan -> plan.going.flatMap { copy -> stepsOf(copy, plan).filter { it.first == copy.row.id } } })
         for (plan in plans) plan.going.firstNotNullOfOrNull { failed[it.row.id] }?.let { plan.problem = it }
         return Sent(where, doubtful)
+    }
+
+    private suspend fun inheritSubtitles(
+        drive: ImportCloud,
+        folders: ImportFolders,
+        donor: Copy,
+        keep: Copy,
+        stay: List<Copy>,
+    ): Set<String> {
+        val otherOwners = stay.flatMapTo(HashSet()) { copy -> copy.subtitles.map { it.first.id } }
+        val replacements = donor.subtitles.mapNotNull { (sub, _) ->
+            if (sub.id in otherOwners) return@mapNotNull null
+            relatedSubtitleName(sub.name, donor.row.name, keep.row.name)?.let { sub to it }
+        }.distinctBy { it.second.lowercase() }
+        if (replacements.isEmpty()) return emptySet()
+        val target = folders.ensure("${keep.path}/字幕")
+        val beside = drive.list(keep.row.parent)
+        val inSubfolder = drive.list(target)
+        val liveVideos = beside.filter { dev.piko.shared.viewer.imports.extOf(it.name) in dev.piko.shared.viewer.imports.VIDEO_EXT }
+        if ((beside + inSubfolder).any { item ->
+                dev.piko.shared.viewer.imports.extOf(item.name) in dev.piko.shared.viewer.imports.SUB_EXT &&
+                    subtitleOwners(item.name, liveVideos) { it.name }.any { it.id == keep.row.id }
+            }) return emptySet()
+        val moved = LinkedHashSet<String>()
+        for ((sub, name) in replacements) {
+            if (inSubfolder.any { it.name.equals(name, true) && it.id != sub.id }) continue
+            val original = drive.list(sub.parent)
+            if (original.none { it.id == sub.id && it.name == sub.name }) continue
+            if (original.any { it.id != sub.id && it.name.equals(name, true) }) {
+                throw ImportProblem("保留视频的字幕名与源目录文件重名")
+            }
+            relocateCloudFile(drive, sub, target, name)
+            moved += sub.id
+        }
+        return moved
     }
 
     private suspend fun finish(drive: ImportCloud, plans: List<Plan>, sent: Sent) {

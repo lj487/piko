@@ -50,6 +50,7 @@ data class ViewerChoices(
     val clipboard: Boolean = true,
     /** 0 disables scheduled library scans. Manual scans remain available. */
     val libraryScanHours: Int = 0,
+    val autoPeopleIndex: Boolean = false,
 )
 
 /** 默认清晰度可以选的。 */
@@ -115,6 +116,7 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("faceAngle", choices.faceAngle.name)
     put("clipboard", choices.clipboard)
     put("libraryScanHours", choices.libraryScanHours)
+    put("autoPeopleIndex", choices.autoPeopleIndex)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -144,5 +146,6 @@ internal fun parseChoices(text: String): ViewerChoices? {
         faceAngle = FaceAngle.entries.firstOrNull { it.name == word("faceAngle") } ?: defaults.faceAngle,
         clipboard = word("clipboard").toBooleanStrictOrNull() ?: defaults.clipboard,
         libraryScanHours = word("libraryScanHours").toIntOrNull()?.takeIf { it in LIBRARY_SCAN_HOURS } ?: defaults.libraryScanHours,
+        autoPeopleIndex = word("autoPeopleIndex").toBooleanStrictOrNull() ?: defaults.autoPeopleIndex,
     )
 }

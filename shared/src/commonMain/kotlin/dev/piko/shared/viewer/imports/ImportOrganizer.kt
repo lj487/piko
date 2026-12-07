@@ -264,7 +264,7 @@ class ImportOrganizer(
         if (video.coded) return placeCode(folders, job, video, subtitles, alone)
         var stem = rules.cleanName(video.stem)
         if (rules.meaningless(stem)) stem = rules.prefixed(stem, video.folders)
-        stem = stem.ifEmpty { video.stem }
+        stem = normalizeVersionSuffix(stem.ifEmpty { video.stem })
         val dest = when (video.kind) {
             VideoKind.STUDIO -> "$STUDIO_ROOT/${video.key}"
             VideoKind.PERSON -> "$PERSON_ROOT/${video.key}"
@@ -281,7 +281,7 @@ class ImportOrganizer(
         val names = existing.filter { it.id !in outIds }.mapTo(mutableSetOf()) { it.name.lowercase() }
         var target = stem + video.ext
         var n = 2
-        while (target.lowercase() in names) target = "$stem (${n++})${video.ext}"
+        while (target.lowercase() in names) target = beforeVersionSuffix(stem, " (${n++})") + video.ext
         if (video.kind == VideoKind.OTHER) say(job, "$target：没认出分类，放在 $OTHER_DIR")
         val mine = ownSubs(job, video, subtitles, alone)
         put(folders, job, video, target, dest, mine, subPlan(folders, job, rivals, dest, stemOf(target), mine, if (rivals.isEmpty()) 0.0 else video.item.duration), rivals)
@@ -293,7 +293,8 @@ class ImportOrganizer(
         val code = video.info.code
         val label = "$JAV_ROOT/${code.substringBefore('-')}"
         val dest = if (uncensored) "$JAV_ROOT/$NO_CENSOR" else label
-        val stem = if (uncensored) code else code + rules.partLabel(video.info.part, job.totals[code] ?: 0) + rules.nameSuffix(video.info)
+        val stem = if (uncensored) code + normalizedVersionMark(video.stem)
+            else code + rules.partLabel(video.info.part, job.totals[code] ?: 0) + rules.nameSuffix(video.info)
         val found = listOf(dest, label).distinct().flatMap { path -> listOf(folders, job, path).filter { !it.isFolder && rules.sameCode(it.name, uncensored, code) }.map { ExistingItem(path, it) } }
         found.firstOrNull { sameContent(video.item, it.item) }?.let { return skip(job, video, "${it.path}/${it.item.name}", kept = false) }
         val rivals = found.filter { rules.sameCode(it.item.name, uncensored, code, video.info.part) }       // 别的集不用比
@@ -304,7 +305,7 @@ class ImportOrganizer(
         val taken = listOf(folders, job, dest).filter { extOf(it.name) in VIDEO_EXT && it.id !in outIds }.mapTo(mutableSetOf()) { stemOf(it.name).lowercase() }
         var name = stem
         var n = 1
-        while (name.lowercase() in taken) name = "$stem [多版本-${n++}]"
+        while (name.lowercase() in taken) name = beforeVersionSuffix(stem, " [多版本-${n++}]")
         val mine = ownSubs(job, video, subtitles, alone)
         put(folders, job, video, name + video.ext, dest, mine, subPlan(folders, job, out, dest, name, mine, video.item.duration), out)
         return dest

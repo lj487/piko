@@ -109,6 +109,7 @@ class ViewerWork(
         onMoved(moved)
         tell("查重移好了", "移走了 ${moved.size} 个，在 /_待删除/重复")
     }
+    val organization = LibraryOrganization(context, copies) { refresh(atOnce = true) }
     val imports = ImportJobs(kept, now, cloud = context::importCloud, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) })
     val faces = FaceWork(context, faceKit, files, wantsFaces, { fresh }, { refresh() })
 
@@ -168,6 +169,8 @@ class ViewerWork(
             unsortedRows.value = emptyList()
             context.open()
             copies.open(account)
+            organization.open(account)
+            indexProgress.value = IndexProgress()
             val upgraded = pictures.open(account)
             faces.open(account, again = upgraded)
             warm.open(account)
@@ -224,18 +227,42 @@ class ViewerWork(
 
     // ---- 新视频进人物 ----
 
-    internal suspend fun scanCompleteTree(owner: String): LibraryScanPhase = turn.withLock {
+    internal suspend fun scanCompleteTree(owner: String, generateIndex: Boolean = false, forceIndex: Boolean = false): LibraryScanPhase = turn.withLock {
         if (context.owner != owner || account != owner) return@withLock LibraryScanPhase.FAILED
-        val index = indexedPeople() ?: return@withLock LibraryScanPhase.WAITING_INDEX
+        val formal = indexedPeople()
+        val index = formal ?: if (generateIndex) PeopleIndex(emptyList(), updated = "19700102-000000")
+            else return@withLock LibraryScanPhase.WAITING_INDEX
         val view = catalog.completeTreeView(owner) ?: return@withLock LibraryScanPhase.WAITING_DIRECTORY
         if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
-        val rules = peopleRules(index)
-        show(index, view, rules)
-        if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules))) {
-            if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
-            show(index, view, rules)
+        val rules = peopleRules(index) ?: if (generateIndex) context.bookOf(organizationRules) else null
+        if (generateIndex) indexProgress.value = IndexProgress("正在汇总扫描结果", 1, running = true)
+        try {
+            var generated = show(index, view, rules)
+            if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules) + unknownCodes(fresh, rules))) {
+                if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
+                generated = show(index, view, rules)
+            }
+            if (generateIndex && generated != null && context.owner == owner) {
+                val subtitleCopies = Copies(view)
+                val current = if (view.videos.isEmpty()) generated else generated.changed(
+                    files = view.videos.associate { (row, _) -> row.id to IndexedVideo(row.name, row.size, row.created, row.hash) },
+                    subtitled = view.videos.filter { (row, path) -> subtitleCopies.of(row, path).subtitles.isNotEmpty() }
+                        .mapTo(HashSet()) { (row, _) -> row.id },
+                )
+                indexProgress.value = IndexProgress("正在写入网盘索引", 2, running = true)
+                phoneIndex.write(owner, formal, current, context.people.baseText(), forceIndex)
+                context.people.open(owner, force = true)
+                indexProgress.value = IndexProgress("已生成人物索引，${generated.people.size} 人", 3)
+            }
+            if (context.owner == owner) LibraryScanPhase.COMPLETED else LibraryScanPhase.FAILED
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (generateIndex) indexProgress.value = IndexProgress(context.reason(e))
+            LibraryScanPhase.FAILED
+        } finally {
+            if (indexProgress.value.running) indexProgress.value = IndexProgress()
         }
-        if (context.owner == owner) LibraryScanPhase.COMPLETED else LibraryScanPhase.FAILED
     }
 
     /** 看有没有新来的视频，先用已经知道的显示，再去查不知道的。出错只记一笔：没有它人物照样能看。 */
@@ -265,7 +292,6 @@ class ViewerWork(
             }
             if (owner != context.owner) return
             if (learned) show(index, view, rules)
-            if (index != null && rules != null) publish(index)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -309,21 +335,10 @@ class ViewerWork(
         }
     }
 
-    /** 电脑长期不开时把手机整理好的写回网盘（见 PhoneIndex.kt）；不挡着别的，出错只记一笔。 */
     private val phoneIndex = PhoneIndexWriter(context)
-
-    private fun publish(plain: PeopleIndex) {
-        context.scope.launch(Dispatchers.Default) {
-            try {
-                val grown = context.people.grown() ?: return@launch
-                ViewerBusy.holding { phoneIndex.maybe(plain, grown, context.people.baseText()) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                context.note(e)
-            }
-        }
-    }
+    data class IndexProgress(val message: String = "", val step: Int = 0, val running: Boolean = false)
+    private val indexProgress = MutableStateFlow(IndexProgress())
+    val peopleIndexProgress: StateFlow<IndexProgress> = indexProgress.asStateFlow()
 
     private val unsortedRows = MutableStateFlow<List<CatalogRow>>(emptyList())
 
@@ -336,7 +351,7 @@ class ViewerWork(
     /** 没整理的视频在哪个文件夹；不知道为空串。 */
     fun unsortedPath(id: String): String = unsortedPaths[id].orEmpty()
 
-    private suspend fun show(index: PeopleIndex?, view: CatalogView, rules: ImportRules?) {
+    private suspend fun show(index: PeopleIndex?, view: CatalogView, rules: ImportRules?): PeopleIndex? {
         val loose = view.unsorted(daysAgo(context.now(), ViewerTuning.config.unsortedDays))
         unsortedPaths = loose.associate { it.id to view.pathOf(it.parent).orEmpty() }
         unsortedRows.value = loose
@@ -345,7 +360,7 @@ class ViewerWork(
         if (index == null) {
             fresh = emptyList()
             context.people.grow(local = { it.growingWestern(view, performers) }) { it }
-            return
+            return null
         }
         val codes = mutableMapOf<String, List<String>>()
         val identified = mutableMapOf<String, List<AvbaseActor>>()
@@ -367,11 +382,16 @@ class ViewerWork(
         val dress = pictures.dressing(index, view)
         val personNames = PersonNames(index, rules?.data)
         val recognised = view.videos.mapNotNull { (row, _) -> faces.recognised(row.hash).takeIf { it.isNotEmpty() }?.let { row to it } }
-        context.people.grow(local = { it.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
+        fun render(plain: PeopleIndex): PeopleIndex {
             val current = if (plain === index) found else scan(plain)
             // Keep the person's ID when their old videos disappeared during the same scan.
-            dress(personNames.applyConfirmedDisplay(current.index.growing(current.videos)).present(view).recognised(recognised))
+            return dress(personNames.applyConfirmedDisplay(current.index.growing(current.videos)).present(view).recognised(recognised))
         }
+        val rendered = render(index)
+        context.people.grow(local = { if (index.updated == "19700102-000000") rendered else it.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
+            if (plain === index) rendered else render(plain)
+        }
+        return rendered
     }
 
     /** 插件说的新视频归给谁；没有插件管这个为空。 */

@@ -49,15 +49,13 @@ class PhoneIndexTest {
     }
 
     @Test
-    fun `it is written only when the computer has been away and something changed`() {
-        val hour = 3600_000L
-        val now = 100 * hour
-        // 电脑的是一天以内的：不写
-        assertFalse(shouldWritePhoneIndex(now, baseAt = now - 10 * hour, lastAt = 0, ours = false))
-        assertTrue(shouldWritePhoneIndex(now, baseAt = now - 25 * hour, lastAt = 0, ours = false))
-        // 手机刚写过：六小时以内不再写
-        assertFalse(shouldWritePhoneIndex(now, baseAt = now - 5 * hour, lastAt = now - 5 * hour, ours = true))
-        assertTrue(shouldWritePhoneIndex(now, baseAt = now - 7 * hour, lastAt = now - 7 * hour, ours = true))
+    fun `a first phone index needs no computer metadata`() {
+        val first = Person("p1", "Amy", "", listOf("v1"), kinds = setOf(PersonKind.PERSON))
+        val text = phoneIndexText(PeopleIndex(listOf(first)), "", "20261203-120000")
+        assertTrue(isPhoneIndex(text))
+        assertEquals("p1", assertNotNull(parsePeopleIndex(text)).withVideo("v1")?.id)
+        assertFalse(assertNotNull(parseChoices(choicesText(ViewerChoices()))).autoPeopleIndex)
+        assertTrue(assertNotNull(parseChoices(choicesText(ViewerChoices(autoPeopleIndex = true)))).autoPeopleIndex)
     }
 
     @Test

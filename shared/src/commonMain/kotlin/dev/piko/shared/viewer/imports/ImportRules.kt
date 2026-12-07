@@ -89,7 +89,24 @@ private val TOKEN = Regex("[a-z0-9]+")
 private val CJK = Regex("[\u4e00-\u9fff]")
 private val SPACED_CJK = Regex("^(?:[\u4e00-\u9fff]$S+){3,}[\u4e00-\u9fff]")
 private val JAV = Regex("(?<![a-z0-9])([a-z]{2,6})[-_ ]?0*([0-9]{3,5})(?![0-9])", RegexOption.IGNORE_CASE)
-private val MARK = Regex("[-_ .]?(uc|u|ch|c)(?![a-z0-9])(?!$S+[a-z]{2})", RegexOption.IGNORE_CASE)
+private val MARK = Regex("[-_ .]?(ltx|uc|u|ch|c)(?![a-z0-9])(?!$S+[a-z]{2})", RegexOption.IGNORE_CASE)
+private val VERSION_MARKS = Regex("(?:-(?:LTX|UC|U|C))+$", RegexOption.IGNORE_CASE)
+
+internal fun normalizeVersionSuffix(stem: String): String {
+    val match = VERSION_MARKS.find(stem) ?: return stem
+    val marks = match.value.uppercase().split('-')
+    val remastered = "LTX" in marks || "U" in marks || "UC" in marks
+    val subtitled = "C" in marks || "UC" in marks
+    val suffix = if (remastered && subtitled) "-UC" else if (remastered) "-U" else "-C"
+    return stem.substring(0, match.range.first) + suffix
+}
+
+internal fun beforeVersionSuffix(stem: String, extra: String): String {
+    val suffix = VERSION_MARKS.find(stem) ?: return stem + extra
+    return stem.substring(0, suffix.range.first) + extra + suffix.value
+}
+
+internal fun normalizedVersionMark(stem: String): String = VERSION_MARKS.find(normalizeVersionSuffix(stem))?.value.orEmpty()
 private val PART = Regex(
     "[-_ .]*(?:cd|disc|disk|part|pt)[-_ .]*0?([0-9]{1,2}|[a-d])(?![a-z0-9])" +
         "|[-_]?([a-d])(?![a-z0-9])(?!$S+[a-z]{2})" +
@@ -178,10 +195,11 @@ class ImportRules(val data: RuleData) {
                 pos = hit.range.last + 1
             }
             val chinese = SUB_WORDS.containsMatchIn(raw)
+            normalizedVersionMark(text).takeIf { it.isNotEmpty() }?.drop(1)?.lowercase()?.let(marks::add)
             return CodeInfo(
                 code = letters.uppercase() + "-" + m.groupValues[2].toInt().toString().padStart(3, '0'),
                 part = part,
-                unc = "u" in marks || "uc" in marks || UNCENSORED_WORDS.containsMatchIn(raw),
+                unc = "u" in marks || "uc" in marks || "ltx" in marks || UNCENSORED_WORDS.containsMatchIn(raw),
                 sub = "c" in marks || "ch" in marks || "uc" in marks || chinese,
                 c = marks == setOf("c") && !chinese,
             )

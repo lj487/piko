@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.outlined.SwapVerticalCircle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -438,6 +439,8 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
     val active = jobs.count { it.state == JobState.DOWNLOADING || it.state == JobState.ORGANIZING || it.state == JobState.ASKING }
     SettingsGroup(tr("整理", "Sorting", "整理", "정리", "整理")) {
         LibraryScanRow(data, choices.libraryScanHours)
+        PeopleIndexRow(data, work, choices.autoPeopleIndex)
+        LibraryOrganizationRow(work) { onOpenPane(Screen.Duplicates) }
         SettingsNavigationRow(
             icon = Icons.Outlined.CloudDownload,
             title = tr("导入整理", "Import", "取り込み", "가져오기", "匯入整理"),
@@ -521,6 +524,90 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
     }
     if (importing) ImportPanel(work) { importing = false }
     if (keying) TpdbDialog(work) { keying = false }
+}
+
+@Composable
+private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
+    val progress by work.peopleIndexProgress.collectAsStateWithLifecycle()
+    val scan by data.libraryScan.collectAsStateWithLifecycle()
+    var open by remember { mutableStateOf(false) }
+    val title = tr("人物索引生成", "Generate people index", "人物インデックスを生成", "인물 색인 생성", "人物索引生成")
+    val mode = if (auto) tr("扫描完成后自动生成", "Automatic after scanning", "スキャン後に自動生成", "스캔 후 자동 생성", "掃描完成後自動生成")
+        else tr("手动生成", "Manual generation", "手動で生成", "수동 생성", "手動生成")
+    val status = progress.message.ifBlank {
+        when (scan.phase) {
+            LibraryScanPhase.WAITING_DIRECTORY -> tr("等待网盘目录同步", "Waiting for drive sync", "ドライブの同期を待機", "드라이브 동기화 대기", "等待網盤目錄同步")
+            LibraryScanPhase.WAITING_INDEX -> tr("请先更新 App 以读取网盘索引", "Update the app to read the drive index", "インデックスを読むにはアプリを更新してください", "색인을 읽으려면 앱을 업데이트하세요", "請先更新 App 以讀取網盤索引")
+            LibraryScanPhase.RUNNING -> tr("正在扫描网盘", "Scanning the drive", "ドライブをスキャン中", "드라이브 스캔 중", "正在掃描網盤")
+            else -> mode
+        }
+    }
+    SettingsNavigationRow(icon = Icons.Outlined.People, title = title, supporting = status, onClick = { open = true })
+    if (open) PikoDialog(
+        onDismissRequest = { open = false },
+        title = { Text(title) },
+        text = {
+            Column {
+                Text(status)
+                if (progress.running) LinearProgressIndicator(progress = { progress.step / 3f })
+                TextButton(onClick = { data.settings.change { it.copy(autoPeopleIndex = true) } }) {
+                    Text(tr("自动生成", "Automatic", "自動生成", "자동 생성", "自動生成") + if (auto) " ✓" else "")
+                }
+                TextButton(onClick = { data.settings.change { it.copy(autoPeopleIndex = false) } }) {
+                    Text(tr("手动生成", "Manual", "手動生成", "수동 생성", "手動生成") + if (!auto) " ✓" else "")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = data::generatePeopleIndexNow, enabled = scan.phase != LibraryScanPhase.RUNNING && !progress.running) {
+                Text(tr("立即生成", "Generate now", "今すぐ生成", "지금 생성", "立即生成"))
+            }
+        },
+        dismissButton = { TextButton(onClick = { open = false }) { Text(tr("关闭", "Close", "閉じる", "닫기", "關閉")) } },
+    )
+}
+
+@Composable
+private fun LibraryOrganizationRow(work: ViewerWork, openDuplicates: () -> Unit) {
+    val state by work.organization.progress.collectAsStateWithLifecycle()
+    var open by remember { mutableStateOf(false) }
+    var started by remember { mutableStateOf(false) }
+    val title = tr("按索引整理网盘", "Organize drive from index", "インデックスで整理", "색인으로 드라이브 정리", "按索引整理網盤")
+    val intro = tr("归类视频与字幕，把候选版本汇到同一目录并交给查重。", "Sorts videos and subtitles and sends candidate versions in one folder to Duplicates.", "動画と字幕を整理し、候補を同じフォルダーにまとめて重複確認へ送ります。", "동영상과 자막을 분류하고 후보를 같은 폴더에 모아 중복 확인으로 보냅니다.", "歸類影片與字幕，把候選版本匯到同一資料夾並交給查重。")
+    val status = if (state.total > 0) tr(
+        "已处理 ${state.finished}/${state.total}，变更 ${state.changed}，待查重 ${state.groups} 组，失败 ${state.failed}。",
+        "${state.finished}/${state.total} processed, ${state.changed} changed, ${state.groups} to review, ${state.failed} failed.",
+        "${state.finished}/${state.total} 件処理、${state.changed} 件変更、${state.groups} 組要確認、${state.failed} 件失敗。",
+        "${state.finished}/${state.total} 처리, ${state.changed} 변경, ${state.groups} 그룹 확인, ${state.failed} 실패.",
+        "已處理 ${state.finished}/${state.total}，變更 ${state.changed}，待查重 ${state.groups} 組，失敗 ${state.failed}。",
+    ) else state.message.ifBlank { intro }
+    LaunchedEffect(state.running, state.groups, started) {
+        if (started && !state.running) {
+            started = false
+            if (state.groups > 0) {
+                open = false
+                openDuplicates()
+            }
+        }
+    }
+    SettingsNavigationRow(icon = Icons.Outlined.FolderOpen, title = title, supporting = status, onClick = { open = true })
+    if (open) PikoDialog(
+        onDismissRequest = { open = false },
+        title = { Text(title) },
+        text = {
+            Column {
+                Text(status)
+                if (state.message.isNotBlank() && state.message != status) Text(state.message)
+                if (state.running && state.total > 0) LinearProgressIndicator(progress = { state.finished.toFloat() / state.total })
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { work.organization.start(); started = true }, enabled = !state.running) {
+                Text(tr("开始整理", "Organize now", "今すぐ整理", "지금 정리", "開始整理"))
+            }
+        },
+        dismissButton = { TextButton(onClick = { open = false }) { Text(tr("关闭", "Close", "閉じる", "닫기", "關閉")) } },
+    )
 }
 
 @Composable

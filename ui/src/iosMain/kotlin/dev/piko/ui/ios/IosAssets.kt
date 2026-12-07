@@ -11,6 +11,11 @@ object IosAssetBridge {
     var mimeKey: String = ""
 }
 
+private val compatibilityFirstExtensions = setOf("mkv", "webm", "avi", "wmv", "flv", "rm", "rmvb", "vob")
+
+internal fun prefersCompatibilityFor(name: String): Boolean =
+    name.substringAfterLast('.', "").lowercase() in compatibilityFirstExtensions
+
 /** 网盘的下载链接不说自己是什么格式（application/octet-stream），系统就不认：照文件名告诉它。 */
 internal fun directAsset(url: NSURL, name: String): AVURLAsset {
     val key = IosAssetBridge.mimeKey

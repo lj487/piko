@@ -206,6 +206,7 @@ private class PlayerSession(
     private var wasPlaying: Boolean = false
     private var subtitlesAutoSelected: Boolean = false
     private var subtitleOverlay: IosSubtitleOverlay? = null
+    private var triedPreferredCompatibility = false
     private var activeSubtitleDelayMs = 0
     private var subtitleJob: Job? = null
 
@@ -445,6 +446,7 @@ private class PlayerSession(
         subtitleOverlay?.dispose()
         IosPlaying.on = false
         subtitleOverlay = null
+        triedPreferredCompatibility = false
         activeSubtitleDelayMs = 0
         val center = NSNotificationCenter.defaultCenter
         activeObservers.forEach { center.removeObserver(it) }
@@ -778,20 +780,30 @@ private class PlayerSession(
                     artworkUrl = artworkUrl(request.fileId),
                 )
                 attachSubtitles(next, request.fileId, ticket)
-                monitorJob = scope.launch {
-                    monitorPlaybackLoop(next, item, ticket, targetLog)
+                fun startNative() {
+                    monitorJob = scope.launch { monitorPlaybackLoop(next, item, ticket, targetLog) }
+                    if (!deferInitialSeek) {
+                        if (resumeStartMs > 0L) avPlayer.seekToTime(CMTimeMake(resumeStartMs, 1000))
+                        avPlayer.play()
+                    }
                 }
 
                 if (reused == null) host.presentViewController(next.controller, animated = true, completion = null)
                 if (compatibilityResume != null) {
                     if (!startLocalCompatibility(next, ticket, compatibilityResume)) playbackFailed(next, compatibilityFailureText())
-                } else if (!deferInitialSeek) {
-                    if (resumeStartMs > 0L) {
-                        PikoLog.d(TAG, "Resuming iOS AVPlayer at ${resumeStartMs}ms: $targetLog")
-                        avPlayer.seekToTime(CMTimeMake(resumeStartMs, 1000))
+                } else if (screen != null && (prefersCompatibilityFor(request.fileName) || localPath?.let(::prefersCompatibilityFor) == true)) {
+                    launchQualityChange {
+                        if (!stillShowing(next, ticket)) return@launchQualityChange
+                        triedPreferredCompatibility = true
+                        val resume = ResumeSnapshot(resumeStartMs, playing = true, rate = 1f)
+                        val switched = if (localPath != null) {
+                            startLocalCompatibility(next, ticket, resume, verifyBeforeSwitch = true, restoreNativeOnFailure = false)
+                        } else {
+                            startCloudCompatibility(next, ticket, resume, verifyBeforeSwitch = true, restoreNativeOnFailure = false)
+                        }
+                        if (!switched && stillShowing(next, ticket)) startNative()
                     }
-                    avPlayer.play()
-                }
+                } else startNative()
             } finally {
                 // Includes missing proxy URLs, cancelled preparations, and unavailable UIKit hosts.
                 bridgeHandle?.close()
@@ -1309,7 +1321,7 @@ private class PlayerSession(
         launchQualityChange {
             if (!stillShowing(current, ticket)) return@launchQualityChange
             if (!externalActive && !pipActive) {
-                if (startLocalCompatibility(current, ticket, resume)) return@launchQualityChange
+                if (!triedPreferredCompatibility && startLocalCompatibility(current, ticket, resume)) return@launchQualityChange
                 val path = activeLocalPath
                 val request = activeRequest
                 if (current.own == null && path != null && request != null && canUseOwn()) {
@@ -1339,7 +1351,7 @@ private class PlayerSession(
                 }
                 if (!stillShowing(current, ticket)) return@launchQualityChange
             }
-            if (startCloudCompatibility(current, ticket, resume)) return@launchQualityChange
+            if (!triedPreferredCompatibility && startCloudCompatibility(current, ticket, resume)) return@launchQualityChange
             val message = if (available.none { cap <= 0 || it.height in 1..cap }) {
                 tr("源文件播放失败，网盘没有符合当前清晰度设置的转码", "Source failed and no cloud quality matches the setting", "指定画質の変換版がありません", "설정에 맞는 변환본이 없습니다", "來源檔案播放失敗，網盤沒有符合目前畫質設定的轉碼")
             } else {
@@ -1351,18 +1363,20 @@ private class PlayerSession(
 
     private suspend fun startLocalCompatibility(
         current: Showing, ticket: Long, resume: ResumeSnapshot, verifyBeforeSwitch: Boolean = false,
+        restoreNativeOnFailure: Boolean = true,
     ): Boolean {
         val path = activeLocalPath ?: return false
         val screen = current.own ?: return false
         if (verifyBeforeSwitch) flushActiveProgress(urgent = false, triggerFlush = false)
         if (!screen.playLocalCompatibility(path, resume.position, resume.playing, resume.rate)) return false
-        if (verifyBeforeSwitch && !confirmCompatibility(current, screen, ticket, resume)) return false
+        if (verifyBeforeSwitch && !confirmCompatibility(current, screen, ticket, resume, restoreNativeOnFailure)) return false
         beginCompatibility(current, screen, ticket, stream = null)
         return true
     }
 
     private suspend fun startCloudCompatibility(
         current: Showing, ticket: Long, resume: ResumeSnapshot, verifyBeforeSwitch: Boolean = false,
+        restoreNativeOnFailure: Boolean = true,
     ): Boolean {
         val screen = current.own ?: return false
         if (activeFileId.isBlank()) return false
@@ -1374,7 +1388,7 @@ private class PlayerSession(
             if (!stillShowing(current, ticket) || externalActive || pipActive) return false
             if (verifyBeforeSwitch) flushActiveProgress(urgent = false, triggerFlush = false)
             if (!screen.playCloudCompatibility(proxy, resume.position, resume.playing, resume.rate)) return false
-            if (verifyBeforeSwitch && !confirmCompatibility(current, screen, ticket, resume)) return false
+            if (verifyBeforeSwitch && !confirmCompatibility(current, screen, ticket, resume, restoreNativeOnFailure)) return false
             adopted = true
             beginCompatibility(current, screen, ticket, stream = candidate)
             return true
@@ -1385,6 +1399,7 @@ private class PlayerSession(
 
     private suspend fun confirmCompatibility(
         current: Showing, screen: IosPlayerScreen, ticket: Long, resume: ResumeSnapshot,
+        restoreNativeOnFailure: Boolean,
     ): Boolean {
         monitorJob?.cancel()
         monitorJob = null
@@ -1403,8 +1418,11 @@ private class PlayerSession(
             checkingQuality = false
             if (!confirmed && stillShowing(current, ticket)) {
                 screen.cancelCompatibility()
-                resumeAtRate(current.player, resume.playing, resume.rate)
-                current.player.currentItem?.let { startMonitoring(current, it, ticket) }
+                if (restoreNativeOnFailure) {
+                    stopMonitoring()
+                    resumeAtRate(current.player, resume.playing, resume.rate)
+                    current.player.currentItem?.let { startMonitoring(current, it, ticket) }
+                }
             }
         }
     }

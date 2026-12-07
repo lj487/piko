@@ -73,6 +73,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private let transport = TransportControls()
     private let listButton = UIButton(type: .custom)
     private let pipButton = UIButton(type: .custom)
+    private let compatibilityButton = UIButton(type: .custom)
     private let lockButton = UIButton(type: .custom)
     private let subtitleButton = UIButton(type: .custom)
     private let speedButton = UIButton(type: .custom)
@@ -80,7 +81,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private let turnButton = UIButton(type: .custom)
     private let moreButton = UIButton(type: .custom)
     private let route = AVRoutePickerView()
-    private lazy var outputs = ControlGroup([listButton, route, pipButton])
+    private lazy var outputs = ControlGroup([listButton, compatibilityButton, route, pipButton])
     private lazy var leftGroup = ControlGroup([lockButton, subtitleButton])
     private lazy var rightGroup = ControlGroup([qualityButton, speedButton, turnButton, moreButton])
     private var lineInRow: [NSLayoutConstraint] = []
@@ -615,6 +616,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         setUp(closeButton, "xmark", 18, "关闭") { [weak self] in self?.leave() }
         closeButton.outset = 8
         setUp(listButton, "list.bullet", 17, "列表") { [weak self] in self?.openQueue() }
+        setUp(compatibilityButton, "play.square", 17, "优先兼容播放") { [weak self] in
+            self?.host?.useCompatibilityPlayer()
+        }
+        compatibilityButton.isHidden = true
         setUp(pipButton, "pip.enter", 17, "小窗") { [weak self] in self?.startPip() }
         pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
         route.tintColor = .white
@@ -1137,6 +1142,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     private func showState() {
         guard isViewLoaded, let player else { return }
+        compatibilityButton.isHidden = host?.canUseCompatibility != true
         if compatibility != nil {
             let state = compatibilityState
             let going = state == .opening || state == .playing
@@ -1327,11 +1333,6 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let system = UIAction(title: "这个用系统播放器放", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.host?.useSystemPlayer() }
         var actions: [UIMenuElement] = [direction, shape, gestures, system]
         if zoomScale > 1 { actions.append(resetZoomAction()) }
-        if host.canUseCompatibility {
-            actions.append(UIAction(title: "兼容播放", image: UIImage(systemName: "play.square")) { [weak self] _ in
-                self?.host?.useCompatibilityPlayer()
-            })
-        }
         return actions
     }
 

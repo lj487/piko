@@ -1320,8 +1320,12 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 self?.orient(mode)
             }
         })
+        let television = UIAction(title: "查找 Piko 电视", image: UIImage(systemName: "tv")) { [weak self] _ in
+            let discovery = TelevisionDiscovery(style: .insetGrouped)
+            self?.present(UINavigationController(rootViewController: discovery), animated: true)
+        }
         if compatibility != nil {
-            var actions: [UIMenuElement] = [direction, gestures]
+            var actions: [UIMenuElement] = [direction, gestures, television]
             if let audio = compatibilityAudioMenu() { actions.append(audio) }
             if zoomScale > 1 { actions.append(resetZoomAction()) }
             actions.append(UIAction(title: "切回系统解码，可用小窗和投屏", image: UIImage(systemName: "pip.enter")) { [weak self] _ in
@@ -1331,7 +1335,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         }
         let shape = UIMenu(title: "画面比例", image: UIImage(systemName: "aspectratio"), children: shapeMenu())
         let system = UIAction(title: "这个用系统播放器放", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.host?.useSystemPlayer() }
-        var actions: [UIMenuElement] = [direction, shape, gestures, system]
+        var actions: [UIMenuElement] = [direction, shape, gestures, television, system]
         if zoomScale > 1 { actions.append(resetZoomAction()) }
         return actions
     }

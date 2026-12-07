@@ -25,12 +25,9 @@ object ViewerInbox {
 
     fun offer(text: String) = enqueue(findImportLinks(text))
 
-    /** 剪贴板里问过、交过的链接不再问。返回这次要问几个。 */
-    fun offerCopied(text: String, known: Set<String>): Int {
-        val fresh = findImportLinks(text).filter { link ->
-            val key = importLinkKey(link)
-            key !in known && asked.add(key)
-        }
+    /** 剪贴板里问过的链接不再问。返回这次要问几个。 */
+    fun offerCopied(text: String): Int {
+        val fresh = findImportLinks(text).filter { asked.add(importLinkKey(it)) }
         enqueue(fresh)
         return fresh.size
     }

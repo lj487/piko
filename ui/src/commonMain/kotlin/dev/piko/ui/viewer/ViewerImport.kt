@@ -94,10 +94,7 @@ internal fun WorkHost(
         while (true) {
             if (!isVideoPlaying()) {
                 platform.changedClipboardText()?.let { text ->
-                    if (choices.clipboard) {
-                        val known = work.imports.flow.value.mapTo(HashSet()) { importLinkKey(it.magnet) }
-                        ViewerInbox.offerCopied(text, known)
-                    }
+                    if (choices.clipboard) ViewerInbox.offerCopied(text)
                     if (detectShares) {
                         ClipboardLinkDetection.session.detect(text, sharesOnly = true)?.let(offerShareLink)
                     }
@@ -159,7 +156,7 @@ private suspend fun submit(work: ViewerWork, links: List<String>): Pair<List<Str
     val done = work.imports.submit(links)
     val failedCount = done.failed.size
     done.failed.map { it.link } to if (failedCount > 0) {
-        val summary = tr("已提交 ${done.added} 个，重复 ${done.repeated} 个，失败 $failedCount 个", "${done.added} submitted, ${done.repeated} already known, $failedCount failed", "${done.added} 件送信、重複 ${done.repeated} 件、失敗 $failedCount 件", "${done.added}개 제출, ${done.repeated}개 중복, ${failedCount}개 실패", "已提交 ${done.added} 個，重複 ${done.repeated} 個，失敗 $failedCount 個")
+        val summary = tr("已提交到 PikPak ${done.added} 个，失败 $failedCount 个", "${done.added} submitted to PikPak, $failedCount failed", "PikPak に ${done.added} 件送信、失敗 $failedCount 件", "PikPak에 ${done.added}개 제출, ${failedCount}개 실패", "已提交到 PikPak ${done.added} 個，失敗 $failedCount 個")
         val reason = done.failed.firstNotNullOfOrNull {
             when (val error = it.error) {
                 is ImportProblem -> error.message
@@ -168,10 +165,8 @@ private suspend fun submit(work: ViewerWork, links: List<String>): Pair<List<Str
             }
         }
         listOfNotNull(summary, reason).joinToString("\n")
-    } else if (done.repeated == 0) {
-        tr("已提交 ${done.added} 个", "${done.added} submitted", "${done.added} 件を送信", "${done.added}개 제출", "已提交 ${done.added} 個")
     } else {
-        tr("已提交 ${done.added} 个，${done.repeated} 个以前交过", "${done.added} submitted, ${done.repeated} known", "${done.added} 件を送信、${done.repeated} 件は送信済み", "${done.added}개 제출, ${done.repeated}개는 이미 제출", "已提交 ${done.added} 個，${done.repeated} 個以前交過")
+        tr("已提交到 PikPak ${done.added} 个", "${done.added} submitted to PikPak", "PikPak に ${done.added} 件送信", "PikPak에 ${done.added}개 제출", "已提交到 PikPak ${done.added} 個")
     }
 } catch (e: CancellationException) {
     throw e

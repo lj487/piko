@@ -4,6 +4,7 @@ import dev.piko.shared.viewer.plugins.PLUGIN_NAME
 import dev.piko.shared.viewer.plugins.PLUGIN_MAX
 import dev.piko.shared.viewer.plugins.PLUGIN_STAGED_NAME
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.viewer.imports.IMPORT_ROOT
 import dev.piko.shared.viewer.imports.isImportLink
 import io.github.nihildigit.pikpak.PikPakDomain
 import io.github.nihildigit.pikpak.PikPakException
@@ -120,15 +121,20 @@ class ViewOnlyGate {
         return folderPermit("edit", parentId, name, block)
     }
 
-    /** [block] 里只许在 [parentId] 里建名叫 [name] 的文件夹。不许建在根目录。 */
+    /** [block] 里只许在 [parentId] 里建名叫 [name] 的文件夹。根目录仅允许导入目录。 */
     suspend fun <T> permittingNewFolder(parentId: String, name: String, block: suspend () -> T): T {
-        require(parentId.isNotBlank() && name.isNotBlank() && '/' !in name && name.length <= 200)
+        require(parentId.isNotBlank() || (parentId.isEmpty() && "/$name" == IMPORT_ROOT))
+        require(name.isNotBlank() && '/' !in name && name.length <= 200)
         return folderPermit("folder", parentId, name, block)
     }
 
     private suspend fun <T> folderPermit(what: String, parentId: String, name: String, block: suspend () -> T): T {
-        val wanted = mapOf("kind" to "drive#folder", "parent_id" to parentId, "name" to name)
-        return permitting(what, { it.drive(POST, FILES_PATH) && newFolder(it.json, parentId, name) }, { it.where(POST, FILES_PATH) + it.fields(wanted, exact = true) }, block)
+        val wanted = buildMap {
+            put("kind", "drive#folder")
+            put("name", name)
+            if (parentId.isNotEmpty()) put("parent_id", parentId)
+        }
+        return permitting(what, { it.drive(POST, FILES_PATH) && it.fields(wanted, exact = true).isEmpty() }, { it.where(POST, FILES_PATH) + it.fields(wanted, exact = true) }, block)
     }
 
     /** [block] 里只许把 [id] 改名成 [name]。 */
@@ -272,10 +278,6 @@ class ViewOnlyGate {
         val ids = json["ids"] as? JsonArray ?: return false
         return ids.isNotEmpty() && ids.all { it.text() in wanted }
     }
-
-    private fun newFolder(json: JsonObject?, parentId: String, name: String): Boolean =
-        json?.keys == setOf("kind", "parent_id", "name") && json["kind"].text() == "drive#folder" &&
-            json["parent_id"].text() == parentId && json["name"].text() == name
 
     private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 

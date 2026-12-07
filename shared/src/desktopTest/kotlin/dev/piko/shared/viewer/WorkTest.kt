@@ -2,6 +2,7 @@ package dev.piko.shared.viewer
 
 import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.viewer.imports.Answer
+import dev.piko.shared.viewer.imports.AddedTask
 import dev.piko.shared.viewer.imports.FakeCloud
 import dev.piko.shared.viewer.imports.IMPORT_RULES_FIXTURE_FOR_TESTS
 import dev.piko.shared.viewer.imports.IMPORT_ROOT
@@ -36,7 +37,7 @@ class WorkTest {
     private val table = assertNotNull(RuleData.parse(IMPORT_RULES_FIXTURE_FOR_TESTS))
     private fun magnet(n: Int) = "magnet:?xt=urn:btih:" + n.toString().padStart(40, '0')
 
-    private class World(table: RuleData?) {
+    private class World(var table: RuleData?) {
         val cloud = FakeCloud().apply {
             folder(IMPORT_ROOT)
             folder("/按人物/张三 Zhang San")
@@ -62,12 +63,13 @@ class WorkTest {
     }
 
     @Test
-    fun `a magnet is submitted once and sorted when it is there`() = runBlocking {
+    fun `every confirmation submits the magnet and saved downloads are sorted`() = runBlocking {
         val w = World(table)
         w.restart()
-        assertEquals(2 to 1, w.jobs.submit(listOf(magnet(1), magnet(2), magnet(1).uppercase().replace("MAGNET", "magnet").replace("XT=URN:BTIH", "xt=urn:btih"))).let { it.added to it.repeated })
-        assertEquals(0, w.jobs.submit(listOf(magnet(2))).added)
+        assertEquals(1, w.jobs.submit(listOf(magnet(1))).added)
+        assertEquals(1, w.jobs.submit(listOf(magnet(1))).added)
         assertEquals(listOf("add /_导入中", "add /_导入中"), w.cloud.calls)
+        assertEquals(2, w.jobs.flow.value.map { it.id }.distinct().size)
         w.jobs.tick()
         assertEquals(listOf(JobState.DOWNLOADING, JobState.DOWNLOADING), w.states)
         assertTrue(w.jobs.waiting)
@@ -79,6 +81,26 @@ class WorkTest {
         assertTrue("/按人物/张三 Zhang San/Zhang San show.mp4" in w.cloud.files() && w.placed == 1)
         assertTrue(done.report.confirm.single().contains("没存成"), done.report.confirm.toString())
         assertTrue(w.memory.files.keys.none { "me" == it })
+        assertEquals(1, w.jobs.submit(listOf(magnet(1))).added)
+        assertEquals(3, w.cloud.calls.count { it == "add /_导入中" })
+    }
+
+    @Test
+    fun `a task reused by PikPak is tracked once after both requests are sent`() = runBlocking {
+        val w = World(table)
+        val cloud = object : ImportCloud by w.cloud {
+            override suspend fun add(magnet: String, folderId: String): AddedTask {
+                val made = w.cloud.add(magnet, folderId)
+                return AddedTask("t1", made.fileId, made.name)
+            }
+        }
+        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table })
+        jobs.open("me")
+        repeat(2) { assertEquals(1, jobs.submit(listOf(magnet(1))).added) }
+        assertEquals(listOf("add /_导入中", "add /_导入中"), w.cloud.calls)
+        w.finish("t1", "Zhang San show", "Zhang San show.mp4")
+        jobs.tick()
+        assertEquals(JobState.DONE, jobs.flow.value.single().state)
     }
 
     @Test
@@ -161,9 +183,8 @@ class WorkTest {
         assertEquals(listOf(magnet(2)), first.failed.map { it.link })
         assertEquals(listOf(magnet(1)), jobs.flow.value.map { it.magnet })
         failSecond = false
-        val retry = jobs.submit(batch)
+        val retry = jobs.submit(first.failed.map { it.link })
         assertEquals(1, retry.added)
-        assertEquals(1, retry.repeated)
         assertTrue(retry.failed.isEmpty())
         assertEquals(2, w.cloud.calls.count { it.startsWith("add ") })
     }
@@ -254,15 +275,25 @@ class WorkTest {
     }
 
     @Test
-    fun `nothing is submitted without the rules or the folder`() = runBlocking {
+    fun `download is saved before rules exist and sorted when rules arrive`() = runBlocking {
         val w = World(null)
+        w.cloud.nodes.entries.removeAll { it.value.name == "_导入中" }
         w.restart()
-        assertFailsWith<ImportProblem> { w.jobs.submit(listOf(magnet(1))) }
-        val other = World(table)
-        other.cloud.nodes.entries.removeAll { it.value.name == "_导入中" }
-        other.restart()
-        assertFailsWith<ImportProblem> { other.jobs.submit(listOf(magnet(1))) }
-        assertEquals(emptyList(), other.cloud.calls.filter { it.startsWith("add") || it.startsWith("mkdir") })
+        assertEquals(1, w.jobs.submit(listOf(magnet(1))).added)
+        assertEquals(listOf("mkdir _导入中", "add /_导入中"), w.cloud.calls)
+        w.finish("t1", "Zhang San show", "Zhang San show.mp4")
+        repeat(6) {
+            w.jobs.tick()
+            w.now += 60_000
+        }
+        assertEquals(JobState.ORGANIZING, w.jobs.flow.value.single().state)
+        assertEquals(0, w.jobs.flow.value.single().errors)
+        assertTrue("/_导入中/Zhang San show/Zhang San show.mp4" in w.cloud.files())
+        w.table = table
+        w.restart()
+        w.jobs.tick()
+        assertEquals(JobState.DONE, w.jobs.flow.value.single().state)
+        assertTrue("/按人物/张三 Zhang San/Zhang San show.mp4" in w.cloud.files())
     }
 
     @Test

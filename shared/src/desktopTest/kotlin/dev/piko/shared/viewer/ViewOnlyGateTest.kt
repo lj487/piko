@@ -226,6 +226,8 @@ class ViewOnlyGateTest {
                     }
                     if (path == "/drive/v1/files" && body.contains("UPLOAD_TYPE_URL")) {
                         """{"task":{"id":"T","phase":"PHASE_TYPE_RUNNING","file_id":"v1","file_name":"clip.mkv"}}"""
+                    } else if (path == "/drive/v1/files" && body.contains("drive#folder") && body.contains("\"name\":\"_导入中\"")) {
+                        """{"file":{"id":"incoming","kind":"drive#folder","name":"_导入中"}}"""
                     } else {
                         """{"task_id":"T","ids":["x"]}"""
                     }
@@ -244,6 +246,20 @@ class ViewOnlyGateTest {
 
     private fun folder(id: String, name: String, parent: String = "") = FileStat(kind = "drive#folder", id = id, parentId = parent, name = name)
     private fun file(id: String, name: String, parent: String) = FileStat(kind = "drive#file", id = id, parentId = parent, name = name)
+
+    @Test
+    fun `view mode can create only the import folder at the root`() = runBlocking<Unit> {
+        val cloud = Cloud(emptyList())
+        try {
+            val imports = PikPakImportCloud(cloud.client, cloud.gate)
+            assertEquals("incoming", imports.mkdir("", "_导入中"))
+            assertFailsWith<IllegalArgumentException> { imports.mkdir("", "other") }
+            assertFailsWith<ViewOnlyException> { cloud.client.createFolder("", "_导入中") }
+            assertEquals(1, cloud.writes.size)
+        } finally {
+            cloud.client.close()
+        }
+    }
 
     @Test
     fun `ed2k offline import submits the exact URL through the SDK in view mode`() = runBlocking<Unit> {

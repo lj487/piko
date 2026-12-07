@@ -114,13 +114,12 @@ class ImportJobs(
     val flow: StateFlow<List<ImportJob>> = shown.asStateFlow()
     val waiting: Boolean get() = shown.value.any { it.state == JobState.DOWNLOADING || it.state == JobState.ORGANIZING }
 
-    enum class SubmissionStatus { ADDED, REPEATED, FAILED }
+    enum class SubmissionStatus { ADDED, FAILED }
 
     class LinkSubmission(val link: String, val status: SubmissionStatus, val error: Exception? = null)
 
     class Submitted(val outcomes: List<LinkSubmission>) {
         val added = outcomes.count { it.status == SubmissionStatus.ADDED }
-        val repeated = outcomes.count { it.status == SubmissionStatus.REPEATED }
         val failed = outcomes.filter { it.status == SubmissionStatus.FAILED }
     }
 
@@ -140,20 +139,16 @@ class ImportJobs(
         }
     }
 
-    /** 提交离线链接。已经提交过、没失败的不再提交。 */
+    /** 每次确认都提交到网盘的导入目录。 */
     suspend fun submit(links: List<String>): Submitted = adding.withLock {
-        val (owner, drive, known) = turn.withLock {
+        if (links.isEmpty()) return@withLock Submitted(emptyList())
+        val (owner, drive) = turn.withLock {
             val owner = account
             val drive = cloud(owner) ?: throw ImportProblem("没有登录")
-            Triple(owner, drive, jobs.filter { it.state != JobState.FAILED && it.state != JobState.STOPPED }.mapTo(mutableSetOf()) { importLinkKey(it.magnet) })
+            owner to drive
         }
-        val candidates = links.map { link -> link to known.add(importLinkKey(link)) }
-        val folder = if (candidates.any { it.second }) {
-            if (rules() == null) throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
-            ImportFolders(drive).find(IMPORT_ROOT)?.ifEmpty { null } ?: throw ImportProblem("网盘根目录要有 $IMPORT_ROOT 文件夹")
-        } else ""
-        val outcomes = candidates.map { (link, fresh) ->
-            if (!fresh) return@map LinkSubmission(link, SubmissionStatus.REPEATED)
+        val folder = ImportFolders(drive).ensure(IMPORT_ROOT)
+        val outcomes = links.map { link ->
             val made = try {
                 drive.add(link, folder)
             } catch (e: CancellationException) {
@@ -170,10 +165,21 @@ class ImportJobs(
     private suspend fun recordSubmission(owner: String, link: String, made: AddedTask) = turn.withLock {
         val current = owner == account
         val records = if (current) jobs else readJobs(owner).toMutableList()
+        // PikPak 可能返回已有的任务或文件，只整理同一份云端内容一次。
+        val recorded = if (current) copies.values else records
+        if (recorded.any {
+            it.state != JobState.FAILED && it.state != JobState.STOPPED &&
+                ((made.taskId.isNotEmpty() && it.taskId == made.taskId) ||
+                    (made.fileId.isNotEmpty() && it.fileId == made.fileId))
+        }) return@withLock
         val time = now()
         val key = importLinkKey(link)
         val suffix = if (key == link) "-${records.size}" else key.takeLast(8)
-        val job = ImportJob(time.toString(36) + suffix, link, time / 1000, name = made.name.ifEmpty { importLinkName(link) }, taskId = made.taskId, fileId = made.fileId)
+        val baseId = time.toString(36) + suffix
+        var id = baseId
+        var serial = 2
+        while (records.any { it.id == id }) id = "$baseId-${serial++}"
+        val job = ImportJob(id, link, time / 1000, name = made.name.ifEmpty { importLinkName(link) }, taskId = made.taskId, fileId = made.fileId)
         if (made.taskId.isEmpty()) job.state = JobState.ORGANIZING
         records.add(0, job)
         if (current) save(job) else writeJobs(owner, records)
@@ -249,7 +255,18 @@ class ImportJobs(
     private suspend fun organize(drive: ImportCloud, job: ImportJob) {
         try {
             turn.withLock { if (job.stopRequested && job.pending.isEmpty()) throw StopOrganization() }
-            val table = rules() ?: throw ImportProblem("网盘里还没有整理规则，要先更新电脑上的程序")
+            val table = rules()
+            if (table == null) {
+                turn.withLock {
+                    if (job.stopRequested) return@withLock markStopped(job)
+                    val waiting = "已保存到网盘，等待整理规则"
+                    if (job.message != waiting) {
+                        job.message = waiting
+                        save(job)
+                    }
+                }
+                return
+            }
             ImportOrganizer(drive, ImportRules(table), similar, beforeBatch = {
                 turn.withLock { if (job.stopRequested) throw StopOrganization() }
             }) { turn.withLock { save(it) } }.run(job)

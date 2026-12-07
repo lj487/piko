@@ -1,6 +1,7 @@
 package dev.piko.shared.viewer
 
 import dev.piko.data.repository.isPlayableVideo
+import dev.piko.shared.data.DriveChange
 import dev.piko.shared.media.player.isPlayerSubtitleName
 import dev.piko.shared.viewer.imports.ImportProblem
 import io.github.nihildigit.pikpak.FileStat
@@ -30,7 +31,11 @@ class PendingDeleteMove(
     val companions: List<String>,
     /** 随行字幕原来所在的文件夹。 */
     val companionFolders: Set<String>,
-)
+    private val selected: List<String>,
+    private val selectedFolders: Set<String>,
+) {
+    internal fun asDriveChange() = DriveChange.Moved(selected + companions, selectedFolders + companionFolders, folderId)
+}
 
 /**
  * 把 [ids] 移到根目录的“_待删除”，视频的外挂字幕一起移。
@@ -59,7 +64,10 @@ suspend fun PikPakClient.moveToPendingDelete(gate: ViewOnlyGate, ids: List<Strin
     val extra = companions.distinctBy { it.id }.filter { it.id !in wanted }
     val all = wanted + extra.map { it.id }
     moveSurely(gate, all, target.id)
-    return PendingDeleteMove(target.id, extra.map { it.id }, extra.mapTo(HashSet()) { it.parentId })
+    return PendingDeleteMove(
+        target.id, extra.map { it.id }, extra.mapTo(HashSet()) { it.parentId },
+        wanted, files.mapTo(HashSet()) { it.parentId },
+    )
 }
 
 /**

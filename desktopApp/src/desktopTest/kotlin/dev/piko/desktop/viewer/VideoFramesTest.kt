@@ -1,6 +1,7 @@
 package dev.piko.desktop.viewer
 
 import dev.piko.desktop.media.RgbFrame
+import dev.piko.desktop.media.VideoFrameSession
 import dev.piko.desktop.media.grabFrame
 import dev.piko.desktop.media.rotated
 import dev.piko.desktop.testFfmpeg
@@ -48,6 +49,22 @@ class VideoFramesTest {
         val early = assertNotNull(grab("keyframes-h264-aac.mkv", 0.1))
         val late = assertNotNull(grab("keyframes-h264-aac.mkv", 0.8))
         assertTrue(!early.rgb.contentEquals(late.rgb), "跳到不同时刻取到的是同一张")
+    }
+
+    @Test
+    fun `nonzero TS timestamps and reverse seeks select the requested frames`() {
+        val name = "transcode-hevc-aac.ts"
+        val start = assertNotNull(grab(name, 0.0))
+        val tenth = assertNotNull(grab(name, 0.1))
+        assertTrue(!start.rgb.contentEquals(tenth.rgb))
+        FileSource(sample(name)).use { source ->
+            val job = Job()
+            VideoFrameSession(testFfmpeg(), source, job).use { session ->
+                assertNotNull(session.frame(0.8, 1920, job))
+                assertContentEquals(tenth.rgb, assertNotNull(session.frame(0.1, 1920, job)).rgb)
+                assertContentEquals(start.rgb, assertNotNull(session.frame(0.0, 1920, job)).rgb)
+            }
+        }
     }
 
     @Test

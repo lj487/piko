@@ -724,12 +724,10 @@ internal class DriveMutationExecutor(
             val gate = ViewerMode.gate
             val moved = gate?.let { asked.moveToPendingDelete(it, ids) }
             if (gate == null) asked.batchTrash(ids)
-            if (moved != null && moved.companions.isNotEmpty() && ctx.clientManager.currentClient.value === asked) {
-                applyChange(DriveChange.Moved(moved.companions, moved.companionFolders, moved.folderId))
-            }
-        }.onSuccess {
-            if (ctx.clientManager.currentClient.value === asked) applyChange(DriveChange.Trashed(ids, from))
-        }.logOperation("Trash", ids, started)
+            moved?.asDriveChange() ?: DriveChange.Trashed(ids, from)
+        }.onSuccess { change ->
+            if (ctx.clientManager.currentClient.value === asked) applyChange(change)
+        }.map { Unit }.logOperation("Trash", ids, started)
     }
 
     suspend fun restore(ids: List<String>): Result<Unit> = withContext(Dispatchers.Default) {

@@ -44,6 +44,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.viewer.LIBRARY_SCAN_HOURS
+import dev.piko.shared.viewer.LibraryScanPhase
 import dev.piko.shared.viewer.FaceWork
 import dev.piko.shared.viewer.Person
 import dev.piko.shared.viewer.QUALITIES
@@ -436,6 +438,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
     var keying by remember { mutableStateOf(false) }
     val active = jobs.count { it.state != JobState.DONE && it.state != JobState.FAILED }
     SettingsGroup(tr("整理", "Sorting", "整理", "정리", "整理")) {
+        LibraryScanRow(data, choices.libraryScanHours)
         SettingsNavigationRow(
             icon = Icons.Outlined.CloudDownload,
             title = tr("导入整理", "Import", "取り込み", "가져오기", "匯入整理"),
@@ -521,6 +524,54 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
     if (keying) TpdbDialog(work) { keying = false }
 }
 
+
+@Composable
+private fun LibraryScanRow(data: ViewerData, hours: Int) {
+    val state by data.libraryScan.collectAsStateWithLifecycle()
+    var open by remember { mutableStateOf(false) }
+    val title = tr("片库增量扫描", "Library scan", "ライブラリの増分スキャン", "라이브러리 증분 스캔", "片庫增量掃描")
+    fun interval(value: Int) = if (value == 0) {
+        tr("关闭自动扫描", "Auto scan off", "自動スキャンなし", "자동 스캔 끔", "關閉自動掃描")
+    } else {
+        tr("每 $value 小时", "Every $value hours", "$value 時間ごと", "$value 시간마다", "每 $value 小時")
+    }
+    val status = when (state.phase) {
+        LibraryScanPhase.IDLE -> interval(hours)
+        LibraryScanPhase.RUNNING -> tr("正在扫描…", "Scanning…", "スキャン中…", "스캔 중…", "正在掃描…")
+        LibraryScanPhase.WAITING_DIRECTORY -> tr("等待网盘目录同步完成", "Waiting for the drive index", "フォルダー一覧の同期を待機中", "드라이브 목록 동기화 대기 중", "等待網盤目錄同步完成")
+        LibraryScanPhase.WAITING_INDEX -> tr("等待人物索引", "Waiting for the people index", "人物インデックスを待機中", "인물 인덱스 대기 중", "等待人物索引")
+        LibraryScanPhase.COMPLETED -> tr("扫描完成", "Scan complete", "スキャン完了", "스캔 완료", "掃描完成")
+        LibraryScanPhase.FAILED -> tr("扫描未完成", "Scan did not complete", "スキャン未完了", "스캔 미완료", "掃描未完成")
+    }
+    SettingsNavigationRow(icon = Icons.Outlined.FolderOpen, title = title, supporting = status, onClick = { open = true })
+    if (open) {
+        val last = state.lastSuccess?.let { millis ->
+            val time = kotlin.time.Instant.fromEpochMilliseconds(millis).toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
+            "${time.date} ${time.hour.toString().padStart(2, '0')}:${time.minute.toString().padStart(2, '0')}"
+        }
+        PikoDialog(
+            onDismissRequest = { open = false },
+            title = { Text(title) },
+            text = {
+                Column {
+                    if (state.phase != LibraryScanPhase.IDLE) Text(status)
+                    if (last != null) Text(tr("上次成功 $last", "Last successful scan $last", "前回の成功 $last", "최근 성공 $last", "上次成功 $last"))
+                    LIBRARY_SCAN_HOURS.forEach { each ->
+                        TextButton(onClick = { data.settings.change { it.copy(libraryScanHours = each) } }) {
+                            Text(interval(each) + if (each == hours) " ✓" else "")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = data::scanLibraryNow, enabled = state.phase != LibraryScanPhase.RUNNING) {
+                    Text(tr("立即扫描", "Scan now", "今すぐスキャン", "지금 스캔", "立即掃描"))
+                }
+            },
+            dismissButton = { TextButton(onClick = { open = false }) { Text(tr("关闭", "Close", "閉じる", "닫기", "關閉")) } },
+        )
+    }
+}
 
 /** 唤醒长期没看的视频：一键把整个片库查一遍，显示进度和上一轮的结果。 */
 @Composable

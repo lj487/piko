@@ -59,9 +59,14 @@ class PeopleStore(
         PeopleState(plain?.let(grow)?.with(pending)?.without(gone), fileName, checkedAt, refreshing, problem, plain)
 
     /** 索引写成以后新来的视频：照着加上去再显示。 */
-    suspend fun grow(how: (PeopleIndex) -> PeopleIndex) = turn.withLock {
+    suspend fun grow(owner: String? = null, how: (PeopleIndex) -> PeopleIndex) = turn.withLock {
+        if (owner != null && account != owner) return@withLock
         grow = how
         states.value = states.value.run { shown(plain, fileName, checkedAt, refreshing, problem) }
+    }
+
+    internal suspend fun indexFor(owner: String): PeopleIndex? = turn.withLock {
+        states.value.index.takeIf { account == owner }
     }
 
     /** 电脑还没读到的改动变了：照着重新显示。 */
@@ -90,10 +95,10 @@ class PeopleStore(
     val coverLinks: StateFlow<Map<String, String>> = covers.asStateFlow()
 
     /** 打开人物页时叫一次。[force] 是用户要求刷新；不然十分钟内核对过就不再去。 */
-    suspend fun open(account: String, force: Boolean = false) = loading.withLock {
+    suspend fun open(account: String, force: Boolean = false, loader: suspend (String) -> LoadedPeople? = load) = loading.withLock {
         val before = begin(account, force) ?: return@withLock
         try {
-            val loaded = load(if (before.index?.fromFolders == false) before.fileName else "")
+            val loaded = loader(if (before.index?.fromFolders == false) before.fileName else "")
             // 已经有索引时，不让“网盘里暂时没有”或“读不懂”把它换成文件夹
             val keep = loaded == null || (loaded.raw == null && before.index != null && !before.index.fromFolders)
             turn.withLock {

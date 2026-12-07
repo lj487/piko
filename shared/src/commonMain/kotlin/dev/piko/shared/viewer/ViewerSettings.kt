@@ -48,10 +48,13 @@ data class ViewerChoices(
     val faceAngle: FaceAngle = FaceAngle.SLIGHT,
     /** 回到应用时看剪贴板里有没有新复制的磁力链接，有就问要不要下载。 */
     val clipboard: Boolean = true,
+    /** 0 disables scheduled library scans. Manual scans remain available. */
+    val libraryScanHours: Int = 0,
 )
 
 /** 默认清晰度可以选的。 */
 val QUALITIES = listOf(0, 1080, 720, 480)
+val LIBRARY_SCAN_HOURS = listOf(0, 6, 12, 24, 48)
 
 /** 存在应用私有目录的一个文件里，不上传、不同步。按账号分开。 */
 class ViewerSettings(private val store: PikoCacheStore, private val scope: CoroutineScope) {
@@ -90,8 +93,26 @@ class ViewerSettings(private val store: PikoCacheStore, private val scope: Corou
         it.copy(favourites = if (personId in it.favourites) it.favourites - personId else it.favourites + personId)
     }
 
+    internal fun reconcileFavourites(owner: String, previous: PeopleIndex?, current: PeopleIndex?) {
+        if (owner != account || previous == null || current == null) return
+        val old = choices.value
+        val rebound = rebindFavourites(old.favourites, previous, current)
+        if (rebound != old.favourites) change { it.copy(favourites = rebindFavourites(it.favourites, previous, current)) }
+    }
+
     companion object {
         internal fun key(account: String) = "choices-${accountKey(account)}.json"
+    }
+}
+
+internal fun rebindFavourites(ids: Set<String>, previous: PeopleIndex, current: PeopleIndex): Set<String> {
+    val bySource = current.people.flatMap { person -> person.sourceIds.map { it to person.id } }
+        .groupBy({ it.first }, { it.second })
+    return ids.mapTo(mutableSetOf()) { id ->
+        if (current.person(id) != null) id else {
+            previous.person(id)?.sourceIds.orEmpty().flatMap { bySource[it].orEmpty() }
+                .distinct().singleOrNull() ?: id
+        }
     }
 }
 
@@ -111,6 +132,7 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("faceMatch", choices.faceMatch.name)
     put("faceAngle", choices.faceAngle.name)
     put("clipboard", choices.clipboard)
+    put("libraryScanHours", choices.libraryScanHours)
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -139,5 +161,6 @@ internal fun parseChoices(text: String): ViewerChoices? {
         faceMatch = FaceMatch.entries.firstOrNull { it.name == word("faceMatch") } ?: defaults.faceMatch,
         faceAngle = FaceAngle.entries.firstOrNull { it.name == word("faceAngle") } ?: defaults.faceAngle,
         clipboard = word("clipboard").toBooleanStrictOrNull() ?: defaults.clipboard,
+        libraryScanHours = word("libraryScanHours").toIntOrNull()?.takeIf { it in LIBRARY_SCAN_HOURS } ?: defaults.libraryScanHours,
     )
 }

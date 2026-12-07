@@ -1,6 +1,6 @@
 package dev.piko.shared.data
 
-import dev.piko.shared.viewer.ViewOnlyGate
+import dev.piko.shared.viewer.PendingDeleteMove
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.moveToPendingDelete
 import io.github.nihildigit.pikpak.FileStat
@@ -73,16 +73,16 @@ class DriveWriteAccess internal constructor(
         request(sources + ancestors + target) { client.restoreShare(shareId, token, sources, toParentId = target, ancestorIds = ancestors) }
     suspend fun starredIds() = request { client.listStarred().mapTo(HashSet()) { it.id } }
     suspend fun createFolder(parent: String, name: String) = request(listOf(parent)) { client.createFolder(parent, name) }
+    internal suspend fun uploadSmallFile(parent: String, name: String, bytes: ByteArray) =
+        request(listOf(parent)) { repository.uploadSmallFile(client, parent, name, bytes) }
     suspend fun rename(id: String, name: String) = request(listOf(id)) { client.rename(id, name) }
     suspend fun move(ids: List<String>, parent: String, awaitCompletion: Boolean = true) = request(ids + parent) { client.batchMove(ids, parent, awaitCompletion = awaitCompletion) }
     suspend fun copy(ids: List<String>, parent: String) = request(ids + parent) { client.batchCopy(ids, parent, awaitCompletion = false) }
-    suspend fun trash(ids: List<String>, awaitCompletion: Boolean = true): Result<Unit> = request(ids) {
+    suspend fun trash(ids: List<String>, awaitCompletion: Boolean = true): Result<PendingDeleteMove?> = request(ids) {
         val gate = ViewerMode.gate
-        if (gate == null) client.batchTrash(ids, awaitCompletion = awaitCompletion) else moveToPendingDelete(gate, ids)
-    }
-    private suspend fun moveToPendingDelete(gate: ViewOnlyGate, ids: List<String>) {
-        val moved = client.moveToPendingDelete(gate, ids)
-        if (moved.companions.isNotEmpty()) publish(DriveChange.Moved(moved.companions, moved.companionFolders, moved.folderId))
+        if (gate != null) return@request client.moveToPendingDelete(gate, ids)
+        client.batchTrash(ids, awaitCompletion = awaitCompletion)
+        null
     }
     suspend fun restore(ids: List<String>, awaitCompletion: Boolean = true) = request(ids) { client.batchUntrash(ids, awaitCompletion = awaitCompletion) }
     suspend fun delete(ids: List<String>, awaitCompletion: Boolean = true) = request(ids) { client.batchDelete(ids, awaitCompletion = awaitCompletion) }

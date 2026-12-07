@@ -181,6 +181,7 @@ fun VideoPlayerWindow(
     onClose: () -> Unit,
     requestGeneration: Int = 0,
     raise: Int = 0,
+    onPlayerAttached: ((PlayerScreenState) -> AutoCloseable)? = null,
 ) {
     // 无边框全屏不改 WindowState 的 placement，窗口尺寸却铺满了屏幕，要告诉位置记忆此时别存
     var isFullscreen by remember { mutableStateOf(false) }
@@ -377,6 +378,7 @@ fun VideoPlayerWindow(
                         },
                         onClose = requestClose,
                         registerKeyFallback = { fallbackKeyHandler = it },
+                        onPlayerAttached = onPlayerAttached,
                         modifier = Modifier.trackInputModality().trackPointerSource(pointerSource),
                     )
                     if (shortcutsOpen) {
@@ -436,6 +438,7 @@ private fun VideoPlayerContent(
     onQuarterTurn: () -> Unit,
     onClose: () -> Unit,
     registerKeyFallback: (((KeyEvent) -> Boolean)?) -> Unit,
+    onPlayerAttached: ((PlayerScreenState) -> AutoCloseable)? = null,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -503,6 +506,10 @@ private fun VideoPlayerContent(
             initialAiSubtitleSavedSeconds = initialSnapshot.aiSubtitleSavedSeconds,
             onAddAiSubtitleSavedSeconds = { services.preferences.addAiSubtitleSavedSeconds(it) },
         )
+    }
+    DisposableEffect(state, onPlayerAttached) {
+        val binding = onPlayerAttached?.invoke(state)
+        onDispose { binding?.close() }
     }
     val aiSubtitleState by state.aiSubtitleState.collectAsState()
     val volume = remember(backend) { Snapshot.withoutReadObservation { backend.volume }?.let { BackendVolume(backend) } }

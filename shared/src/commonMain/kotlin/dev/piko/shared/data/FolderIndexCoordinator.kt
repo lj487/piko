@@ -778,7 +778,7 @@ internal class FolderIndexCoordinator(
         }
     }
 
-    private suspend fun syncRemoteDelta(asked: PikPakClient, index: DriveTreeIndex): PikoDriveRepository.CanaryProbeResult =
+    private suspend fun syncRemoteDelta(asked: PikPakClient, index: DriveTreeIndex, incrementalOnly: Boolean): PikoDriveRepository.CanaryProbeResult =
         remoteDeltaMutex.withLock {
             val started = TimeSource.Monotonic.markNow()
             val acctSlot = logAccountSlot(asked.account)
@@ -788,8 +788,12 @@ internal class FolderIndexCoordinator(
                 }
             }
             ensureCurrent()
+            if (incrementalOnly && (!index.isPersistent || !index.isComplete)) {
+                return@withLock PikoDriveRepository.CanaryProbeResult.DEFERRED
+            }
             val cursor = index.syncCursor
             if (cursor == null) {
+                if (incrementalOnly) return@withLock PikoDriveRepository.CanaryProbeResult.DEFERRED
                 PikoLog.i(DRIVE_REPO_TAG, "Delta sync skipped: missing sync cursor; falling back to full tree build (acct=$acctSlot)")
                 ensureTreeSync(asked, forceRebuild = true).await()
                 return@withLock PikoDriveRepository.CanaryProbeResult.FULL_REBUILD
@@ -797,7 +801,7 @@ internal class FolderIndexCoordinator(
             val (serial, sequence) = withPikoLock(treeStateLock) {
                 if (ctx.mutations.hasPendingOptimisticWrites) {
                     PikoLog.d(DRIVE_REPO_TAG, "Delta sync deferred: optimistic writes in flight (acct=$acctSlot)")
-                    return@withLock PikoDriveRepository.CanaryProbeResult.UNCHANGED
+                    return@withLock if (incrementalOnly) PikoDriveRepository.CanaryProbeResult.DEFERRED else PikoDriveRepository.CanaryProbeResult.UNCHANGED
                 }
                 changeMarks.value.serial to index.currentMutationSeq
             }
@@ -820,7 +824,7 @@ internal class FolderIndexCoordinator(
                             DRIVE_REPO_TAG,
                             "Delta sync discarded staged batch due to concurrent local write (acct=$acctSlot, pages=$deltaPages, items=$deltaItems)",
                         )
-                        return@withLock PikoDriveRepository.CanaryProbeResult.UNCHANGED
+                        return@withLock if (incrementalOnly) PikoDriveRepository.CanaryProbeResult.DEFERRED else PikoDriveRepository.CanaryProbeResult.UNCHANGED
                     }
                     index.commitDelta(checkpoint.syncTime).also { parents ->
                         val currentFolders = index.flow.value.entries.keys
@@ -863,6 +867,7 @@ internal class FolderIndexCoordinator(
                 }
             } catch (outdated: FileSyncVersionOutdatedException) {
                 ensureCurrent()
+                if (incrementalOnly) return@withLock PikoDriveRepository.CanaryProbeResult.DEFERRED
                 PikoLog.w(
                     DRIVE_REPO_TAG,
                     "Delta sync cursor expired; falling back to full tree rebuild (acct=$acctSlot, elapsedMs=${started.elapsedNow().inWholeMilliseconds})",
@@ -878,6 +883,7 @@ internal class FolderIndexCoordinator(
     suspend fun probeRemoteChanges(
         asked: PikPakClient = ctx.requireClient(),
         force: Boolean = false,
+        incrementalOnly: Boolean = false,
     ): Result<PikoDriveRepository.CanaryProbeResult> = withContext(Dispatchers.Default) {
         runSuspendCatching {
             val targetIndex = withPikoLock(treeStateLock) {
@@ -889,6 +895,9 @@ internal class FolderIndexCoordinator(
                     throw CancellationException("Account generation changed")
                 }
             }
+            if (incrementalOnly && (!targetIndex.isPersistent || !targetIndex.isComplete)) {
+                return@runSuspendCatching PikoDriveRepository.CanaryProbeResult.DEFERRED
+            }
             if (!force) {
                 val last = lastCanaryProbeAt
                 if (last != null && last.elapsedNow() < CANARY_PROBE_COOLDOWN) {
@@ -899,8 +908,9 @@ internal class FolderIndexCoordinator(
             _treeBuildProgressFlow.update { if (it.isBuilding) it else it.copy(isCheckingUpdates = true) }
             try {
                 if (targetIndex.isPersistent && targetIndex.isComplete) {
-                    return@runSuspendCatching syncRemoteDelta(asked, targetIndex)
+                    return@runSuspendCatching syncRemoteDelta(asked, targetIndex, incrementalOnly)
                 }
+                if (incrementalOnly) return@runSuspendCatching PikoDriveRepository.CanaryProbeResult.DEFERRED
                 var shouldFullRebuild = true
                 for (attempt in 0 until 4) {
                     shouldFullRebuild = true

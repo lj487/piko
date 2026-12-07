@@ -298,6 +298,8 @@ class PlayerScreenState(
 
     /** 首帧是否已渲染完成，供雪碧图冷启动触发门控读取。 */
     val isFirstFrameReady: Boolean get() = startedThisAttempt
+    var isPlaybackEnded by mutableStateOf(false)
+        private set
 
     /**
      * 当前播放点前方的可信缓冲余量（毫秒），兼顾 `bufferedPositionMillis` 与后端 `bufferSnapshot.bufferedDuration`。
@@ -1119,6 +1121,7 @@ class PlayerScreenState(
         isPreparing = true
         failure = null
         startedThisAttempt = false
+        isPlaybackEnded = false
         resumeTipJob?.cancel()
         resumedFromMillis = null
         val oldStreams = detachPrepared()
@@ -1337,6 +1340,7 @@ class PlayerScreenState(
                     abrController.notePlaybackReady(abrNowMillis())
                 }
                 startedThisAttempt = true
+                isPlaybackEnded = false
                 val liveDur = durationMillis
                 if (liveDur > 0L) lastKnownDurationMillis = liveDur
                 val livePos = backend.positionMillis
@@ -1360,6 +1364,7 @@ class PlayerScreenState(
             }
 
             PlaybackBackendEvent.Ended -> {
+                isPlaybackEnded = true
                 val key = positionKey
                 val id = fileId
                 val currentTitle = title

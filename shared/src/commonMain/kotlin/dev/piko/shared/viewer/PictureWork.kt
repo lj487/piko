@@ -161,9 +161,16 @@ class PictureWork internal constructor(
             .filter { (row, _) -> row.hash.length == 40 && row.id !in index.posters && row.hash !in known.posters && due(row.hash) && row.created.take(10) >= from && !isTall(row.width, row.height) }
             .distinctBy { it.first.hash }.sortedByDescending { it.first.created }
             .map { (row, path) -> PictureTask(row.hash) { posterFor(tools, rules, row, path) } }
-        val named = fresh().flatMap { video -> video.people.map { it to video } }.groupBy({ it.first }, { it.second })
-        val heads = named.keys.filter { name -> index.person(personIdOf(name)) == null && personIdOf(name) !in known.heads && due(personIdOf(name)) }
-            .map { name -> PictureTask(personIdOf(name)) { headFor(tools, rules, name, named.getValue(name)) } }
+        val named = fresh().flatMap { video ->
+            video.people.map { Triple(personIdOf(it), it, false) to video } +
+                video.identifiedPeople.map { Triple(it.id, it.name, true) to video }
+        }.groupBy { it.first.first }
+        val heads = named.filterKeys { id -> index.person(id) == null && id !in known.heads && due(id) }
+            .map { (id, entries) ->
+                val name = entries.first().first.second
+                val identified = entries.any { it.first.third }
+                PictureTask(id) { headFor(tools, rules, name, entries.map { it.second }, identified) }
+            }
         return heads + posters
     }
 
@@ -185,10 +192,13 @@ class PictureWork internal constructor(
      * 先用自己片子里的：番号是本人单独主演的封面上最大的脸，欧美是自己片子里和 TPDB 照片最像的脸（要有认脸的模型）。
      * 都没有才用照片本身；也没有就不做，不猜。
      */
-    private suspend fun headFor(tools: PictureTools, rules: ImportRules, name: String, videos: List<FreshVideo>): ByteArray? {
-        val cover = videos.filter { it.kind == PersonKind.CODE && it.people == listOf(name) }
+    private suspend fun headFor(tools: PictureTools, rules: ImportRules, name: String, videos: List<FreshVideo>, identified: Boolean): ByteArray? {
+        val cover = videos.filter { it.kind == PersonKind.CODE &&
+            if (identified) it.people.isEmpty() && it.identifiedPeople.size == 1
+            else it.people == listOf(name) && it.identifiedPeople.isEmpty() }
             .mapNotNull { rules.javName(stemOf(it.row.name))?.code }.firstNotNullOfOrNull { code -> avbase.known(code)?.takeIf { it.actors.size == 1 }?.cover?.ifEmpty { null } }
         cover?.let { url -> tools.open(context.web.picture(url))?.using { it.head(rightHalf = true) } }?.let { return it }
+        if (identified) return null
         val image = photoOf(name) ?: return null
         return tools.open(context.web.picture(image))?.using { photo -> headLike(tools, photo, videos) ?: photo.head() }
     }

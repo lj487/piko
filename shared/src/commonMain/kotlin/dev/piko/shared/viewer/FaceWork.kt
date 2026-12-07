@@ -210,7 +210,7 @@ class FaceWork internal constructor(
 
     /** 电脑没认过、也不知道是谁的视频，新的在前。看过的不再看，没看成的过几天再试。 */
     private fun strangers(index: PeopleIndex, view: CatalogView, book: FaceBook): List<CatalogRow> {
-        val known = fresh().filter { it.people.isNotEmpty() }.mapTo(HashSet()) { it.row.id }
+        val known = fresh().filter { it.people.isNotEmpty() || it.identifiedPeople.isNotEmpty() }.mapTo(HashSet()) { it.row.id }
         return view.videos.filter { (row, path) ->
             row.hash.length == 40 && row.created.take(10) >= book.since && row.id !in known && index.withVideo(row.id) == null && personOfFolder(path) == null &&
                 seen.value[row.hash].let { it == null || (it.failed && context.now() - it.at > FACE_RETRY) }

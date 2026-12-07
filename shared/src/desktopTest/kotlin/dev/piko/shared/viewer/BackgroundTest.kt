@@ -40,6 +40,16 @@ class BackgroundTest {
     }
 
     @Test
+    fun `a submitted task holds the process before it can run`() = runBlocking {
+        val release = CompletableDeferred<Unit>()
+        val task = ViewerBusy.launch(this) { release.await() }
+        assertEquals(1, ViewerBusy.working.value)
+        release.complete(Unit)
+        task.join()
+        assertEquals(0, ViewerBusy.working.value)
+    }
+
+    @Test
     fun `the two new switches are kept and are off at first`() {
         assertEquals(false to false, ViewerChoices().let { it.notify to it.keepAlive })
         val back = parseChoices(choicesText(ViewerChoices(notify = true, keepAlive = true)))!!

@@ -54,7 +54,7 @@ class ViewerData(
     kept: PikoCacheStore,
     private val scope: CoroutineScope,
     private val client: () -> PikPakClient?,
-    repository: () -> PikoDriveRepository,
+    private val repository: () -> PikoDriveRepository,
     val lock: ViewerLock? = null,
     /** 查资料用的网络；没有就不做新视频、海报这些。 */
     web: ViewerWeb? = null,
@@ -70,11 +70,14 @@ class ViewerData(
     val notices: ViewerNotices? = null,
     /** 入口能不能后台保活。 */
     val canKeepAlive: Boolean = false,
+    publishPhoneIndex: Boolean = true,
 ) {
     /** 现在连着 Wi‑Fi。 */
     val onWifi: Boolean get() = tools?.onWifi == true
 
     private val opening = Mutex()
+    private val scan = LibraryScan(kept, now)
+    val libraryScan = scan.flow
 
     /** 从哪一页开始放的，那一页的视频和顺序；播放器照它接着放。 */
     @Volatile
@@ -86,14 +89,14 @@ class ViewerData(
     val people = PeopleStore(
         cache = cache,
         now = now,
-        load = { known -> loadPeople(signedIn(), repository(), known) },
+        load = { known -> loadPeople(signedIn(), repository(), known, preferFormal = !publishPhoneIndex || settings.flow.value.libraryScanHours > 0) },
         videos = { loadVideos(signedIn(), it) },
         files = { loadVideosById(signedIn(), it) },
         onProblem = { problems.note(it.code) },
     )
 
     /** 电脑不在时手机自己做的事。 */
-    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, files, scripts = scripts, onMoved = ::movedAway, onProblem = { problem -> problems.note(problem.code) }, tell = { title, body -> if (settings.flow.value.notify) notices?.say(title, body) }) }
+    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, files, scripts = scripts, onMoved = ::movedAway, onProblem = { problem -> problems.note(problem.code) }, tell = { title, body -> if (settings.flow.value.notify) notices?.say(title, body) }, publishPhoneIndex = publishPhoneIndex) }
 
     /** 在这台手机上移走、索引还没更新的视频。 */
     val gone = GoneVideos(kept, now)
@@ -113,6 +116,7 @@ class ViewerData(
     /** 换了账号，或应用刚打开。 */
     suspend fun open(account: String) = opening.withLock {
         settings.open(account)
+        scan.open(account)
         history.open(account)
         edits.open(account)
         gone.open(account)
@@ -121,12 +125,46 @@ class ViewerData(
         work?.open(account)
     }
 
+    fun scanLibraryNow() {
+        scope.launch(Dispatchers.Default) { scanLibrary(manual = true) }
+    }
+
+    internal suspend fun scanLibrary(manual: Boolean = false) = ViewerBusy.holding {
+        val drive = client() ?: return@holding
+        val work = work ?: return@holding
+        val owner = drive.account
+        open(owner)
+        if (client()?.account != owner) return@holding
+        scan.run(owner, settings.flow.value.libraryScanHours, manual) {
+            val previous = people.indexFor(owner)
+            val repo = repository()
+            people.open(owner, force = true) { known ->
+                check(repo.currentAccount == owner)
+                loadPeople(drive, repo, known, requireFormal = true).also {
+                    check(repo.currentAccount == owner)
+                }
+            }
+            val result = when (people.state.value.problem) {
+                LoadProblem.NO_INDEX, LoadProblem.BAD_INDEX, LoadProblem.NEWER_INDEX -> LibraryScanPhase.WAITING_INDEX
+                null -> work.scanCompleteTree(owner)
+                else -> LibraryScanPhase.FAILED
+            }
+            if (result == LibraryScanPhase.COMPLETED && client()?.account == owner) {
+                settings.reconcileFavourites(owner, previous, people.indexFor(owner))
+            }
+            result
+        }
+    }
+
     /** 索引有几 MB，读它、摆它都不占界面那条线。 */
     suspend fun refreshPeople(force: Boolean = false) = withContext(Dispatchers.Default) {
         val account = client()?.account ?: return@withContext
         open(account)
+        val previous = people.indexFor(account)
         people.open(account, force)
+        if (client()?.account != account) return@withContext
         val state = people.state.value
+        settings.reconcileFavourites(account, previous, state.index)
         state.index?.edits?.let { edits.settle(it) }
         state.plain?.takeIf { !it.fromFolders && state.checkedAt > 0 }?.let { gone.settle(it) }
         people.edited(edits.pending.value)
@@ -175,7 +213,7 @@ class ViewerData(
         people.open(account)
         val work = work ?: return@holding
         work.imports.tick()
-        work.refresh()
+        if (settings.flow.value.libraryScanHours > 0) scanLibrary() else work.refresh()
     }
 
     /** 充电、连着 Wi-Fi 时系统给的长一点的后台时间：海报、大头照、认脸。 */
@@ -221,7 +259,7 @@ class ViewerData(
      * 不随界面结束。
      */
     fun removeVideos(ids: List<String>, done: (Removal) -> Unit) {
-        scope.launch(Dispatchers.Default) { done(ViewerBusy.holding { remove(ids) }) }
+        ViewerBusy.launch(scope) { done(remove(ids)) }
     }
 
     internal suspend fun remove(ids: List<String>): Removal {

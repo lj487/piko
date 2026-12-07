@@ -10,27 +10,33 @@ import dev.piko.shared.viewer.imports.extOf
 /** 原版已经存着、会自己跟着变的全盘目录。 */
 interface TreeSource {
     /** 和网盘对一遍（[force] 时不管刚对过没有），返回现在是哪一版；还没列全、不是这个账号为 null。 */
-    suspend fun sync(account: String, force: Boolean): String?
+    suspend fun sync(account: String, force: Boolean, incrementalOnly: Boolean = false): String?
 
     /** 文件夹、视频和字幕。 */
-    fun rows(): List<CatalogRow>
+    fun rows(account: String): List<CatalogRow>?
 }
 
 /** 目录用「文件」页那一份（SQLite），不再自己存一份、同步一遍。 */
 class RepositoryTree(private val repository: () -> PikoDriveRepository) : TreeSource {
-    override suspend fun sync(account: String, force: Boolean): String? {
+    override suspend fun sync(account: String, force: Boolean, incrementalOnly: Boolean): String? {
         val repository = repository()
         val index = repository.driveTreeIndex
         // 第一次整个列要很久，不在这里等
         if (repository.currentAccount != account || !index.isPersistent || !index.isComplete) return null
-        val checked = repository.probeRemoteChanges(force = force)
-        if (force) checked.getOrThrow()
+        val checked = repository.probeRemoteChanges(force = force, incrementalOnly = incrementalOnly)
+        if (force && checked.getOrThrow() == PikoDriveRepository.CanaryProbeResult.DEFERRED) return null
         val now = repository.driveTreeIndex
         if (repository.currentAccount != account || !now.isComplete) return null
         return "${now.currentMutationSeq}-${now.flow.value.revision}"
     }
 
-    override fun rows(): List<CatalogRow> = catalogRows(repository().driveTreeIndex)
+    override fun rows(account: String): List<CatalogRow>? {
+        val repository = repository()
+        val index = repository.driveTreeIndex
+        if (repository.currentAccount != account || !index.isPersistent || !index.isComplete) return null
+        val rows = catalogRows(index)
+        return rows.takeIf { repository.currentAccount == account && repository.driveTreeIndex === index && index.isComplete }
+    }
 }
 
 internal fun catalogRows(index: DriveTreeIndex): List<CatalogRow> {

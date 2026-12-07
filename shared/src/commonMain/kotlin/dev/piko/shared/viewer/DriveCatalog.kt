@@ -79,15 +79,7 @@ class DriveCatalog(
 
     /** 最新的目录。[fresh] 以内核对过的不再去网盘；还没列过、又取不到时抛出来。 */
     suspend fun view(account: String, fresh: Long = FRESH): CatalogView = turn.withLock {
-        if (account != this.account) {
-            this.account = account
-            rows = null
-            since = ""
-            checkedAt = 0
-            read = false
-            treeVersion = null
-            treeRows = null
-        }
+        selectAccount(account)
         fromTree(account, fresh)?.let { return@withLock CatalogView(it) }
         if (!read) {
             read = true
@@ -109,12 +101,29 @@ class DriveCatalog(
         CatalogView(rows.orEmpty())
     }
 
-    private suspend fun fromTree(account: String, fresh: Long): Map<String, CatalogRow>? {
+    /** Scheduled scans wait for the app's existing complete directory snapshot. */
+    internal suspend fun completeTreeView(account: String): CatalogView? = turn.withLock {
+        selectAccount(account)
+        fromTree(account, fresh = 0, incrementalOnly = true)?.let(::CatalogView)
+    }
+
+    private fun selectAccount(account: String) {
+        if (account == this.account) return
+        this.account = account
+        rows = null
+        since = ""
+        checkedAt = 0
+        read = false
+        treeVersion = null
+        treeRows = null
+    }
+
+    private suspend fun fromTree(account: String, fresh: Long, incrementalOnly: Boolean = false): Map<String, CatalogRow>? {
         val source = tree ?: return null
-        val version = source.sync(account, force = fresh <= 0) ?: return null
-        treeRows?.takeIf { version == treeVersion }?.let { return it }
-        val found = withContext(Dispatchers.Default) { source.rows().associateBy { it.id } }
-        if (found.isEmpty()) return null
+        val version = source.sync(account, force = fresh <= 0, incrementalOnly = incrementalOnly) ?: return null
+        treeRows?.takeIf { version == treeVersion && (incrementalOnly || it.isNotEmpty()) }?.let { return it }
+        val found = withContext(Dispatchers.Default) { source.rows(account)?.associateBy { it.id } } ?: return null
+        if (found.isEmpty() && !incrementalOnly) return null
         treeRows = found
         treeVersion = version
         // 自己那份不用了，不占内存

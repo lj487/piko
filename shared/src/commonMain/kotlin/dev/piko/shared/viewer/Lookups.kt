@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -44,7 +45,17 @@ fun pictureAllowed(url: String): Boolean {
 }
 
 @Serializable
-data class CodeWork(val cover: String = "", val actors: List<String> = emptyList(), val at: Long = 0, val found: Boolean = false)
+data class AvbaseActor(val name: String, val talentId: String? = null)
+
+@Serializable
+data class CodeWork(
+    val cover: String = "",
+    val actors: List<String> = emptyList(),
+    val at: Long = 0,
+    val found: Boolean = false,
+    val cast: List<AvbaseActor>? = null,
+    val identityRetryAt: Long? = null,
+)
 
 /** avbase.net 上一个番号的主演和封面。结果存着，查不到的 7 天后再查。 */
 class Avbase(private val cache: PikoCacheStore, private val web: ViewerWeb, private val now: () -> Long, private val gap: Long = 1_000) {
@@ -59,9 +70,15 @@ class Avbase(private val cache: PikoCacheStore, private val web: ViewerWeb, priv
     suspend fun known(code: String): CodeWork? = turn.withLock { load()[code]?.takeIf { it.found || now() - it.at < RETRY } }
 
     /** 去查。连不上为 null，不记。 */
-    suspend fun work(code: String): CodeWork? {
-        known(code)?.let { return it }
+    suspend fun needsIdentity(code: String): Boolean = known(code)?.needsIdentity() == true
+
+    private fun CodeWork.needsIdentity(): Boolean = found && cast == null && actors.isNotEmpty() &&
+        (identityRetryAt?.let { now() - it >= RETRY } != false)
+
+    suspend fun work(code: String, refreshIdentity: Boolean = false): CodeWork? {
         return turn.withLock {
+            val cached = load()[code]?.takeIf { it.found || now() - it.at < RETRY }
+            if (cached != null && (!refreshIdentity || !cached.needsIdentity())) return@withLock cached
             val wait = gap - (now() - last)
             if (wait in 1..gap) delay(wait)
             last = now()
@@ -72,7 +89,8 @@ class Avbase(private val cache: PikoCacheStore, private val web: ViewerWeb, priv
             } catch (_: Exception) {
                 return@withLock null
             }
-            val made = parseWork(page, code)?.copy(at = now()) ?: CodeWork(at = now())
+            val made = parseWork(page, code)?.copy(at = now())
+                ?: cached?.copy(identityRetryAt = now()) ?: CodeWork(at = now())
             load()[code] = made
             try {
                 cache.write(FILE, Json.encodeToString(TABLE, load()))
@@ -106,18 +124,23 @@ class Avbase(private val cache: PikoCacheStore, private val web: ViewerWeb, priv
             val work = works.mapNotNull { it as? JsonObject }.firstOrNull { norm(it["work_id"].text()) == norm(code) } ?: return null
             val cover = (work["products"] as? JsonArray).orEmpty().map { (it as? JsonObject)?.get("image_url").text() }.firstOrNull { pictureAllowed(it) }.orEmpty()
             val seen = mutableSetOf<String>()
-            val actors = (work["actors"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.filter { actor ->
-                val id = ((actor["talent"] as? JsonObject)?.get("id") as? JsonPrimitive)?.content ?: (actor["id"] as? JsonPrimitive)?.content ?: actor["name"].text()
-                actor["name"].text().isNotBlank() && seen.add(id)
-            }.map { it["name"].text() }
-            return CodeWork(cover, actors, found = true)
+            val cast = (work["actors"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { actor ->
+                val name = actor["name"].text().trim()
+                if (name.isEmpty()) return@mapNotNull null
+                val talent = ((actor["talent"] as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotEmpty() && it.length <= 32 && it.all { digit -> digit in '0'..'9' } }
+                    ?.trimStart('0')?.ifEmpty { null }
+                val key = talent?.let { "talent:$it" } ?: "name:$name"
+                AvbaseActor(name, talent).takeIf { seen.add(key) }
+            }
+            return CodeWork(cover, cast.map { it.name }, found = true, cast = cast)
         }
     }
 }
 
 private fun JsonElement?.text(): String = (this as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
 
-class Performer(val name: String, val gender: String, val image: String)
+class Performer(val name: String, val gender: String, val image: String, val sourceId: String? = null)
 
 /**
  * 欧美片商的出演者：按文件指纹（oshash）查 ThePornDB。只发指纹；密钥由用户在手机上填，存在钥匙串。
@@ -129,7 +152,7 @@ class Tpdb(private val web: ViewerWeb, private val key: () -> String?) {
     /** 指纹 → 出演者。查不到、几个结果不一致的没有。 */
     suspend fun byHash(hashes: List<String>): Map<String, List<Performer>> {
         val secret = key()?.ifBlank { null } ?: return emptyMap()
-        val wanted = hashes.filter { Regex("[0-9a-f]{16}").matches(it) }.distinct().take(BATCH)
+        val wanted = hashes.filter(FINGERPRINT::matches).distinct().take(BATCH)
         if (wanted.isEmpty()) return emptyMap()
         val body = buildJsonObject {
             put("query", QUERY)
@@ -144,7 +167,7 @@ class Tpdb(private val web: ViewerWeb, private val key: () -> String?) {
         if (rows.size != wanted.size) return emptyMap()
         return wanted.zip(rows).mapNotNull { (hash, scenes) ->
             val casts = (scenes as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(::castOf) }.filter { it.isNotEmpty() }
-            casts.firstOrNull()?.takeIf { casts.map { cast -> cast.map { p -> p.name.lowercase() }.toSet() }.distinct().size == 1 }?.let { hash to it }
+            casts.firstOrNull()?.takeIf { casts.map { cast -> cast.map { p -> p.sourceId ?: p.name.lowercase() }.toSet() }.distinct().size == 1 }?.let { hash to it }
         }.toMap()
     }
 
@@ -152,17 +175,33 @@ class Tpdb(private val web: ViewerWeb, private val key: () -> String?) {
         val all = (scene["performers"] as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("performer") as? JsonObject) }.mapNotNull { who ->
             val name = who["name"].text().trim().ifEmpty { return@mapNotNull null }
             val image = (who["images"] as? JsonArray).orEmpty().map { (it as? JsonObject)?.get("url").text() }.firstOrNull { pictureAllowed(it) }.orEmpty()
-            Performer(name, who["gender"].text(), image)
+            Performer(name, who["gender"].text(), image, who["id"].text().takeIf { it.isNotBlank() })
         }
         return all.filter { it.gender != "MALE" }.ifEmpty { all }       // 有女演员或跨性别演员时不列男演员
     }
 
     companion object {
-        private const val URL = "https://theporndb.net/graphql"
+        internal const val HOST = "theporndb.net"
+        internal const val PATH = "/graphql"
+        internal const val URL = "https://$HOST$PATH"
         private const val BATCH = 40
+        private val FINGERPRINT = Regex("[0-9a-f]{16}")
         private const val QUERY = "query Q(\$f: [[FingerprintQueryInput!]!]!) { findScenesBySceneFingerprints(fingerprints: \$f) " +
-            "{ id title performers { as performer { name disambiguation gender images { url } } } } }"
+            "{ id title performers { as performer { id name disambiguation gender images { url } } } } }"
         const val CHUNK = 64 * 1024
+
+        internal fun isReadOnlyLookup(body: JsonObject?): Boolean {
+            if (body?.keys != setOf("query", "variables") || body["query"] != JsonPrimitive(QUERY)) return false
+            val variables = body["variables"] as? JsonObject ?: return false
+            if (variables.keys != setOf("f")) return false
+            val batches = variables["f"] as? JsonArray ?: return false
+            return batches.size in 1..BATCH && batches.all { batch ->
+                val item = (batch as? JsonArray)?.singleOrNull() as? JsonObject
+                val hash = item?.get("hash") as? JsonPrimitive
+                item?.keys == setOf("hash", "algorithm") && item["algorithm"] == JsonPrimitive("OSHASH") &&
+                    hash != null && hash.isString && FINGERPRINT.matches(hash.content)
+            }
+        }
 
         /** OpenSubtitles 的算法：大小 + 头尾各 64 KB 当 64 位小端整数相加。读不全为空串。 */
         fun oshash(size: Long, head: ByteArray, tail: ByteArray): String {

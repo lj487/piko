@@ -214,6 +214,7 @@ internal object FfmpegLayout {
     // AVStream
     const val STREAM_CODECPAR = 16L
     const val STREAM_TIME_BASE = 32L
+    const val STREAM_START_TIME = 40L
     const val STREAM_DISPOSITION = 64L
     const val STREAM_METADATA = 80L
     const val STREAM_SIZE = 88L
@@ -241,6 +242,8 @@ internal object FfmpegLayout {
     const val FRAME_NB_SAMPLES = 112L
     const val FRAME_FORMAT = 116L
     const val FRAME_PREFIX_SIZE = 120L
+    const val FRAME_PTS = 136L
+    const val FRAME_WITH_PTS_SIZE = 144L
 
     const val AV_SAMPLE_FMT_U8 = 0
     const val AV_SAMPLE_FMT_S16 = 1

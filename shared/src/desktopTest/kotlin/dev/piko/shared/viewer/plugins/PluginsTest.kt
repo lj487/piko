@@ -3,6 +3,8 @@ package dev.piko.shared.viewer.plugins
 import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.viewer.Person
 import dev.piko.shared.viewer.PersonKind
+import dev.piko.shared.viewer.imports.FakeCloud
+import dev.piko.shared.viewer.imports.ImportCloud
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,11 +17,51 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PluginsTest {
+    @Test
+    fun `failed upload leaves the original installed`() = runBlocking {
+        val cloud = FakeCloud()
+        val active = cloud.folder("/plugins")
+        val old = cloud.put("/plugins/settings.json")
+        assertFailsWith<IllegalStateException> {
+            replacePlugin(cloud, active, "settings.json", { error("should not archive") }) { error("upload failed") }
+        }
+        assertEquals(listOf(old), cloud.list(active).map { it.id })
+        assertTrue(cloud.calls.isEmpty())
+    }
+
+    @Test
+    fun `switch failure restores the old version and an acknowledged switch archives it`() = runBlocking {
+        val cloud = FakeCloud()
+        val active = cloud.folder("/plugins")
+        val archive = cloud.folder("/pending")
+        val old = cloud.put("/plugins/settings.json")
+        val staged = cloud.put("/plugins/staged.tmp")
+        cloud.fail = { it == "rename settings.json" }
+        assertFailsWith<IllegalStateException> {
+            replacePlugin(cloud, active, "settings.json", { archive }) { staged }
+        }
+        assertEquals(listOf(old), cloud.list(active).map { it.id })
+        assertEquals(listOf(staged), cloud.list(archive).map { it.id })
+
+        cloud.fail = { false }
+        val next = cloud.put("/plugins/next.tmp")
+        val lostResponse = object : ImportCloud by cloud {
+            override suspend fun rename(id: String, name: String) {
+                cloud.rename(id, name)
+                error("response dropped")
+            }
+        }
+        replacePlugin(lostResponse, active, "settings.json", { archive }) { next }
+        assertEquals(listOf(next), cloud.list(active).map { it.id })
+        assertEquals(setOf(staged, old), cloud.list(archive).map { it.id }.toSet())
+    }
+
     private class Memory : PikoCacheStore {
         val map = HashMap<String, String>()
         override suspend fun read(key: String): String? = map[key]

@@ -205,7 +205,8 @@ private fun List<Person>.with(edit: PeopleEdit): List<Person> {
 private fun List<Person>.joined(who: Person, into: Person): List<Person> = mapNotNull {
     when {
         it === who -> null
-        it === into -> it.changed(videoIds = (it.videoIds + who.videoIds).distinct(), kinds = it.kinds + who.kinds, latest = maxOf(it.latest, who.latest), also = (it.also + who.name + who.also).distinct())
+    it === into -> it.changed(videoIds = (it.videoIds + who.videoIds).distinct(), kinds = it.kinds + who.kinds, latest = maxOf(it.latest, who.latest),
+        also = (it.also + who.name + who.also).distinct(), sourceIds = it.sourceIds + who.sourceIds)
         else -> it
     }
 }

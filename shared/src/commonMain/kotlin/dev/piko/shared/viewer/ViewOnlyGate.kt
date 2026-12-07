@@ -1,6 +1,7 @@
 package dev.piko.shared.viewer
 
 import dev.piko.shared.viewer.plugins.PLUGIN_NAME
+import dev.piko.shared.viewer.plugins.PLUGIN_STAGE_NAME
 import dev.piko.shared.viewer.plugins.PLUGIN_MAX
 import dev.piko.shared.log.PikoLog
 import io.github.nihildigit.pikpak.PikPakDomain
@@ -168,7 +169,7 @@ class ViewOnlyGate {
 
     /** [block] 里只许往 [parentId]（`/_片库/插件`）传一个插件文件（`名字.js`、`名字.json`，1 MB 以内，名字、大小、指纹都对得上）。 */
     suspend fun <T> permittingPlugin(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
-        require(parentId.isNotBlank() && PLUGIN_NAME.matches(name) && size in 1..PLUGIN_MAX)
+        require(parentId.isNotBlank() && (PLUGIN_NAME.matches(name) || PLUGIN_STAGE_NAME.matches(name)) && size in 1..PLUGIN_MAX)
         return uploadPermit("plugin", parentId, name, size, hash, block)
     }
 
@@ -209,6 +210,7 @@ class ViewOnlyGate {
         path: String,
         hasQuery: Boolean,
         body: String?,
+        port: Int = 443,
     ): Boolean {
         // WebSocket 握手也是 GET，但它能往服务端送东西
         val scheme = protocol.lowercase()
@@ -221,10 +223,13 @@ class ViewOnlyGate {
         val cleanHost = host.lowercase()
         if (verb == POST && cleanHost in SIGN_IN_HOSTS && cleanPath in SIGN_IN_PATHS) return true
         if (verb == POST && cleanHost in CONFIG_HOSTS && cleanPath == CONFIG_PATH) return true
+        val request = Request(verb, cleanHost, cleanPath, hasQuery, body)
+        if (verb == POST && cleanHost == Tpdb.HOST && path == Tpdb.PATH) {
+            return port == 443 && !hasQuery && Tpdb.isReadOnlyLookup(request.json)
+        }
         val current = permit.value
         // 放开看片版的功能：它在做的时候不逐字核对，只拦删了回不来的和分享
         if (current != null && writes == ViewerWrites.LIBRARY && !lasting(cleanPath)) return true
-        val request = Request(verb, cleanHost, cleanPath, hasQuery, body)
         // 网盘接口的写操作都不带查询串；送内容的那一台带
         val allowed = !(hasQuery && cleanHost in DRIVE_HOSTS) && current?.allows?.invoke(request) == true
         if (!allowed) note(current, request)
@@ -303,17 +308,19 @@ fun HttpClientConfig<*>.installViewOnlyGate(gate: ViewOnlyGate) {
         createClientPlugin("PikoViewOnlyGate") {
             on(Send) { request ->
                 val content = request.body
+                val url = request.url.build()
                 val allowed = gate.allows(
                     method = request.method.value,
-                    protocol = request.url.protocol.name,
-                    host = request.url.host,
-                    path = request.url.build().encodedPath,
-                    hasQuery = request.url.build().encodedQuery.isNotEmpty(),
+                    protocol = url.protocol.name,
+                    host = url.host,
+                    path = url.encodedPath,
+                    hasQuery = url.encodedQuery.isNotEmpty(),
                     body = when (content) {
                         is OutgoingContent.ByteArrayContent -> content.bytes().decodeToString()
                         is String -> content
                         else -> null
                     },
+                    port = url.port,
                 )
                 if (!allowed) throw ViewOnlyException()
                 proceed(request)

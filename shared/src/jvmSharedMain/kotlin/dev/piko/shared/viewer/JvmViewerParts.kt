@@ -60,6 +60,7 @@ class JvmViewerWeb<T : HttpClientEngineConfig>(engine: HttpClientEngineFactory<T
     }
 
     override suspend fun ask(url: String, key: String, body: String): String {
+        require(url == Tpdb.URL)
         val response = keyed.post(url) {
             header("ApiKey", key)
             header("Content-Type", "application/json")

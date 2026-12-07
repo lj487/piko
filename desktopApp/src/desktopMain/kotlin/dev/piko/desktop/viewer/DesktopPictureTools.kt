@@ -1,7 +1,7 @@
 package dev.piko.desktop.viewer
 
 import dev.piko.desktop.media.Ffmpeg
-import dev.piko.desktop.media.grabFrame
+import dev.piko.desktop.media.VideoFrameSession
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.media.RandomAccessMediaSource
 import dev.piko.shared.viewer.FaceBox
@@ -13,6 +13,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -41,7 +43,19 @@ internal class DesktopPictureTools(
 
     override val resting: Boolean get() = DesktopPower.resting()
 
-    private val sources = ConcurrentHashMap<String, RandomAccessMediaSource>()
+    private class OpenVideo(val source: RandomAccessMediaSource) {
+        val lock = Mutex()
+        var decoder: VideoFrameSession? = null
+        var closed = false
+
+        fun resetDecoder() {
+            val open = decoder
+            decoder = null
+            open?.close()
+        }
+    }
+
+    private val sources = ConcurrentHashMap<String, OpenVideo>()
 
     override suspend fun <T> opened(fileId: String, direct: suspend () -> String?, block: suspend (url: String) -> T): T? {
         val source = try {
@@ -54,28 +68,44 @@ internal class DesktopPictureTools(
         } ?: return null
         // 给共用代码的“地址”只是个记号，取画面时凭它找回这个读法
         val token = "piko-frames:" + UUID.randomUUID()
-        sources[token] = source
+        val video = OpenVideo(source)
+        sources[token] = video
         try {
             return block(token)
         } finally {
             sources.remove(token)
-            runCatching { source.close() }
+            withContext(NonCancellable + Dispatchers.IO) {
+                video.lock.withLock {
+                    video.closed = true
+                    try {
+                        runCatching { video.resetDecoder() }
+                    } finally {
+                        runCatching { source.close() }
+                    }
+                }
+            }
         }
     }
 
     override suspend fun frame(url: String, fraction: Double): Picture? = withContext(Dispatchers.IO) {
-        val source = sources[url] ?: return@withContext null
-        val job = Job(coroutineContext[Job])
-        try {
-            val frame = grabFrame(Ffmpeg.bundled(), source, fraction, MAX_SIDE, job) ?: return@withContext null
-            DesktopPicture(skiaImageOf(frame.width, frame.height, frame.rgb), ::facesOf)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            PikoLog.w(TAG, "Frame failed: ${e::class.simpleName}")
-            null
-        } finally {
-            job.cancel()
+        val video = sources[url] ?: return@withContext null
+        video.lock.withLock {
+            if (video.closed) return@withLock null
+            val job = SupervisorJob(coroutineContext[Job])
+            try {
+                val decoder = video.decoder ?: VideoFrameSession(Ffmpeg.bundled(), video.source, job).also { video.decoder = it }
+                val frame = decoder.frame(fraction, MAX_SIDE, job) ?: return@withLock null
+                DesktopPicture(skiaImageOf(frame.width, frame.height, frame.rgb), ::facesOf)
+            } catch (e: CancellationException) {
+                runCatching { video.resetDecoder() }
+                throw e
+            } catch (e: Throwable) {
+                runCatching { video.resetDecoder() }
+                PikoLog.w(TAG, "Frame failed: ${e::class.simpleName}")
+                null
+            } finally {
+                job.cancel()
+            }
         }
     }
 

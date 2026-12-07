@@ -289,6 +289,10 @@ class ViewOnlyGateTest {
         assertEquals("pending", moved.folderId)
         assertEquals(setOf("s1", "s3"), moved.companions.toSet())
         assertEquals(setOf("subs"), moved.companionFolders)
+        val change = moved.asDriveChange()
+        assertEquals(setOf("v1", "s1", "s3"), change.ids.toSet())
+        assertEquals(setOf("p1", "subs", "pending"), change.folders)
+        assertEquals("pending", change.to)
         assertEquals(1, cloud.writes.size)
         assertTrue(cloud.writes.single().startsWith("POST /drive/v1/files:batchMove"), cloud.writes.single())
         assertTrue("\"parent_id\":\"pending\"" in cloud.writes.single(), cloud.writes.single())
@@ -466,8 +470,13 @@ class ViewOnlyGateTest {
             assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(parent = "lib")))
             assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(size = "121")))
         }
+        val staged = "piko-plugin-${"a".repeat(32)}.tmp"
+        gate.permittingPlugin("plugins", staged, 120, "H") {
+            assertTrue(gate.ask("POST", drive, "/drive/v1/files", body(file = staged)))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files", body(file = staged, parent = "lib")))
+        }
         assertFalse(gate.ask("POST", drive, "/drive/v1/files", body()), "做完就不放了")
-        for (bad in listOf("sort.exe", "a/b.js", "..\\x.js", "x".repeat(81) + ".js")) {
+        for (bad in listOf("sort.exe", "sort.tmp", "a/b.js", "..\\x.js", "x".repeat(81) + ".js")) {
             assertFailsWith<IllegalArgumentException>(bad) { gate.permittingPlugin("plugins", bad, 1, "H") {} }
         }
         assertFailsWith<IllegalArgumentException> { gate.permittingPlugin("plugins", "big.js", 2_000_000, "H") {} }

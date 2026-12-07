@@ -512,7 +512,7 @@ class DriveChangeJournal internal constructor(
                                     val folderTrash = change.trashByFolder[folderId].orEmpty()
                                     if (folderTrash.isNotEmpty()) {
                                         access.trash(folderTrash)
-                                            .onSuccess { access.publish(DriveChange.Trashed(folderTrash, setOf(folderId))) }
+                                            .onSuccess { access.publish(it?.asDriveChange() ?: DriveChange.Trashed(folderTrash, setOf(folderId))) }
                                             .getOrThrow()
                                     }
                                 }
@@ -532,7 +532,7 @@ class DriveChangeJournal internal constructor(
                 if (legacyTrash.isNotEmpty() && (standaloneReverts.isNotEmpty() || change.ledgerRevertOps.isNotEmpty())) {
                     val parentHint = standaloneReverts.keys.ifEmpty { null }
                     access.trash(legacyTrash)
-                        .onSuccess { access.publish(DriveChange.Trashed(legacyTrash, parentHint)) }
+                        .onSuccess { access.publish(it?.asDriveChange() ?: DriveChange.Trashed(legacyTrash, parentHint)) }
                         .getOrThrow()
                 }
             }

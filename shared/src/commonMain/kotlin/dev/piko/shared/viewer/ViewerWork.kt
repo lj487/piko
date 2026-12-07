@@ -5,11 +5,14 @@ import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.viewer.faces.FaceKit
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.viewer.imports.ImportFolders
+import dev.piko.shared.viewer.imports.ImportProblem
+import dev.piko.shared.viewer.imports.PikPakImportCloud
 import dev.piko.shared.viewer.imports.stemOf
 import dev.piko.shared.viewer.plugins.ClassifyItem
 import dev.piko.shared.viewer.plugins.PLUGIN_FOLDER
 import dev.piko.shared.viewer.plugins.pluginProblem
 import dev.piko.shared.viewer.plugins.readPluginFile
+import dev.piko.shared.viewer.plugins.replacePlugin
 import dev.piko.shared.viewer.plugins.PluginAction
 import dev.piko.shared.viewer.plugins.PluginHooks
 import dev.piko.shared.viewer.plugins.PluginKind
@@ -26,6 +29,7 @@ import dev.piko.shared.viewer.imports.JobState
 import dev.piko.shared.viewer.imports.ImportRules
 import dev.piko.shared.viewer.imports.RuleData
 import io.github.nihildigit.pikpak.PikPakClient
+import io.github.nihildigit.pikpak.TaskPhase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +45,8 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlin.concurrent.Volatile
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 /** 手机上放 TPDB 密钥的地方，由入口用钥匙串实现。 */
 interface ViewerSecrets {
@@ -58,7 +64,7 @@ interface ViewerFiles {
 }
 
 @Serializable
-private data class SavedPerformer(val name: String, val gender: String = "", val image: String = "")
+private data class SavedPerformer(val name: String, val gender: String = "", val image: String = "", val sourceId: String? = null)
 
 @Serializable
 private data class SavedCast(val at: Long, val cast: List<SavedPerformer> = emptyList())
@@ -88,6 +94,7 @@ class ViewerWork(
     onProblem: (LoadProblem) -> Unit,
     /** 做完了说一声：标题、内容。开不开由设置管。 */
     private val tell: (String, String) -> Unit = { _, _ -> },
+    publishPhoneIndex: Boolean = true,
 ) {
     private val cacheStore = cache
     private val turn = Mutex()
@@ -136,7 +143,7 @@ class ViewerWork(
             faces.open(account, again = upgraded)
             warm.open(account)
             plugins.open(account)
-            phoneIndex.open(account)
+            phoneIndex?.open(account)
         }
     }
 
@@ -178,9 +185,9 @@ class ViewerWork(
 
     /** 不随界面结束：提交到一半、整理到一半，关了面板、换了页也接着做。 */
     fun detached(block: suspend () -> Unit) {
-        context.scope.launch(Dispatchers.Default) {
+        ViewerBusy.launch(context.scope) {
             try {
-                ViewerBusy.holding { block() }
+                block()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -192,24 +199,29 @@ class ViewerWork(
     // ---- 新视频进人物 ----
 
     /** 看有没有新来的视频，先用已经知道的显示，再去查不知道的。出错只记一笔：没有它人物照样能看。 */
-    suspend fun refresh(atOnce: Boolean = false) {
-        val owner = context.owner ?: return
+    private val peopleRefresh = Mutex()
+
+    internal suspend fun scanCompleteTree(owner: String): LibraryScanPhase = peopleRefresh.withLock {
+        if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
+        val index = indexedPeople() ?: return@withLock LibraryScanPhase.WAITING_INDEX
+        val view = catalog.completeTreeView(owner) ?: return@withLock LibraryScanPhase.WAITING_DIRECTORY
+        if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
+        refreshCast(owner, index, view)
+        if (context.owner == owner) LibraryScanPhase.COMPLETED else LibraryScanPhase.FAILED
+    }
+
+    private fun indexedPeople(): PeopleIndex? = context.people.state.value.let { state ->
+        state.plain?.takeIf { state.fileName.isNotBlank() && !it.fromFolders }
+    }
+
+    suspend fun refresh(atOnce: Boolean = false) = peopleRefresh.withLock {
+        val owner = context.owner ?: return@withLock
         plugins.refresh()
         try {
-            val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
+            val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return@withLock
             // 刚放好文件的要马上看到，不用刚列过的目录
             val view = if (atOnce) catalog.view(owner, fresh = 0) else catalog.view(owner)
-            val rules = context.rules()?.let(context::bookOf)
-            show(index, view, rules)
-            if (rules == null) return
-            var learned = false
-            for (code in unknownCodes(fresh, rules).filter { avbase.known(it) == null }.take(LOOKUPS)) {
-                val work = avbase.work(code) ?: break
-                learned = learned || work.found
-            }
-            learned = askTpdb() || learned
-            if (learned) show(index, view, rules)
-            publish(index)
+            if (context.owner == owner) refreshCast(owner, index, view)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -217,14 +229,40 @@ class ViewerWork(
         }
     }
 
+    private suspend fun refreshCast(owner: String, index: PeopleIndex, view: CatalogView) {
+        val rules = context.rules()?.let(context::bookOf)
+        if (context.owner != owner) return
+        show(owner, index, view, rules)
+        if (rules == null) return
+        val historical = historicalAvbaseCodes(context.people.grown() ?: index, view, rules)
+        val candidates = historical + unknownCodes(fresh, rules) + fresh.mapNotNull {
+            if (it.path.startsWith("/日本番号/")) rules.javName(stemOf(it.row.name))?.code else null
+        }
+        var learned = false
+        var lookedUp = 0
+        for (code in candidates.distinct()) {
+            if (context.owner != owner) return
+            if (avbase.known(code) != null && !avbase.needsIdentity(code)) continue
+            if (lookedUp++ == LOOKUPS) break
+            val result = avbase.work(code, refreshIdentity = true) ?: break
+            learned = result.found || learned
+        }
+        if (context.owner != owner) return
+        learned = askTpdb() || learned
+        if (context.owner != owner) return
+        if (learned) show(owner, index, view, rules)
+        publish(index)
+    }
+
     /** 电脑长期不开时把手机整理好的写回网盘（见 PhoneIndex.kt）；不挡着别的，出错只记一笔。 */
-    private val phoneIndex = PhoneIndexWriter(context)
+    private val phoneIndex = if (publishPhoneIndex) PhoneIndexWriter(context) else null
 
     private fun publish(plain: PeopleIndex) {
+        val writer = phoneIndex ?: return
         context.scope.launch(Dispatchers.Default) {
             try {
                 val grown = context.people.grown() ?: return@launch
-                ViewerBusy.holding { phoneIndex.maybe(plain, grown, context.people.baseText()) }
+                ViewerBusy.holding { writer.maybe(plain, grown, context.people.baseText()) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -244,22 +282,37 @@ class ViewerWork(
     /** 没整理的视频在哪个文件夹；不知道为空串。 */
     fun unsortedPath(id: String): String = unsortedPaths[id].orEmpty()
 
-    private suspend fun show(index: PeopleIndex, view: CatalogView, rules: ImportRules?) {
+    private suspend fun show(owner: String, index: PeopleIndex, view: CatalogView, rules: ImportRules?) {
         val loose = view.unsorted(daysAgo(context.now(), ViewerTuning.config.unsortedDays))
         unsortedPaths = loose.associate { it.id to view.pathOf(it.parent).orEmpty() }
         unsortedRows.value = loose
         val codes = mutableMapOf<String, List<String>>()
+        val casts = mutableMapOf<String, List<AvbaseActor>>()
         if (rules != null) {
             for (code in context.infoIn(view, rules).values.mapNotNull { it?.code }) {
-                if (code !in codes) avbase.known(code)?.takeIf { it.found }?.let { work -> codes[code] = work.actors.map { rules.data.names[it] ?: it } }
+                if (code !in codes) avbase.known(code)?.takeIf { it.found }?.let { work ->
+                    codes[code] = work.actors
+                    casts[code] = work.cast.orEmpty()
+                }
             }
         }
         val known = loadCasts()
-        fresh = freshVideos(index, view, rules, { codes[it] }, { row -> known[row.hash]?.cast?.map { it.name }?.ifEmpty { null } }, assigned = classified(index, view, rules))
+        val assigned = classified(index, view, rules)
+        fun scan(base: PeopleIndex) = scanFreshPeople(base, view, rules, { codes[it] },
+            { row -> known[row.hash]?.cast?.map { it.name }?.ifEmpty { null } }, assigned,
+            identifiedWesternOf = { row ->
+                known[row.hash]?.cast.orEmpty().mapNotNull { p -> p.sourceId?.let { p.name to "tpdb:$it" } }
+            }) { casts[it].orEmpty() }
+        val (reconciled, videos) = scan(index)
+        fresh = videos
         val dress = pictures.dressing(index, view)
-        val found = fresh
         val recognised = view.videos.mapNotNull { (row, _) -> faces.recognised(row.hash).takeIf { it.isNotEmpty() }?.let { row to it } }
-        context.people.grow { plain -> dress(plain.present(view).growing(found).recognised(recognised)) }
+        if (context.owner != owner) return
+        context.people.grow(owner) { plain ->
+            val (base, found) = if (plain === index) FreshPeopleScan(reconciled, videos) else scan(plain)
+            val grown = base.growing(found)
+            dress(PersonNames(base, rules?.data).applyConfirmedDisplay(grown).present(view).recognised(recognised))
+        }
     }
 
     /** 插件说的新视频归给谁；没有插件管这个为空。 */
@@ -291,43 +344,65 @@ class ViewerWork(
         return done
     }
 
-    /** 从手机的“文件”里挑插件文件（.js、.json，可以多选）传到 /_片库/插件；同名的旧文件移到待删除。返回说给人听的话；没挑为 null。 */
+    private val pluginImports = Mutex()
+
+    /** 从“文件”里导入插件。新版完整后替换同名旧版，没挑为 null。 */
     suspend fun importPlugins(): String? {
         val picker = picker ?: return null
         val picked = picker.pick()
         if (picked.isEmpty()) return null
-        try {
-            val cloud = context.importCloud() ?: return "没登录"
-            val folders = ImportFolders(cloud)
-            val folder = folders.ensure("/$LIBRARY_FOLDER/$PLUGIN_FOLDER")
-            val done = mutableListOf<String>()
-            val wrong = mutableListOf<String>()
-            for (path in picked) {
-                val name = kotlinx.io.files.Path(path).name
-                val bytes = runCatching { readPluginFile(path) }.getOrNull()
-                val why = pluginProblem(name, bytes)
-                if (why != null || bytes == null) {
-                    wrong += "$name（${why ?: "读不出来"}）"
-                    continue
-                }
-                val old = cloud.list(folder).filter { !it.isFolder && it.name == name }.map { it.id }
-                if (old.isNotEmpty()) cloud.move(old, folders.ensure(PLUGIN_PENDING))
-                context.gate().permittingPlugin(folder, name, bytes.size.toLong(), gcidOf(bytes)) { context.repository().uploadBytes(folder, name, bytes).getOrThrow() }
-                done += name
+        return try {
+            ViewerBusy.holding {
+                withContext(Dispatchers.Default) { pluginImports.withLock { importPickedPlugins(picked) } }
             }
-            plugins.refresh(force = true)
-            PikoLog.i("ViewerPlugins", "Imported ${done.size}, refused ${wrong.size}")
-            return listOfNotNull(
-                if (done.isEmpty()) null else "导入了 ${done.size} 个：${done.joinToString("、")}" + if (done.any { pluginKind(it) == PluginKind.SCRIPT }) "；脚本要在列表里打开才跑" else "",
-                if (wrong.isEmpty()) null else "没导入：${wrong.joinToString("、")}",
-            ).joinToString("\n")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return context.reason(e)
+            context.reason(e)
         } finally {
             picker.drop(picked)
         }
+    }
+
+    @OptIn(ExperimentalUuidApi::class)
+    private suspend fun importPickedPlugins(picked: List<String>): String {
+        val drive = context.drive()
+        val access = context.repository().writeAccess(drive.account) ?: return "没登录"
+        val gate = context.gate()
+        val cloud = PikPakImportCloud(drive, gate)
+        val folders = ImportFolders(cloud)
+        val folder = folders.ensure("/$LIBRARY_FOLDER/$PLUGIN_FOLDER")
+        val done = mutableListOf<String>()
+        val wrong = mutableListOf<String>()
+        for (path in picked) {
+            val name = kotlinx.io.files.Path(path).name
+            val bytes = runCatching { readPluginFile(path) }.getOrNull()
+            val why = pluginProblem(name, bytes)
+            if (why != null || bytes == null) {
+                wrong += "$name（${why ?: "读不出来"}）"
+                continue
+            }
+            replacePlugin(cloud, folder, name, archive = { folders.ensure(PLUGIN_PENDING) }) {
+                val stagedName = "piko-plugin-${Uuid.random().toHexString()}.tmp"
+                val size = bytes.size.toLong()
+                val hash = gcidOf(bytes)
+                val id = gate.permittingPlugin(folder, stagedName, size, hash) {
+                    access.uploadSmallFile(folder, stagedName, bytes).getOrThrow()
+                }
+                val uploaded = access.detail(id).getOrThrow()
+                if (uploaded.trashed || uploaded.parentId != folder || uploaded.name != stagedName ||
+                    uploaded.phase != TaskPhase.COMPLETE || uploaded.sizeBytes != size || !uploaded.hash.equals(hash, ignoreCase = true)
+                ) throw ImportProblem("插件上传后校验失败：$name")
+                id
+            }
+            done += name
+        }
+        plugins.refresh(force = true)
+        PikoLog.i("ViewerPlugins", "Imported ${done.size}, refused ${wrong.size}")
+        return listOfNotNull(
+            if (done.isEmpty()) null else "导入了 ${done.size} 个：${done.joinToString("、")}" + if (done.any { pluginKind(it) == PluginKind.SCRIPT }) "；脚本要在列表里打开才跑" else "",
+            if (wrong.isEmpty()) null else "没导入：${wrong.joinToString("、")}",
+        ).joinToString("\n")
     }
 
     private suspend fun loadCasts(): Map<String, SavedCast> = castLock.withLock {
@@ -344,7 +419,7 @@ class ViewerWork(
         if (prints.isEmpty()) return false
         val found = tpdb.byHash(prints.values.toList())
         castLock.withLock {
-            val next = casts.orEmpty() + prints.map { (hash, print) -> hash to SavedCast(context.now(), found[print].orEmpty().map { SavedPerformer(it.name, it.gender, it.image) }) }
+            val next = casts.orEmpty() + prints.map { (hash, print) -> hash to SavedCast(context.now(), found[print].orEmpty().map { SavedPerformer(it.name, it.gender, it.image, it.sourceId) }) }
             casts = next
             cacheStore.write(CASTS, JSON.encodeToString(CAST_TABLE, next))
         }

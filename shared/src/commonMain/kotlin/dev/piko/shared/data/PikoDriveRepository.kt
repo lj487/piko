@@ -265,7 +265,7 @@ open class PikoDriveRepository(
         val manifestsTotal: Int = 0,
     )
 
-    enum class CanaryProbeResult { UNCHANGED, INCREMENTAL_PATCH, FULL_REBUILD }
+    enum class CanaryProbeResult { UNCHANGED, INCREMENTAL_PATCH, FULL_REBUILD, DEFERRED }
 
     internal class SyncFolderCache {
         private data class CachedListing(val folderId: String, val entries: List<FileStat>, val fetchedAt: TimeMark)
@@ -423,6 +423,8 @@ open class PikoDriveRepository(
     override suspend fun getTransferQuota(maxAge: Duration): Result<TransferQuota> = mutationExecutor.getTransferQuota(maxAge)
     override suspend fun originalImageUrl(fileId: String): String? = mutationExecutor.originalImageUrl(fileId)
     override suspend fun uploadBytes(parentId: String, name: String, bytes: ByteArray): Result<String> = mutationExecutor.uploadBytes(parentId, name, bytes)
+    internal suspend fun uploadSmallFile(client: PikPakClient, parentId: String, name: String, bytes: ByteArray): String =
+        mutationExecutor.uploadBytes(client, parentId, name, bytes)
     override suspend fun readBytes(fileId: String): Result<ByteArray> = mutationExecutor.readBytes(fileId)
     override suspend fun folderNamed(parentId: String, name: String): Result<String> = mutationExecutor.folderNamed(parentId, name)
     override suspend fun sampleCid(fileId: String): Result<String> = mutationExecutor.sampleCid(fileId)
@@ -443,8 +445,8 @@ open class PikoDriveRepository(
     override suspend fun warmDriveTree(): Result<Unit> = indexCoordinator.warmDriveTree()
     override fun requestTreeRebuild() = indexCoordinator.requestTreeRebuild()
     override fun onRootPullRefresh() = indexCoordinator.onRootPullRefresh()
-    suspend fun probeRemoteChanges(asked: PikPakClient = client, force: Boolean = false): Result<CanaryProbeResult> =
-        indexCoordinator.probeRemoteChanges(asked, force)
+    suspend fun probeRemoteChanges(asked: PikPakClient = client, force: Boolean = false, incrementalOnly: Boolean = false): Result<CanaryProbeResult> =
+        indexCoordinator.probeRemoteChanges(asked, force, incrementalOnly)
     override fun searchRecursive(query: String, parentId: String): Flow<SearchHit> = librarySource.searchRecursive(query, parentId)
     override fun searchLocalFolders(query: String, limit: Int): Flow<FolderSearchSnapshot> = librarySource.searchLocalFolders(query, limit)
 

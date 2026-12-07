@@ -33,6 +33,7 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
         _active.update { it + (id to command) }
         val distinctIds = command.ids.distinct()
         val parts = distinctIds.chunked(if (command is FileWriteCommand.Star) 100 else 500)
+        val pendingDelete = command is FileWriteCommand.Trash && ViewerMode.active
         val parentById = if (command is FileWriteCommand.CreateFolder || command is FileWriteCommand.Restore) {
             emptyMap()
         } else {
@@ -47,10 +48,11 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
             is FileWriteCommand.Star -> DriveChange.Starred(ids, command.starred, ids.mapNotNullTo(HashSet(), parentById::get))
             else -> error("Creation has no existing entity")
         }
-        val writes = repository.beginOptimisticWrites(account, parts.map(::change))
+        // 待删除的目标目录要到云端确认，不能将这批文件提前投影为回收站条目。
+        val writes = if (pendingDelete) emptyList() else repository.beginOptimisticWrites(account, parts.map(::change))
         val settled = BooleanArray(writes.size)
-        val succeededParts = BooleanArray(writes.size)
-        val baselines = arrayOfNulls<Map<String, FileBefore>>(writes.size)
+        val succeededParts = BooleanArray(parts.size)
+        val baselines = arrayOfNulls<Map<String, FileBefore>>(parts.size)
         fun settleRemaining(useRecordedOutcomes: Boolean) {
             val remainingWrites = ArrayList<dev.piko.shared.data.OptimisticWrites.Write>()
             val remainingOutcomes = ArrayList<Boolean>()
@@ -84,9 +86,9 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
                     val permits = Semaphore(8)
                     coroutineScope {
                         parts.mapIndexed { index, ids -> async {
-                            val write = writes[index]
+                            val write = writes.getOrNull(index)
                             try {
-                                write.awaitTurn()
+                                write?.awaitTurn()
                                 val before = if (command is FileWriteCommand.Rename || command is FileWriteCommand.Move) {
                                     ids.associateWith { key ->
                                         repository.knownConfirmedFile(key)?.let { FileBefore(it.name, it.parentId) }
@@ -98,7 +100,9 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
                                     when (command) {
                                         is FileWriteCommand.Rename -> access.rename(command.id, command.name)
                                         is FileWriteCommand.Move -> access.move(ids, command.target.id, awaitCompletion = false)
-                                        is FileWriteCommand.Trash -> access.trash(ids, awaitCompletion = false)
+                                        is FileWriteCommand.Trash -> access.trash(ids, awaitCompletion = false).map { moved ->
+                                            moved?.let { access.publish(it.asDriveChange()) }
+                                        }
                                         is FileWriteCommand.Restore -> access.restore(ids, awaitCompletion = false)
                                         is FileWriteCommand.Delete -> access.delete(ids, awaitCompletion = false)
                                         is FileWriteCommand.Star -> access.star(ids, command.starred)
@@ -110,7 +114,7 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
                                 val verified = if (response.isSuccess) {
                                     false
                                 } else {
-                                    !definiteRefusal(response.exceptionOrNull()) && verifyMutation(command, ids, access, id)
+                                    !pendingDelete && !definiteRefusal(response.exceptionOrNull()) && verifyMutation(command, ids, access, id)
                                 }
                                 if (!response.isSuccess) {
                                     if (verified) {
@@ -150,7 +154,7 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
                         DriveChangeJournal.Change.Rename(listOf(DriveChangeJournal.Renamed(command.id, it.name, command.name)), command.title)
                     }
                     // 看片版不能移回去，不给撤销
-                    is FileWriteCommand.Trash -> confirmed.takeIf { it.isNotEmpty() && !ViewerMode.active }?.let { DriveChangeJournal.Change.Trash(it.toList(), command.title) }
+                    is FileWriteCommand.Trash -> confirmed.takeIf { it.isNotEmpty() && !pendingDelete }?.let { DriveChangeJournal.Change.Trash(it.toList(), command.title) }
                     else -> null
                 }
                 inverse?.let { access.recordChange(it); undoIds += it.id }

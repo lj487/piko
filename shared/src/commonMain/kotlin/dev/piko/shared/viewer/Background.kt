@@ -2,10 +2,15 @@ package dev.piko.shared.viewer
 
 import dev.piko.shared.viewer.imports.ImportJob
 import dev.piko.shared.viewer.imports.JobState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 /**
  * 正在做、不想做一半就停的活：提交和整理导入、查重的移动、删除、做海报、认脸。
@@ -16,6 +21,15 @@ object ViewerBusy {
 
     /** 有几样在做。 */
     val working: StateFlow<Int> = count.asStateFlow()
+
+    /** 先登记，再交给后台线程，避免提交任务后立即关窗时看见空闲。 */
+    internal fun launch(scope: CoroutineScope, block: suspend () -> Unit) =
+        scope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            holding {
+                yield()
+                block()
+            }
+        }
 
     suspend fun <T> holding(block: suspend () -> T): T {
         count.update { it + 1 }

@@ -10,7 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -49,13 +48,12 @@ internal class MoveQueue(
 
     fun add(jobs: List<MoveJob>) {
         if (jobs.isEmpty()) return
-        scope.launch(Dispatchers.Default) {
+        ViewerBusy.launch(scope) {
             val mine = lock.withLock {
                 waiting += jobs
                 !running.also { running = true }
             }
-            if (!mine) return@launch
-            ViewerBusy.holding { drain() }
+            if (mine) drain()
         }
     }
 
@@ -89,7 +87,7 @@ internal class MoveQueue(
             choose(plans, seen)
             val sent = send(drive, plans)
             lock.withLock { leaving += plans.flatMap { plan -> plan.going.map { it.row.id } } }
-            scope.launch(Dispatchers.Default) { ViewerBusy.holding { finish(drive, plans, sent) } }
+            ViewerBusy.launch(scope) { finish(drive, plans, sent) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

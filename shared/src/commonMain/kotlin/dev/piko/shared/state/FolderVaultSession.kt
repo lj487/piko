@@ -1091,7 +1091,7 @@ private class BoundDriveFolderVaultOperations(
         if (permanently) {
             access.delete(ids).onSuccess { access.publish(DriveChange.Deleted(ids, emptySet())) }.getOrThrow()
         } else {
-            access.trash(ids).onSuccess { access.publish(DriveChange.Trashed(ids, null)) }.getOrThrow()
+            access.trash(ids).onSuccess { access.publish(it?.asDriveChange() ?: DriveChange.Trashed(ids, null)) }.getOrThrow()
         }
     }
     override fun record(change: DriveChangeJournal.Change.Vault) = access.recordChange(change)

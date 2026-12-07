@@ -17,7 +17,7 @@ class ViewerEntryTest {
         for (later in listOf("DesktopSettingsStore()", "createServices(settings, preferences)", "DesktopPikoPlatform(settings")) {
             assertTrue(main.indexOf(later) > gate, later)
         }
-        assertEquals(1, Regex("PikoClientManager\\(\\n").findAll(main).count())
+        assertEquals(1, Regex("PikoClientManager\\(\\R").findAll(main).count())
         assertTrue("gated = createJvmGatedClients(" in main)
         assertTrue("startViewerData(" in main)
         assertEquals(0, File("src/desktopMain").walk().filter { it.extension == "kt" }.sumOf { Regex("PikPakClient\\(").findAll(it.readText()).count() })

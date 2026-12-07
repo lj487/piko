@@ -113,15 +113,15 @@ class CatalogTest {
         val synced = mutableListOf<Boolean>()
         var read = 0
         var broken = false
-        override suspend fun sync(account: String, force: Boolean): String? {
+        override suspend fun sync(account: String, force: Boolean, incrementalOnly: Boolean): String? {
             synced += force
             if (broken) error("offline")
             return version.takeIf { account == "me" }
         }
 
-        override fun rows(): List<CatalogRow> {
+        override fun rows(account: String): List<CatalogRow>? {
             read++
-            return files.map(::rowOf)
+            return files.map(::rowOf).takeIf { account == "me" }
         }
     }
 
@@ -143,6 +143,20 @@ class CatalogTest {
         tree.broken = true
         assertFailsWith<IllegalStateException> { catalog.view("me", fresh = 0) }
         Unit
+    }
+
+    @Test
+    fun `a scheduled scan waits for the shared tree without listing the drive`() = runBlocking {
+        val drive = Drive(listOf(base))
+        val tree = Tree(version = null)
+        val catalog = DriveCatalog(Memory(), { 0 }, drive.changes, tree)
+        assertNull(catalog.completeTreeView("me"))
+        assertTrue(drive.asked.isEmpty())
+        tree.version = "1"
+        tree.files = base.filter { !it.trashed }
+        assertEquals(3, assertNotNull(catalog.completeTreeView("me")).videos.size)
+        assertNull(catalog.completeTreeView("other"))
+        assertTrue(drive.asked.isEmpty())
     }
 
     @Test
@@ -263,6 +277,68 @@ class CatalogTest {
 
     // --- 查重 ---
 
+    @Test
+    fun `a known alias keeps the original card when the new video first gets an AvBase id`() {
+        val old = Person("saved", "中文名", avatarHash = "avatar", videoIds = listOf("d1"), also = listOf("原かな"))
+        val prior = PeopleIndex(listOf(old), updated = index.updated)
+        val catalog = view(base + file("d2", "QXZA-558.mp4", "qxza"))
+        val scan = scanFreshPeople(prior, catalog, rules, { null }, { null }, emptyMap()) { code ->
+            if (code == "QXZA-558") listOf(AvbaseActor("原かな", "7")) else emptyList()
+        }
+        val result = scan.index.growing(scan.videos)
+        assertEquals("saved", result.withVideo("d2")?.id)
+        assertEquals(listOf("d1", "d2"), result.person("saved")?.videoIds)
+        assertEquals("avatar", result.person("saved")?.avatarHash)
+        assertEquals(setOf("avbase:7"), result.person("saved")?.sourceIds)
+        assertNull(result.person(personIdOf("avbase:7")))
+    }
+
+    @Test
+    fun `an existing generated duplicate is repaired without new videos`() {
+        val id = personIdOf("avbase:7")
+        val old = Person("saved", "同名", avatarHash = "avatar", videoIds = listOf("d1"))
+        val duplicate = Person(id, "同名", videoIds = listOf("d2"), also = listOf("别名"), sourceIds = setOf("avbase:7"))
+        val prior = PeopleIndex(listOf(old, duplicate), updated = index.updated, recent = listOf("a1", "k1"))
+        val catalog = view(base + file("d2", "QXZA-558.mp4", "qxza"))
+        assertEquals(listOf("QXZA-557"), historicalAvbaseCodes(prior, catalog, rules))
+        fun scan(from: PeopleIndex) = scanFreshPeople(from, catalog, rules, { null }, { null }, emptyMap()) { code ->
+            if (code == "QXZA-557") listOf(AvbaseActor("同名", "7")) else emptyList()
+        }
+        val result = scan(prior)
+        assertTrue(result.videos.isEmpty())
+        val person = result.index.people.single()
+        assertEquals(old.id, person.id)
+        assertEquals(old.avatarHash, person.avatarHash)
+        assertEquals(listOf("d1", "d2"), person.videoIds)
+        assertEquals(listOf("别名"), person.also)
+        assertEquals(duplicate.sourceIds, person.sourceIds)
+        assertEquals(prior.recent, result.index.recent)
+        assertTrue(scan(result.index).index === result.index)
+        assertEquals(emptyList(), historicalAvbaseCodes(result.index, catalog, rules))
+        val reopened = assertNotNull(parsePeopleIndex(phoneIndexText(result.index, "{}", index.updated))).people.single()
+        assertEquals(person.id, reopened.id)
+        assertEquals(person.avatarHash, reopened.avatarHash)
+        assertEquals(person.videoIds, reopened.videoIds)
+        assertEquals(person.also, reopened.also)
+        assertEquals(person.sourceIds, reopened.sourceIds)
+    }
+
+    @Test
+    fun `a known alias cannot join the old card when two AvBase ids use it`() {
+        val old = Person("saved", "中文名", videoIds = listOf("a1"), also = listOf("同名"))
+        val prior = PeopleIndex(listOf(old), updated = index.updated)
+        val catalog = view(base + file("d2", "QXZA-558.mp4", "qxza"))
+        val casts = mapOf(
+            "QXZA-557" to listOf(AvbaseActor("同名", "7"), AvbaseActor("同名", "8")),
+            "QXZA-558" to listOf(AvbaseActor("同名", "7")),
+        )
+        val scan = scanFreshPeople(prior, catalog, rules, { null }, { null }, emptyMap()) { casts[it].orEmpty() }
+        val result = scan.index.growing(scan.videos)
+        assertEquals(emptySet(), result.person(old.id)?.sourceIds)
+        assertEquals(setOf("d1", "d2"), result.person(personIdOf("avbase:7"))?.videoIds?.toSet())
+        assertEquals(listOf("d1"), result.person(personIdOf("avbase:8"))?.videoIds)
+    }
+
     private fun dup(vararg more: FileStat) = findDuplicates(view(base + more), rules)
 
     @Test
@@ -363,6 +439,23 @@ class CatalogTest {
         assertTrue("bad name" !in web.asked.single() && "SECRET" !in web.asked.single())
         assertEquals(emptyMap(), Tpdb(web) { null }.byHash(listOf(h1)))
         assertFalse(Tpdb(web) { "" }.ready)
+    }
+
+    @Test
+    fun `the lookup passes in read only mode but arbitrary GraphQL requests do not`() = runBlocking {
+        val web = Web(mutableListOf("""{"data":{"findScenesBySceneFingerprints":[[]]}}"""))
+        Tpdb(web) { "SECRET" }.byHash(listOf("a".repeat(16)))
+        val body = web.asked.single().substringAfter(' ')
+        val gate = ViewOnlyGate()
+        for (mode in listOf(ViewerWrites.VIEW, ViewerWrites.LIBRARY)) {
+            gate.writes = mode
+            assertTrue(gate.allows("POST", "https", Tpdb.HOST, Tpdb.PATH, false, body))
+            assertFalse(gate.allows("POST", "https", Tpdb.HOST, Tpdb.PATH, false, body, port = 8443))
+            assertFalse(gate.allows("POST", "https", "other.test", Tpdb.PATH, false, body))
+            assertFalse(gate.allows("POST", "https", Tpdb.HOST, Tpdb.PATH, true, body))
+            assertFalse(gate.allows("POST", "https", Tpdb.HOST, Tpdb.PATH, false, body.replace("query Q", "mutation Q")))
+            assertFalse(gate.allows("POST", "https", Tpdb.HOST, Tpdb.PATH, false, body.replace("a".repeat(16), "bad.mp4")))
+        }
     }
 
     @Test

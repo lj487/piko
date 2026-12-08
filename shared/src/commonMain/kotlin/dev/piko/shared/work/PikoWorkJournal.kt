@@ -199,6 +199,7 @@ enum class WorkJobKind(val wireName: String) {
     EXTRACT("EXTRACT"),
     INSTANT_SAVE("INSTANT_SAVE"),
     UPLOAD_PREP("UPLOAD_PREP"),
+    FOLDER_MOVE_RECOVERY("FOLDER_MOVE_RECOVERY"),
 }
 
 enum class WorkJobStatus(val wireName: String) {

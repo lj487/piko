@@ -27,7 +27,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
-import kotlin.math.abs
 
 internal val organizationRules: RuleData by lazy {
     checkNotNull(RuleData.parse("""
@@ -143,7 +142,9 @@ class LibraryOrganization internal constructor(
 
     private suspend fun place(drive: ImportCloud, folders: ImportFolders, file: LibraryPlacement, subtitles: List<CatalogRow>): Boolean {
         val row = file.row
-        if (file.path == file.destination && row.name == file.name && subtitles.all { it.parent != row.parent }) return false
+        val existing = libraryPath(file.path)
+        if (file.path == file.destination && row.name == file.name &&
+            (existing || subtitles.all { it.parent != row.parent })) return false
         val original = drive.list(row.parent)
         if (original.none { it.id == row.id && it.name == row.name && it.size == row.size && it.hash.equals(row.hash, true) }) {
             throw ImportProblem("文件已变化，请重新扫描后整理")
@@ -153,6 +154,7 @@ class LibraryOrganization internal constructor(
         var target = file.name
         var n = 2
         while (target.lowercase() in used) {
+            if (existing) throw ImportProblem("目标已有同名文件，保留原文件等待查重确认")
             target = beforeVersionSuffix(stemOf(file.name), " (${n++})") + extOf(file.name)
         }
         val subtitleFolder = if (subtitles.isEmpty()) null else folders.ensure("${file.destination}/$SUB_DIR")
@@ -213,7 +215,6 @@ internal fun planLibraryOrganization(view: CatalogView, index: PeopleIndex, rule
     for (person in index.people) for (id in person.videoIds) cast.getOrPut(id) { mutableListOf() } += person
     val names = rules.personAliases((directories(PERSON_ROOT) + index.people.filter { PersonKind.PERSON in it.kinds }.map { it.name }).distinct())
     val studios = (directories(STUDIO_ROOT) + knownStudios).distinct()
-    val japan = directories(JAV_ROOT).toSet()
     val planned = view.rows.values.mapNotNull { row ->
         if (!row.isVideo || row.name.startsWith("_")) return@mapNotNull null
         val path = view.pathOf(row.parent)?.takeIf(::allowed) ?: return@mapNotNull null
@@ -221,12 +222,13 @@ internal fun planLibraryOrganization(view: CatalogView, index: PeopleIndex, rule
         val context = "$raw ${path.substringAfterLast('/')}"
         val studio = if (inRoot(path, STUDIO_ROOT)) path.split('/').getOrNull(2) else rules.matchStudio(context, studios)
         val uncensored = if (studio == null) rules.uncensoredCode(context) else null
-        val code = if (studio == null && uncensored == null && !inRoot(path, PERSON_ROOT)) rules.javName(raw) else null
+        val code = if (studio == null && uncensored == null) rules.javName(raw) else null
         val people = cast[row.id].orEmpty()
-        val actor = people.firstOrNull { it.name in japan } ?: people.firstOrNull { it.videoIds.size >= 2 }
+        val existing = libraryPath(path)
         val folder = when {
             uncensored != null -> "$JAV_ROOT/$NO_CENSOR"
-            code != null -> "$JAV_ROOT/${actor?.name?.takeIf(::safeLibraryFolder) ?: code.code.substringBefore('-')}"
+            code != null -> "$JAV_ROOT/${code.code.substringBefore('-')}"
+            existing -> path
             else -> {
                 val person = if (inRoot(path, PERSON_ROOT)) path.split('/').getOrNull(2) else
                     people.firstOrNull { it.name in names }?.name ?: rules.matchPerson(context, names)
@@ -251,7 +253,7 @@ internal fun planLibraryOrganization(view: CatalogView, index: PeopleIndex, rule
         }
         val multi = if (uncensored != null || code != null) MULTI_VERSION.find(raw)?.value else null
         val name = if (multi != null) beforeVersionSuffix(stem, " $multi") else stem
-        LibraryPlacement(row, path, folder, name + extOf(row.name), identity)
+        LibraryPlacement(row, path, folder, if (existing) row.name else name + extOf(row.name), identity)
     }.sortedWith(compareBy({ it.row.created }, { it.row.id }))
 
     val batches = mutableListOf<LibraryPlacementBatch>()
@@ -263,12 +265,11 @@ internal fun planLibraryOrganization(view: CatalogView, index: PeopleIndex, rule
             val near = variants.firstOrNull { similarVersions(it.first().row, item.row) }
             if (near == null) variants += mutableListOf(item) else near += item
         }
-        val target = group.firstOrNull { it.path == it.destination }?.destination ?: group.first().destination
         for ((position, items) in variants.withIndex()) {
             val members = items.map { item ->
-                val name = if (position == 0 || "多版本" in item.row.name) item.name else
+                val name = if (libraryPath(item.path) || position == 0 || "多版本" in item.row.name) item.name else
                     beforeVersionSuffix(stemOf(item.name), " [多版本-${position + 1}]") + extOf(item.name)
-                item.copy(destination = target, name = name)
+                item.copy(name = name)
             }
             batches += LibraryPlacementBatch(members, items.size > 1)
         }
@@ -277,11 +278,12 @@ internal fun planLibraryOrganization(view: CatalogView, index: PeopleIndex, rule
 }
 
 private fun similarVersions(first: CatalogRow, other: CatalogRow): Boolean {
-    if (first.hash.isNotBlank() && first.hash.equals(other.hash, true)) return true
-    if (first.duration <= 0 || other.duration <= 0) return true
-    val delta = abs(first.duration - other.duration)
-    return delta <= 15 || delta <= minOf(first.duration, other.duration) * 0.02
+    if (first.hash.isNotBlank() && first.hash.equals(other.hash, true) && first.size > 0 && first.size == other.size) return true
+    return dev.piko.shared.viewer.imports.ImportOrganizer.sameLength(first.duration, other.duration)
 }
+
+private fun libraryPath(path: String): Boolean =
+    listOf(PERSON_ROOT, JAV_ROOT, STUDIO_ROOT, "/其他").any { path == it || path.startsWith("$it/") }
 
 private fun safeLibraryFolder(name: String) = name.isNotBlank() && !name.startsWith("_") && '/' !in name && name !in setOf(".", "..")
 

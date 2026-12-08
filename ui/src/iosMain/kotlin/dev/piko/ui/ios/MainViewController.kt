@@ -97,13 +97,15 @@ private object IosProcess {
     val services = createIosServices(directories, appScope, keychainService)
     val platform = IosPikoPlatform(directories)
     val videoPlayer: VideoPlayerHost = VideoPlayerHost.InApp { screen, onBack ->
-        IosVideoPlayerScreen(
-            initialFileId = screen.fileId,
-            initialFileName = screen.fileName,
-            initialLocalPath = screen.localPath,
-            initialStartMillis = screen.startMillis,
-            onBackClick = onBack,
-        )
+        IosPlaybackRecoveryGate(onBack = onBack) {
+            IosVideoPlayerScreen(
+                initialFileId = screen.fileId,
+                initialFileName = screen.fileName,
+                initialLocalPath = screen.localPath,
+                initialStartMillis = screen.startMillis,
+                onBackClick = onBack,
+            )
+        }
     }
 }
 

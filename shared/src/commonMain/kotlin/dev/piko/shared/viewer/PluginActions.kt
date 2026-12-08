@@ -1,9 +1,11 @@
 package dev.piko.shared.viewer
 
-import dev.piko.shared.viewer.imports.ImportFolders
 import dev.piko.shared.viewer.imports.ImportRules
 import dev.piko.shared.viewer.imports.stemOf
 import dev.piko.shared.viewer.plugins.PluginAction
+import dev.piko.shared.viewer.plugins.PluginAccess
+import dev.piko.shared.viewer.plugins.PluginPermission
+import dev.piko.shared.viewer.imports.ImportProblem
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -34,6 +36,9 @@ class PluginPlan(
     val skipped: List<String>,
     /** 给人看的几行例子。 */
     val examples: List<String>,
+    internal val access: PluginAccess? = null,
+    internal val sourceDigest: String = "",
+    internal val sourceIds: Set<String> = emptySet(),
 ) {
     val total: Int get() = moves.values.sumOf { it.size } + renames.size + pending.size
 }
@@ -45,31 +50,60 @@ private val LIBRARY_ROOT_NAMES = setOf("按人物", "日本番号", "欧美片�
 private const val MOST_OPS = 2000
 private const val MOST_VIDEOS = 20_000
 
-/** 给脚本的网盘目录：视频（不含待删除、片库自己的、隐藏的）和文件夹的路径。 */
-internal fun pluginSnapshot(view: CatalogView, rules: ImportRules?): JsonObject {
-    fun shown(path: String) = path.split('/').drop(1).none { it.startsWith(".") } && !path.startsWith("/$PENDING_DELETE_FOLDER") && !path.startsWith("/$LIBRARY_FOLDER")
+/** Never expose or mutate app metadata, pending-delete, dot-hidden paths or files. */
+private fun pluginVisible(path: String): Boolean {
+    val parts = path.split('/').filter { it.isNotEmpty() }
+    return parts.firstOrNull() !in setOf(PENDING_DELETE_FOLDER, LIBRARY_FOLDER) &&
+        parts.none { it.startsWith(".") || (it.startsWith("_") && it != "_导入中") }
+}
+
+private fun pluginRows(view: CatalogView, subtitles: Boolean): List<Pair<CatalogRow, String>> =
+    view.rows.values.asSequence().filter { it.isVideo || (subtitles && it.isSubtitle) }
+        .filter { !it.name.startsWith(".") && !it.name.startsWith("_") }
+        .mapNotNull { row -> view.pathOf(row.parent)?.takeIf(::pluginVisible)?.let { row to it } }
+        .sortedBy { it.first.id }.take(MOST_VIDEOS).toList()
+
+internal fun pluginSnapshot(view: CatalogView, rules: ImportRules?, subtitles: Boolean = false): JsonObject {
+    val rows = pluginRows(view, subtitles)
     return buildJsonObject {
         putJsonArray("videos") {
-            view.rows.values.asSequence().filter { it.isVideo }.mapNotNull { row -> view.pathOf(row.parent)?.takeIf(::shown)?.let { row to it } }
-                .take(MOST_VIDEOS).forEach { (row, path) ->
-                    addJsonObject {
-                        put("id", row.id)
-                        put("name", row.name)
-                        put("path", path)
-                        put("size", row.size)
-                        put("created", row.created)
-                        put("code", rules?.javName(stemOf(row.name))?.code.orEmpty())
-                    }
+            rows.filter { it.first.isVideo }.forEach { (row, path) ->
+                addJsonObject {
+                    put("id", row.id); put("name", row.name); put("path", path)
+                    put("size", row.size); put("created", row.created)
+                    put("code", rules?.javName(stemOf(row.name))?.code.orEmpty())
                 }
+            }
+        }
+        if (subtitles) putJsonArray("subtitles") {
+            rows.filter { it.first.isSubtitle }.forEach { (row, path) ->
+                addJsonObject {
+                    put("id", row.id); put("name", row.name); put("path", path)
+                    put("size", row.size); put("created", row.created)
+                }
+            }
         }
         putJsonArray("folders") {
-            view.rows.values.filter { it.isFolder }.mapNotNull { view.pathOf(it.id)?.takeIf(::shown) }.sorted().forEach { add(it) }
+            view.rows.values.filter { it.isFolder }.mapNotNull { view.pathOf(it.id)?.takeIf(::pluginVisible) }.sorted().take(MOST_VIDEOS).forEach { add(it) }
         }
     }
 }
 
+internal fun pluginSourceDigest(view: CatalogView, ids: Set<String>): String = textDigest(buildString {
+    ids.sorted().forEach { id ->
+        val row = view.rows[id]
+        append(kotlinx.serialization.json.buildJsonArray {
+            listOf(id, row?.parent.orEmpty(), row?.name.orEmpty(), row?.size?.toString().orEmpty(), row?.hash.orEmpty(),
+                row?.created.orEmpty(), row?.let { view.pathOf(it.parent) }.orEmpty()).forEach { add(it) }
+        }).append('\n')
+    }
+})
+
 /** 脚本回的单子 → 核对过的 [PluginPlan]。 */
-internal fun pluginPlan(action: PluginAction, reply: JsonElement?, view: CatalogView): PluginPlan {
+internal fun pluginPlan(action: PluginAction, reply: JsonElement?, view: CatalogView,
+    permissions: Set<PluginPermission>, access: PluginAccess? = null): PluginPlan {
+    val allowedIds = if (PluginPermission.ACTION_READ in permissions)
+        pluginRows(view, PluginPermission.SUBTITLES in permissions).mapTo(HashSet()) { it.first.id } else emptySet()
     val skipped = mutableListOf<String>()
     val ops = (reply as? JsonArray) ?: run {
         skipped += "插件回的不是一张单子"
@@ -85,10 +119,20 @@ internal fun pluginPlan(action: PluginAction, reply: JsonElement?, view: Catalog
         val o = item as? JsonObject
         val op = o?.text("op").orEmpty()
         val id = o?.text("id").orEmpty()
-        val row = view.rows[id]?.takeIf { !it.isFolder }
+        val row = view.rows[id]?.takeIf { id in allowedIds && !it.isFolder }
         val from = row?.let { view.pathOf(it.parent) }
-        if (row == null || from == null || from.startsWith("/$PENDING_DELETE_FOLDER") || from.startsWith("/$LIBRARY_FOLDER")) {
+        if (row == null || from == null || !pluginVisible(from)) {
             skipped += "不认得的文件 ${id.take(30)}"
+            continue
+        }
+        val required = when (op) {
+            "move" -> PluginPermission.MOVE
+            "rename" -> PluginPermission.RENAME
+            "pending" -> PluginPermission.PENDING
+            else -> null
+        }
+        if (required != null && required !in permissions) {
+            skipped += "${row.name}：未授权 ${required.label}"
             continue
         }
         when (op) {
@@ -126,13 +170,48 @@ internal fun pluginPlan(action: PluginAction, reply: JsonElement?, view: Catalog
             else -> skipped += "不认得的操作 ${op.take(20)}"
         }
     }
-    return PluginPlan(action, moves, renames, pending, skipped, examples)
+    val ids = (moves.values.flatten() + renames.keys + pending).toSet()
+    return PluginPlan(action, moves.mapValues { it.value.toList() }.toMap(), renames.toMap(), pending.toList(),
+        skipped.toList(), examples.toList(), access, pluginSourceDigest(view, ids), ids)
 }
 
 /** 照单子做。每一步都过只看闸门；拦下了就停，说是哪里。 */
-internal suspend fun applyPluginPlan(context: WorkContext, plan: PluginPlan): PluginDone {
-    val cloud = context.importCloud() ?: return PluginDone(0, plan.total, "没登录")
-    val folders = ImportFolders(cloud)
+internal suspend fun applyPluginPlan(context: WorkContext, plan: PluginPlan, owner: String, authorized: () -> Boolean): PluginDone {
+    if (!authorized() || context.owner != owner) return PluginDone(0, plan.total, "插件权限已变化，请重新预览")
+    val cloud = context.importCloud(owner) ?: return PluginDone(0, plan.total, "没登录")
+    fun guard() {
+        if (context.owner != owner || !authorized()) throw ImportProblem("插件权限已撤销或账号已变化")
+    }
+    suspend fun exactFolder(path: String): String {
+        var parent = ""
+        for (name in path.split('/').filter { it.isNotEmpty() }) {
+            guard()
+            val same = cloud.list(parent).filter { it.name.equals(name, ignoreCase = true) }
+            if (same.size > 1 || same.any { !it.isFolder || it.name != name }) throw ImportProblem("目标目录重名或类型冲突")
+            parent = same.singleOrNull()?.id ?: run {
+                guard()
+                cloud.mkdir(parent, name)
+            }
+        }
+        return parent
+    }
+    suspend fun moveChecked(ids: List<String>, target: String) {
+        guard()
+        val located = cloud.locate(ids) ?: throw ImportProblem("无法核验源文件")
+        if (located.size != ids.size) throw ImportProblem("源文件已变化")
+        val existing = cloud.list(target).map { it.name.lowercase() }.toSet()
+        val names = ids.map { located.getValue(it).item.name.lowercase() }
+        if (names.distinct().size != names.size || names.any { it in existing }) throw ImportProblem("目标文件重名，未覆盖")
+        guard()
+        cloud.move(ids, target)
+    }
+    suspend fun renameChecked(id: String, name: String) {
+        guard()
+        val from = cloud.locate(listOf(id))?.get(id) ?: throw ImportProblem("源文件已变化")
+        if (cloud.list(from.parent).any { it.id != id && it.name.equals(name, ignoreCase = true) }) throw ImportProblem("目标名称冲突，未覆盖")
+        guard()
+        cloud.rename(id, name)
+    }
     var done = 0
     var failed = 0
     var reason: String? = null
@@ -142,6 +221,7 @@ internal suspend fun applyPluginPlan(context: WorkContext, plan: PluginPlan): Pl
             return
         }
         try {
+            guard()
             block()
             done += count
         } catch (e: CancellationException) {
@@ -153,16 +233,16 @@ internal suspend fun applyPluginPlan(context: WorkContext, plan: PluginPlan): Pl
     }
     for ((path, ids) in plan.moves) {
         var target: String? = null
-        step(0) { target = folders.ensure(path) }
+        step(0) { target = exactFolder(path) }
         val folder = target
-        for (chunk in ids.chunked(100)) step(chunk.size) { cloud.move(chunk, folder ?: throw IllegalStateException("没建成 $path")) }
+        for (chunk in ids.chunked(100)) step(chunk.size) { moveChecked(chunk, folder ?: throw IllegalStateException("没建成 $path")) }
     }
-    for ((id, name) in plan.renames) step(1) { cloud.rename(id, name) }
+    for ((id, name) in plan.renames) step(1) { renameChecked(id, name) }
     if (plan.pending.isNotEmpty()) {
         var target: String? = null
-        step(0) { target = folders.ensure(PLUGIN_PENDING) }
+        step(0) { target = exactFolder(PLUGIN_PENDING) }
         val folder = target
-        for (chunk in plan.pending.chunked(100)) step(chunk.size) { cloud.move(chunk, folder ?: throw IllegalStateException("没建成待删除")) }
+        for (chunk in plan.pending.chunked(100)) step(chunk.size) { moveChecked(chunk, folder ?: throw IllegalStateException("没建成待删除")) }
     }
     return PluginDone(done, failed, reason)
 }
@@ -175,9 +255,9 @@ private fun libraryPath(path: String): String? {
     return "/" + parts.joinToString("/")
 }
 
-private fun folderName(name: String) = name.isNotEmpty() && name.length <= 100 && !name.startsWith("_") && !name.startsWith(".") && '\\' !in name && '/' !in name
+private fun folderName(name: String) = name.isNotEmpty() && name.length <= 100 && !name.startsWith("_") && !name.startsWith(".") && name.none { it.code < 32 || it.code == 127 } && '\\' !in name && '/' !in name
 
-private fun fileName(name: String) = name.isNotEmpty() && name.length <= 200 && !name.startsWith(".") && '/' !in name && '\\' !in name
+private fun fileName(name: String) = name.isNotEmpty() && name.length <= 200 && !name.startsWith(".") && !name.startsWith("_") && name.none { it.code < 32 || it.code == 127 } && '/' !in name && '\\' !in name
 
 private fun extOf(name: String) = name.substringAfterLast('.', "").lowercase()
 

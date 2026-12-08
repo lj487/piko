@@ -53,7 +53,7 @@ class ViewerData(
     kept: PikoCacheStore,
     private val scope: CoroutineScope,
     private val client: () -> PikPakClient?,
-    repository: () -> PikoDriveRepository,
+    private val repository: () -> PikoDriveRepository,
     val lock: ViewerLock? = null,
     /** 查资料用的网络；没有就不做新视频、海报这些。 */
     web: ViewerWeb? = null,
@@ -103,6 +103,33 @@ class ViewerData(
     }
 
     private fun signedIn(): PikPakClient = client() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+
+    suspend fun jasnaTasks(): JasnaTaskList {
+        val active = signedIn()
+        val result = loadJasnaTasks(active, repository())
+        check(client()?.account == active.account) { "Account changed" }
+        return result
+    }
+
+    suspend fun controlJasna(snapshot: JasnaSnapshot, paused: Boolean): String {
+        val active = signedIn()
+        check(snapshot.account == active.account) { "Account changed" }
+        val nonce = kotlin.random.Random.nextInt(0x1000000).toString(16).padStart(6, '0')
+        val name = jasnaControlName(snapshot, paused, now(), nonce)
+        active.sendJasnaControl(ViewerMode.gate ?: throw ViewOnlyException(), snapshot, name) {
+            check(client()?.account == active.account) { "Account changed" }
+        }
+        return name.substringAfter("c1-${snapshot.worker}-${snapshot.batch}-${snapshot.control!!.approval}-").dropLast(2)
+    }
+
+    suspend fun requestJasna(personId: String, requestId: String) {
+        val active = signedIn()
+        val person = people.state.value.index?.person(personId)
+        require(person != null && !person.isDraft && person.folderId == null)
+        active.sendJasnaRequest(ViewerMode.gate ?: throw ViewOnlyException(), personId, requestId) {
+            check(client()?.account == active.account) { "Account changed" }
+        }
+    }
 
     /** 换了账号，或应用刚打开。 */
     suspend fun open(account: String) = opening.withLock {

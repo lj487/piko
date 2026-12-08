@@ -235,6 +235,18 @@ class CatalogTest {
     }
 
     @Test
+    fun `Japanese code directory name is translated without metadata lookup`() {
+        val prior = PeopleIndex(emptyList(), updated = index.updated)
+        val catalog = view(base + listOf(folder("jpname", "桜沢", "codes"), file("jpvideo", "QXZA-559.mp4", "jpname")))
+        val result = prior.growing(freshVideos(prior, catalog, rules, { null }, { null }))
+        val person = result.person(personIdOf("桜沢"))
+        assertEquals("樱泽", person?.name)
+        assertEquals("桜沢", person?.automaticNameSource)
+        assertTrue("桜沢" in person!!.also)
+        assertEquals(listOf("jpvideo"), person.videoIds)
+    }
+
+    @Test
     fun `the same automatic display name never merges different source names`() {
         val prior = PeopleIndex(emptyList(), updated = index.updated)
         val videos = freshVideos(prior, view(), rules, { listOf("さくら", "サクラ") }, { null })

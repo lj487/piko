@@ -53,6 +53,12 @@ private val japaneseVariants = mapOf(
     '黒' to '黑', '緑' to '绿', '橋' to '桥', '長' to '长', '穂' to '穗',
     '瀬' to '濑', '岡' to '冈', '冨' to '富',
     '劍' to '剑', '剣' to '剑', '斉' to '齐', '齊' to '齐', '會' to '会',
+    '愛' to '爱', '國' to '国', '來' to '来', '実' to '实',
+    '恵' to '惠', '絵' to '绘', '優' to '优', '麗' to '丽',
+    '華' to '华', '蘭' to '兰', '鈴' to '铃',
+    '亜' to '亚', '栄' to '荣', '綾' to '绫', '夢' to '梦',
+    '葉' to '叶', '穎' to '颖', '澁' to '涩', '渋' to '涩',
+    '關' to '关', '関' to '关', '涼' to '凉', '禮' to '礼',
 )
 
 private val sounds = buildMap {

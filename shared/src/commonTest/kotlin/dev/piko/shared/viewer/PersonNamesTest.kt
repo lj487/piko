@@ -42,6 +42,23 @@ class PersonNamesTest {
     }
 
     @Test
+    fun translatesExistingOriginalCodeNamesButPreservesManualNamesAndIds() {
+        val raw = "桜沢"
+        val original = Person(personIdOf(raw), raw, videoIds = listOf("v1"), kinds = setOf(PersonKind.CODE))
+        val sameDisplay = Person(personIdOf("桜澤"), "桜澤", videoIds = listOf("v2"), kinds = setOf(PersonKind.CODE))
+        val manual = Person("stable-manual", "さくら", videoIds = listOf("v3"), kinds = setOf(PersonKind.CODE))
+        val index = PeopleIndex(listOf(original, sameDisplay, manual))
+        val result = PersonNames(index, null).applyConfirmedDisplay(index)
+        assertEquals(listOf(original.id, sameDisplay.id, manual.id), result.people.map { it.id })
+        assertEquals(listOf("樱泽", "樱泽", "さくら"), result.people.map { it.name })
+        assertEquals(raw, result.people.first().automaticNameSource)
+        assertEquals(listOf(raw), result.people.first().also)
+        assertEquals(listOf("v1"), result.people.first().videoIds)
+        assertEquals(result.people, PersonNames(result, null).applyConfirmedDisplay(result).people)
+        assertEquals("爱绘", japanesePersonDisplay("愛絵", emptyMap()))
+    }
+
+    @Test
     fun confirmedMergePreservesBothSourceIdentitiesAndVideoAssignments() {
         val first = Person("one", "甲", videoIds = listOf("v1"), sourceIds = setOf("avbase:7"))
         val second = Person("two", "乙", videoIds = listOf("v2"), sourceIds = setOf("avbase:8"))

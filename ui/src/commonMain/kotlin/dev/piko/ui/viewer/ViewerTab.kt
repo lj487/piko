@@ -103,6 +103,14 @@ fun ViewerTab(
     }
 }
 
+private fun accessDelayLabel(seconds: Int): String = when (seconds) {
+    0 -> "每次从后台返回"
+    15 -> "离开 15 秒"
+    60 -> "离开 1 分钟"
+    300 -> "离开 5 分钟"
+    else -> "离开 15 秒"
+}
+
 /** “我的”里账号卡片下面的几行，换掉原来用不上的入口。 */
 @Composable
 private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (Screen) -> Unit) {
@@ -117,6 +125,18 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
     val pending by data.edits.pending.collectAsStateWithLifecycle()
     val lock = data.lock
     var locked by remember { mutableStateOf(lock?.enabled == true) }
+    var lockDelay by remember { mutableStateOf(lock?.delaySeconds ?: 15) }
+    var lockDelayOpen by remember { mutableStateOf(false) }
+    var changingLock by remember { mutableStateOf(false) }
+    val lockLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lockLifecycle, lock) {
+        lockLifecycle.currentStateFlow.collect {
+            if (it == Lifecycle.State.RESUMED) {
+                locked = lock?.enabled == true
+                lockDelay = lock?.delaySeconds ?: 15
+            }
+        }
+    }
     var playbackOpen by rememberSaveable { mutableStateOf(false) }
     var advancedOpen by rememberSaveable { mutableStateOf(false) }
     Column {
@@ -150,17 +170,48 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
             if (lock != null) {
                 SettingsSwitchRow(
                     icon = Icons.Outlined.Lock,
-                    title = tr("应用锁", "App lock", "アプリロック", "앱 잠금", "應用程式鎖"),
-                    supporting = tr("用面容、指纹或锁屏密码；离开应用时遮住画面", "Face ID, Touch ID or passcode; covers the screen when you leave", "Face ID、Touch ID、パスコード。離れると画面を隠します", "Face ID, Touch ID 또는 암호. 앱을 나가면 화면을 가립니다", "用臉部、指紋或鎖定密碼；離開應用時遮住畫面"),
+                    title = "应用查看权限",
+                    supporting = "Face ID、Touch ID 或设备密码验证；离开前台自动遮挡应用内容",
                     checked = locked,
                     onCheckedChange = { wanted ->
-                        lock.change(wanted) { now ->
-                            locked = now
-                            if (wanted && !now) {
-                                services.postAppNotice(tr("手机没有设锁屏密码，打不开", "This phone has no passcode", "パスコードが設定されていません", "이 기기에 암호가 없습니다", "手機沒有設鎖定密碼，打不開"))
+                        if (!changingLock) {
+                            changingLock = true
+                            lock.change(wanted) { now ->
+                                locked = now
+                                changingLock = false
+                                if (wanted != now) services.postAppNotice("未完成身份验证，原设置保留")
                             }
                         }
                     },
+                )
+                if (locked && lock.supportsAccessOptions) {
+                    SettingsNavigationRow(icon = Icons.Outlined.History, title = "重新验证时间",
+                        supporting = accessDelayLabel(lockDelay),
+                        onClick = { if (!changingLock) lockDelayOpen = true }, trailingIcon = null)
+                    SettingsNavigationRow(icon = Icons.Outlined.Lock, title = "立即锁定应用",
+                        supporting = "再次查看时需要身份验证",
+                        onClick = { if (!changingLock) lock.lockNow() }, trailingIcon = null)
+                }
+                if (lockDelayOpen) PikoDialog(
+                    onDismissRequest = { lockDelayOpen = false },
+                    title = { Text("离开应用多久后需要验证？") },
+                    text = {
+                        Column {
+                            listOf(0, 15, 60, 300).forEach { seconds ->
+                                TextButton(enabled = !changingLock, onClick = {
+                                    lockDelayOpen = false
+                                    changingLock = true
+                                    lock.changeDelay(seconds) { actual ->
+                                        lockDelay = actual
+                                        changingLock = false
+                                        if (actual != seconds) services.postAppNotice("未完成身份验证，原时间保留")
+                                    }
+                                }) { Text(accessDelayLabel(seconds) + if (seconds == lockDelay) " ✓" else "") }
+                            }
+                            Text("始终遮挡后台预览；该设置只影响返回前台时是否需要验证，不改变网盘操作权限。")
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { lockDelayOpen = false }) { Text("关闭") } },
                 )
             }
             data.notices?.let { notices ->

@@ -28,6 +28,10 @@ interface ViewerLock {
 
     /** 关掉之前先验证一次；手机没设密码时打不开。结果是改完以后开着没有。 */
     fun change(enabled: Boolean, done: (Boolean) -> Unit)
+    val supportsAccessOptions: Boolean get() = false
+    val delaySeconds: Int get() = 15
+    fun changeDelay(seconds: Int, done: (Int) -> Unit) { done(delaySeconds) }
+    fun lockNow() {}
 }
 
 /** 出过的问题，只记时间和代码；不记片名、人名、账号和地址。 */

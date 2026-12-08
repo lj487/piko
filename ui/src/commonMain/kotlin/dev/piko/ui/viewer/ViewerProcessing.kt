@@ -14,6 +14,8 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
+import androidx.compose.ui.Alignment
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,8 +63,8 @@ private fun ProcessingOverview.label(): String = when {
 internal fun ProcessingRow(work: ViewerWork) {
     val state by work.processingStatus.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
-    val title = tr("跨设备处理记录", "Shared processing records", "共有処理記録", "공유 처리 기록", "跨裝置處理記錄")
-    SettingsNavigationRow(icon = Icons.Outlined.CloudDownload, title = title, supporting = state.label(), onClick = { open = true })
+    val title = tr("数据同步", "Data sync", "データ同期", "데이터 동기화", "資料同步")
+    SettingsNavigationRow(icon = Icons.Outlined.CloudDownload, title = title, supporting = state.label(), onClick = { open = true }, trailingIcon = null)
     if (!open) return
     PikoDialog(
         onDismissRequest = { open = false },
@@ -92,25 +94,30 @@ internal fun ProcessingRow(work: ViewerWork) {
 }
 
 @Composable
-internal fun FaceProcessingRow(work: ViewerWork) {
+internal fun FaceProcessingRow(work: ViewerWork, automatic: Boolean, onAutomaticChange: (Boolean) -> Unit) {
     val face by work.faces.state.collectAsStateWithLifecycle()
     val cloud by work.processingStatus.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
-    val title = tr("认脸处理进度", "Face recognition progress", "顔認識の進捗", "얼굴 인식 진행", "認臉處理進度")
+    val title = tr("人物识别", "Face recognition", "顔認識", "얼굴 인식", "人物識別")
     val status = when {
         face.running && face.model in 1..99 -> tr("模型下载 ${face.model}%", "Model download ${face.model}%", "モデル取得 ${face.model}%", "모델 다운로드 ${face.model}%", "模型下載 ${face.model}%")
         face.running -> tr("处理中，待处理 ${face.waiting}", "Working, ${face.waiting} waiting", "処理中、残り ${face.waiting}", "처리 중, 대기 ${face.waiting}", "處理中，待處理 ${face.waiting}")
+        !automatic -> tr("自动识别已关闭", "Automatic recognition off", "自動認識オフ", "자동 인식 꺼짐", "自動識別已關閉")
         face.missing -> tr("缺少样脸或模型", "Face data or model missing", "顔データまたはモデルなし", "얼굴 데이터 또는 모델 없음", "缺少樣臉或模型")
         face.why.isNotBlank() -> tr("上次处理未完成", "Last run incomplete", "前回未完了", "최근 작업 미완료", "上次處理未完成")
         else -> tr("本机完成 ${face.checked}，共享完成 ${cloud.facesMatched + cloud.facesUnmatched}", "${face.checked} local, ${cloud.facesMatched + cloud.facesUnmatched} shared", "端末 ${face.checked}、共有 ${cloud.facesMatched + cloud.facesUnmatched}", "로컬 ${face.checked}, 공유 ${cloud.facesMatched + cloud.facesUnmatched}", "本機完成 ${face.checked}，共享完成 ${cloud.facesMatched + cloud.facesUnmatched}")
     }
-    SettingsNavigationRow(icon = Icons.Outlined.Face, title = title, supporting = status, onClick = { open = true })
+    SettingsNavigationRow(icon = Icons.Outlined.Face, title = title, supporting = status, onClick = { open = true }, trailingIcon = null)
     if (!open) return
     PikoDialog(
         onDismissRequest = { open = false }, title = { Text(title) },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(status)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(tr("自动识别", "Automatic recognition", "自動認識", "자동 인식", "自動識別"), modifier = Modifier.weight(1f))
+                    Switch(checked = automatic, onCheckedChange = onAutomaticChange)
+                }
                 Metric(tr("模型就绪度", "Model readiness", "モデル準備", "모델 준비", "模型就緒度"), "${face.model}%")
                 if (face.running && face.model in 1..99) LinearProgressIndicator(progress = { face.model / 100f }, modifier = Modifier.fillMaxWidth())
                 Metric(tr("本机匹配", "Local matches", "端末一致", "로컬 일치", "本機匹配"), face.found.toString())
@@ -122,7 +129,7 @@ internal fun FaceProcessingRow(work: ViewerWork) {
                 Note(tr("未匹配也算完成；失败可重试。自动处理需要 Wi-Fi 和设备空闲，手动仍需要 Wi-Fi。", "No match is a completed scan; failures can retry. Auto runs on Wi-Fi while idle; manual requires Wi-Fi.", "一致なしも完了。失敗は再試行。自動はWi-Fiと端末の空き時間、手動もWi-Fiが必要。", "미일치도 완료입니다. 실패는 재시도할 수 있습니다. 자동은 Wi-Fi 및 유휴 상태, 수동도 Wi-Fi 필요.", "未匹配也算完成；失敗可重試。自動處理需 Wi-Fi 與裝置閒置，手動仍需 Wi-Fi。"))
             }
         },
-        confirmButton = { TextButton(enabled = !face.running, onClick = { work.faces.now() }) { Text(tr("立即认脸", "Recognise now", "今すぐ認識", "지금 인식", "立即認臉")) } },
+        confirmButton = { TextButton(enabled = automatic && !face.running, onClick = { work.faces.now() }) { Text(tr("开始识别", "Recognise now", "今すぐ認識", "지금 인식", "開始識別")) } },
         dismissButton = { TextButton(onClick = { open = false }) { Text(tr("关闭", "Close", "閉じる", "닫기", "關閉")) } },
     )
 }
@@ -132,13 +139,13 @@ internal fun PictureProcessingRow(work: ViewerWork) {
     val pictures by work.pictures.state.collectAsStateWithLifecycle()
     val cloud by work.processingStatus.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
-    val title = tr("海报和头像", "Posters and portraits", "ポスターと人物写真", "포스터와 인물 사진", "海報和頭像")
+    val title = tr("封面与头像", "Covers & portraits", "表紙と人物写真", "표지 및 인물 사진", "封面與頭像")
     val status = when {
         pictures.running -> tr("处理中，待处理 ${pictures.waiting}", "Working, ${pictures.waiting} waiting", "処理中、残り ${pictures.waiting}", "처리 중, 대기 ${pictures.waiting}", "處理中，待處理 ${pictures.waiting}")
         pictures.pendingUpload + pictures.pendingIndex > 0 -> tr("待上传 ${pictures.pendingUpload}，待同步 ${pictures.pendingIndex}", "${pictures.pendingUpload} to upload, ${pictures.pendingIndex} to sync", "送信待ち ${pictures.pendingUpload}、同期待ち ${pictures.pendingIndex}", "업로드 대기 ${pictures.pendingUpload}, 동기화 대기 ${pictures.pendingIndex}", "待上傳 ${pictures.pendingUpload}，待同步 ${pictures.pendingIndex}")
         else -> tr("本机海报 ${pictures.savedPosters}，头像 ${pictures.savedHeads}", "${pictures.savedPosters} local posters, ${pictures.savedHeads} portraits", "端末ポスター ${pictures.savedPosters}、人物写真 ${pictures.savedHeads}", "로컬 포스터 ${pictures.savedPosters}, 인물 사진 ${pictures.savedHeads}", "本機海報 ${pictures.savedPosters}，頭像 ${pictures.savedHeads}")
     }
-    SettingsNavigationRow(icon = Icons.Outlined.Image, title = title, supporting = status, onClick = { open = true })
+    SettingsNavigationRow(icon = Icons.Outlined.Image, title = title, supporting = status, onClick = { open = true }, trailingIcon = null)
     if (!open) return
     PikoDialog(
         onDismissRequest = { open = false }, title = { Text(title) },

@@ -125,7 +125,7 @@ fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist
     val code = opened?.let { key -> state.report?.unclear?.firstOrNull { it.key == key } }
     val close = { opened = null }
     BackHandler(enabled = opened != null || picking) { if (opened != null) close() else picking = false }
-    val title = group?.kind?.label ?: code?.label ?: tr("查重", "Duplicates", "重複", "중복", "查重")
+    val title = group?.kind?.label ?: code?.label ?: tr("重复文件", "Duplicates", "重複ファイル", "중복 파일", "重複檔案")
     PikoScaffold(topBar = { PikoTopBar(title = title, onBackClick = { if (group != null || code != null) close() else onBack() }) }) { padding ->
         when {
             group != null -> AlikePage(work, group, padding, onPlay, close)

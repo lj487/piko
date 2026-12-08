@@ -254,7 +254,7 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
     var picking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val links = remember(text) { findImportLinks(text) }
-    val title = tr("导入整理", "Import", "取り込み", "가져오기", "匯入整理")
+    val title = tr("导入视频", "Import videos", "動画を取り込む", "영상 가져오기", "匯入影片")
     LaunchedEffect(work) { work.detached { work.imports.tick() } }
     PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
         val sheet = this

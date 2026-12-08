@@ -20,7 +20,11 @@ import kotlin.time.Clock
 
 @Composable
 internal fun JasnaTasksDialog(data: ViewerData, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
     var result by remember(data) { mutableStateOf<JasnaTaskList?>(null) }
+    var sending by remember(data) { mutableStateOf(false) }
+    var notice by remember(data) { mutableStateOf("") }
+    var pending by remember(data) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var failed by remember(data) { mutableStateOf(false) }
     var attempt by remember(data) { mutableIntStateOf(0) }
     var busy by remember(data) { mutableStateOf(true) }
@@ -52,12 +56,34 @@ internal fun JasnaTasksDialog(data: ViewerData, close: () -> Unit) {
                         val total = snapshot.rows.size
                         val finished = snapshot.rows.count { it.stage == "done" }
                         Text(tr("批次 ${snapshot.batch.take(6)}：$finished/$total · $minutes 分钟前", "Batch ${snapshot.batch.take(6)}: $finished/$total · ${minutes}m ago", "バッチ ${snapshot.batch.take(6)}: $finished/$total · $minutes 分前", "배치 ${snapshot.batch.take(6)}: $finished/$total · $minutes 분 전", "批次 ${snapshot.batch.take(6)}：$finished/$total · $minutes 分鐘前"))
+                        if (snapshot.requestState == "review_pending") Text(tr("等待本机审核", "Awaiting PC review", "PC の確認待ち", "PC 검토 대기", "等待本機審核"))
+                        else if (snapshot.requestState == "accepted") Text(tr("本机已审核", "Approved on PC", "PC で承認済み", "PC 승인 완료", "本機已審核"))
                         val down = snapshot.rows.count { it.stage == "download" }
                         val render = snapshot.rows.count { it.stage == "render" }
                         val upload = snapshot.rows.count { it.stage == "upload" }
                         val check = snapshot.rows.count { it.stage == "reconcile" }
                         Text(tr("下载 $down · 处理 $render · 上传 $upload · 核验 $check", "Download $down · Process $render · Upload $upload · Verify $check", "取得 $down · 処理 $render · 送信 $upload · 確認 $check", "다운로드 $down · 처리 $render · 업로드 $upload · 확인 $check", "下載 $down · 處理 $render · 上傳 $upload · 核驗 $check"))
+                        val control = snapshot.control
+                        val key = "${snapshot.account}:${snapshot.worker}:${snapshot.batch}:${control?.approval}"
+                        val waiting = pending[key]?.let { order -> (control?.ack ?: "") < order } == true
+                        if (control != null && control.paused) Text(tr("远程暂停已确认（本地暂停独立）", "Remote pause confirmed (local pause is separate)", "遠隔停止確認済み", "원격 일시정지 확인", "遠端暫停已確認"))
+                        if (waiting) Text(tr("请求已发送，等待电脑回执", "Request sent; awaiting PC acknowledgement", "PC の応答待ち", "PC 응답 대기", "請求已發送，等待電腦回執"))
+                        if (control?.enabled == true && minutes < 10 && finished < total) {
+                            TextButton(enabled = !sending && !waiting, onClick = {
+                                sending = true
+                                notice = ""
+                                scope.launch {
+                                    try {
+                                        val order = data.controlJasna(snapshot, !control.paused)
+                                        pending = pending + (key to order)
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (_: Exception) { notice = tr("操作未确认，请刷新后重试", "Not confirmed; refresh and retry", "未確認。更新して再試行", "미확인. 새로고침 후 재시도", "操作未確認，請重新整理後重試") }
+                                    finally { sending = false }
+                                }
+                            }) { Text(if (control.paused) tr("恢复批次", "Resume batch", "再開", "재개", "恢復批次") else tr("暂停批次", "Pause batch", "一時停止", "일시 정지", "暫停批次")) }
+                        }
                     }
+                    if (notice.isNotEmpty()) Text(notice)
                     if (list.omitted + list.unreadable > 0) Text(tr("部分较旧或异常记录未显示", "Some older or unreadable records omitted", "古い・無効な記録は省略", "일부 기록 생략", "部分較舊或異常記錄未顯示"))
                     Text(tr("此处为最近同步快照，不代表电脑当前在线。", "Snapshots are not proof the computer is online.", "同期記録であり、PC の接続状態ではありません。", "현재 PC 접속 상태가 아닙니다.", "此處為最近同步快照，不代表電腦當前在線。"))
                 }

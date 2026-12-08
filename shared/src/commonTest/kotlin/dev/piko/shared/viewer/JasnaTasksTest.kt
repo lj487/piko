@@ -18,6 +18,15 @@ class JasnaTasksTest {
         assertNull(parseJasnaSnapshot(name, json.replace("\"version\":1", "\"version\":2")))
     }
 
+    @Test fun controlNameIsScopedToApproval() {
+        val snapshot = JasnaSnapshot(worker, batch, 1760000000000, emptyList(), JasnaControl("c".repeat(16), true, false, ""))
+        assertEquals("c1-$worker-$batch-${"c".repeat(16)}-1760000000000-000001-p",
+            jasnaControlName(snapshot, true, 1760000000000, "000001"))
+        kotlin.test.assertFailsWith<IllegalArgumentException> {
+            jasnaControlName(snapshot, false, 1760000600001, "000002")
+        }
+    }
+
     @Test fun requestNameIsStableAndScoped() {
         assertEquals(jasnaRequestName("person1", "req1"), jasnaRequestName("person1", "req1"))
         assertTrue(jasnaRequestName("person1", "req1").startsWith("j1-"))

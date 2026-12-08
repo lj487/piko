@@ -111,6 +111,17 @@ class ViewerData(
         return result
     }
 
+    suspend fun controlJasna(snapshot: JasnaSnapshot, paused: Boolean): String {
+        val active = signedIn()
+        check(snapshot.account == active.account) { "Account changed" }
+        val nonce = kotlin.random.Random.nextInt(0x1000000).toString(16).padStart(6, '0')
+        val name = jasnaControlName(snapshot, paused, now(), nonce)
+        active.sendJasnaControl(ViewerMode.gate ?: throw ViewOnlyException(), snapshot, name) {
+            check(client()?.account == active.account) { "Account changed" }
+        }
+        return name.substringAfter("c1-${snapshot.worker}-${snapshot.batch}-${snapshot.control!!.approval}-").dropLast(2)
+    }
+
     suspend fun requestJasna(personId: String, requestId: String) {
         val active = signedIn()
         val person = people.state.value.index?.person(personId)

@@ -15,7 +15,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlin.time.Clock
 
-/** Projection and undo are committed before dependent edits may run. */
+/** The confirmed projection is settled before releasing a mutation and publishing its undo. */
 class FileMutations(private val repository: PikoDriveRepository, scope: CoroutineScope) {
     private val executions = AccountExecutionScopes(repository, scope)
     private val _active = MutableStateFlow<Map<Long, FileWriteCommand>>(emptyMap())
@@ -153,10 +153,14 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
                     is FileWriteCommand.Trash -> confirmed.takeIf { it.isNotEmpty() && !ViewerMode.active }?.let { DriveChangeJournal.Change.Trash(it.toList(), command.title) }
                     else -> null
                 }
-                inverse?.let { access.recordChange(it); undoIds += it.id }
                 withContext(Dispatchers.Default + NonCancellable) {
                     settleRemaining(useRecordedOutcomes = true)
                 }
+                // Do not expose an undo while its own mutation is still blocking it.
+                // Finalize the projection first; release and publish on the execution
+                // dispatcher without a suspension between these two operations.
+                _active.update { it - id }
+                inverse?.let { access.recordChange(it); undoIds += it.id }
                 val completion = when {
                     failed.isEmpty() -> FileWriteCompletion.SUCCEEDED
                     confirmed.isEmpty() -> FileWriteCompletion.FAILED

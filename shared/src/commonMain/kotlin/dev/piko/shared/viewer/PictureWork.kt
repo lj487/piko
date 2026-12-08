@@ -58,6 +58,7 @@ class PictureWork internal constructor(
     private val onMade: suspend () -> Unit,
 ) {
     private val pictureState = MutableStateFlow(PictureProgress())
+    private val making = Mutex()
     val state: StateFlow<PictureProgress> = pictureState.asStateFlow()
     val canMake: Boolean get() = context.tools != null
     /** 这一轮做大头照用的认脸模型（130 MB）：要用时读一次，这一轮做完放掉。 */
@@ -90,7 +91,8 @@ class PictureWork internal constructor(
             saved.change { it.copy(chosen = it.chosen.filter { (id, hash) -> index.person(id)?.avatarHash != hash }) }
         }
         val now = saved.value
-        val byHash = view.videos.filter { it.first.hash in now.posters }.associate { it.first.id to now.posters.getValue(it.first.hash) }
+        val byHash = view.videos.filter { it.first.hash in now.posters }.associate { it.first.id to now.posters.getValue(it.first.hash) } +
+            reuseIndexedPosters(index, view)
         return { plain -> plain.decorated(byHash, now.heads, now.chosen) }
     }
 
@@ -104,20 +106,23 @@ class PictureWork internal constructor(
     /** 连着 Wi-Fi、在充电、手机不烫时做几张。[most] 是这次最多几张；[asked] 是人点的，不等充电。 */
     suspend fun make(most: Int = 20, asked: Boolean = false) {
         val tools = context.tools ?: return
-        if (pictureState.value.running) return
-        if (!asked && !(tools.onWifi && tools.resting)) return
+        val owner = context.owner ?: return
+        if (!tools.onWifi || (!asked && !tools.resting) || !making.tryLock()) return
+        var madeThisRound = false
+        pictureState.update { it.copy(running = true, why = "") }
         try {
             val todo = wanted(tools)
             pictureState.update { it.copy(waiting = todo.size) }
-            if (!tools.onWifi || todo.isEmpty()) return
-            pictureState.update { it.copy(running = true) }
+            if (context.owner != owner || !tools.onWifi || todo.isEmpty()) return
             var done = 0
             for (task in todo.take(most)) {
-                if (!tools.onWifi || !(asked || tools.resting)) break
+                if (context.owner != owner || !tools.onWifi || !(asked || tools.resting)) break
                 // 没做成的原因：取不到画面，还是传不上去。日志里也记，没有片名
                 var why = ""
                 try {
                     val bytes = task.make()
+                    if (context.owner != owner) break
+                    if (!tools.onWifi || (!asked && !tools.resting)) break
                     if (bytes != null && bytes.size in HEAD_BYTES) upload(task.key, bytes) else why = if (bytes == null) "取不到画面" else "图的大小不对"
                 } catch (e: CancellationException) {
                     throw e
@@ -130,7 +135,9 @@ class PictureWork internal constructor(
                     why = problemOf(e).label
                     PikoLog.w(TAG, "Picture not made: ${e::class.simpleName}")
                 }
+                if (context.owner != owner) break
                 val ok = why.isEmpty()
+                madeThisRound = madeThisRound || ok
                 if (!ok) saved.change { it.copy(later = it.later + (task.key to context.now() / 1000 + PICTURE_RETRY)) }
                 done++
                 pictureState.update { it.copy(waiting = todo.size - done, made = it.made + if (ok) 1 else 0, failed = it.failed + if (ok) 0 else 1, why = why.ifEmpty { it.why }) }
@@ -143,8 +150,9 @@ class PictureWork internal constructor(
             reader = null
             readerAsked = false
             pictureState.update { it.copy(running = false) }
+            making.unlock()
         }
-        if (pictureState.value.made > 0) onMade()
+        if (madeThisRound && context.owner == owner) onMade()
     }
 
     /** 还没有海报的新视频、还没有大头照的新人物。做不成的过几天再试。 */
@@ -157,8 +165,9 @@ class PictureWork internal constructor(
         fun due(key: String) = (known.later[key] ?: 0) < time
         val view = context.catalog.view(owner)
         val from = dayBefore(index.updated) ?: return emptyList()
+        val reused = reuseIndexedPosters(index, view)
         val posters = view.videos
-            .filter { (row, _) -> row.hash.length == 40 && row.id !in index.posters && row.hash !in known.posters && due(row.hash) && row.created.take(10) >= from && !isTall(row.width, row.height) }
+            .filter { (row, _) -> row.hash.length == 40 && row.id !in index.posters && row.id !in reused && row.hash !in known.posters && due(row.hash) && row.created.take(10) >= from && !isTall(row.width, row.height) }
             .distinctBy { it.first.hash }.sortedByDescending { it.first.created }
             .map { (row, path) -> PictureTask(row.hash) { posterFor(tools, rules, row, path) } }
         val named = fresh().flatMap { video ->
@@ -177,15 +186,12 @@ class PictureWork internal constructor(
     private suspend fun posterFor(tools: PictureTools, rules: ImportRules, row: CatalogRow, path: String): ByteArray? {
         val code = if (path.startsWith("/日本番号/")) rules.javName(stemOf(row.name))?.code else null
         val cover = code?.let { avbase.work(it) }?.cover.orEmpty()
-        if (cover.isNotEmpty()) {
-            val picture = tools.open(context.web.picture(cover)) ?: return null
-            try {
-                return picture.front()
-            } finally {
-                picture.close()
-            }
-        }
-        return tools.opened(row.id, { context.link(row.id) }) { url -> tools.posterOf(url) }
+        return coverOrFrame(
+            cover = {
+                if (cover.isEmpty()) null else tools.open(context.web.picture(cover))?.using { it.front() }
+            },
+            frame = { tools.opened(row.id, { context.link(row.id) }) { url -> tools.posterOf(url) } },
+        )
     }
 
     /**
@@ -400,6 +406,19 @@ class PictureWork internal constructor(
         /** 认脸的时候先取好几张图。 */
         const val AHEAD = 2
     }
+}
+
+/** 相同视频指纹可以复用索引中已有海报；没有指纹或已有独立海报的不改。 */
+internal fun reuseIndexedPosters(index: PeopleIndex, view: CatalogView): Map<String, String> {
+    val byHash = view.videos.mapNotNull { (row, _) ->
+        index.posters[row.id]?.takeIf { it.isNotBlank() && row.hash.length == 40 }?.let { row.hash.uppercase() to it }
+    }.groupBy({ it.first }, { it.second }).mapNotNull { (hash, covers) ->
+        covers.distinct().singleOrNull()?.let { hash to it }
+    }.toMap()
+    return view.videos.mapNotNull { (row, _) ->
+        if (row.id in index.posters || row.hash.length != 40) null
+        else byHash[row.hash.uppercase()]?.let { row.id to it }
+    }.toMap()
 }
 
 const val COVERS_FOLDER = "封面"

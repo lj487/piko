@@ -84,6 +84,32 @@ class FaceKitTest {
     }
 
     @Test
+    fun `model installation uses hash even when both models have the same length`() = runBlocking {
+        val first = Random(10).nextBytes(1000)
+        val second = Random(11).nextBytes(1000)
+        val kit = FaceKit(Path(File(dir, "kit").path), Web(data), PlainMath)
+        val models = FaceFiles(file("b", size = 1), file("find.net", 1000, gcidOf(first)), file("face.net", 1000, gcidOf(second)))
+        val picked = File(dir, "picked.net").also { it.writeBytes(second) }
+        assertEquals("face.net", kit.install(picked.path, models)?.name)
+        assertTrue(kit.has(models.face))
+        assertFalse(kit.has(models.find))
+        picked.writeBytes(Random(12).nextBytes(1000))
+        assertNull(kit.install(picked.path, models))
+    }
+
+    @Test
+    fun `empty range response does not corrupt partial model`() = runBlocking {
+        val web = object : ViewerWeb by Web(data) {
+            override suspend fun part(url: String, start: Long, length: Int): ByteArray = ByteArray(0)
+        }
+        val kit = FaceKit(Path(dir.path), web, PlainMath)
+        val model = file("face.net", hash = gcidOf(data))
+        assertFailsWith<BadNet> { kit.download(model, { "u" }, { true }) {} }
+        assertFalse(kit.has(model))
+        assertTrue(dir.listFiles().orEmpty().all { it.length() == 0L })
+    }
+
+    @Test
     fun `it stops when told to and what does not match is thrown away`() = runBlocking {
         var left = 1
         val kit = FaceKit(Path(dir.path), Web(data), PlainMath)

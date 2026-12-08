@@ -59,7 +59,10 @@ class FaceKit(private val dir: Path, private val web: ViewerWeb, private val mat
             currentCoroutineContext().ensureActive()
             if (!go()) return false
             val at = size(part)
-            val bytes = web.part(link, at, minOf(CHUNK.toLong(), file.sizeBytes - at).toInt())
+            val length = minOf(CHUNK.toLong(), file.sizeBytes - at).toInt()
+            val bytes = web.part(link, at, length)
+            // 不写入空响应或不完整的 Range 数据，保留已校验长度的断点。
+            if (bytes.size != length) throw BadNet("range length")
             SystemFileSystem.sink(part, append = true).buffered().use { it.write(bytes) }
             onProgress(size(part))
         }
@@ -75,10 +78,12 @@ class FaceKit(private val dir: Path, private val web: ViewerWeb, private val mat
     /** [from] 是手机上的一个文件，大小和指纹对得上哪个模型就装成哪个；都对不上为 null。 */
     fun install(from: String, files: FaceFiles): FileStat? {
         val source = Path(from)
-        val file = files.models.firstOrNull { it.sizeBytes == size(source) } ?: return null
+        val length = size(source)
+        val candidates = files.models.filter { it.sizeBytes == length }
+        if (candidates.isEmpty()) return null
+        val hash = SystemFileSystem.source(source).buffered().use { PikPakHash.fromSource(it, length) }
+        val file = candidates.firstOrNull { hash.equals(it.hash, ignoreCase = true) } ?: return null
         if (has(file)) return file
-        val hash = SystemFileSystem.source(source).buffered().use { PikPakHash.fromSource(it, file.sizeBytes) }
-        if (!hash.equals(file.hash, ignoreCase = true)) return null
         SystemFileSystem.createDirectories(dir)
         val part = Path(dir, "${file.hash.lowercase()}.part")
         SystemFileSystem.sink(part).buffered().use { out -> SystemFileSystem.source(source).buffered().use { it.transferTo(out) } }

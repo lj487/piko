@@ -237,7 +237,14 @@ internal class IosPictureTools(private val media: () -> MediaService?) : Picture
                 ).also { if (it == null) PikoLog.w(TAG, "Frame failed: ${err.value?.brief()}") }
             } ?: return@withContext null
             try {
-                skiaOf(image)?.let { SkiaPicture(it, facesOf(VNImageRequestHandler(image, emptyMap<Any?, Any?>()), it.width, it.height)) }
+                skiaOf(image)?.let { decoded ->
+                    try {
+                        SkiaPicture(decoded, facesOf(VNImageRequestHandler(image, emptyMap<Any?, Any?>()), decoded.width, decoded.height))
+                    } catch (e: Throwable) {
+                        decoded.close()
+                        throw e
+                    }
+                }
             } finally {
                 CGImageRelease(image)
             }
@@ -248,12 +255,25 @@ internal class IosPictureTools(private val media: () -> MediaService?) : Picture
         }
     }
 
-    override fun open(bytes: ByteArray): Picture? = try {
-        val image = Image.makeFromEncoded(bytes)
-        val data = bytes.usePinned { NSData.create(bytes = it.addressOf(0), length = bytes.size.toULong()) }
-        SkiaPicture(image, facesOf(VNImageRequestHandler(data, emptyMap<Any?, Any?>()), image.width, image.height))
-    } catch (_: Throwable) {
-        null
+    override fun open(bytes: ByteArray): Picture? {
+        if (bytes.isEmpty()) return null
+        return try {
+            val image = Image.makeFromEncoded(bytes)
+            try {
+                // 避免压缩体积很小但解码后过大的图片耗尽 iOS 内存。
+                if (image.width <= 0 || image.height <= 0 || image.width.toLong() * image.height > MAX_IMAGE_PIXELS) {
+                    image.close()
+                    return null
+                }
+                val data = bytes.usePinned { NSData.create(bytes = it.addressOf(0), length = bytes.size.toULong()) }
+                SkiaPicture(image, facesOf(VNImageRequestHandler(data, emptyMap<Any?, Any?>()), image.width, image.height))
+            } catch (e: Throwable) {
+                image.close()
+                throw e
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun facesOf(handler: VNImageRequestHandler, width: Int, height: Int): List<FaceBox> {
@@ -323,6 +343,7 @@ internal class IosPictureTools(private val media: () -> MediaService?) : Picture
 
     private companion object {
         const val MAX_SIDE = 1920.0
+        const val MAX_IMAGE_PIXELS = 12_000_000L
         const val DIRECT_TRIES = 2
         const val TAG = "ViewerPictures"
     }

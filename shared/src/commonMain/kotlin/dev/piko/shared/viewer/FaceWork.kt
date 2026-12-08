@@ -64,6 +64,7 @@ class FaceWork internal constructor(
     val canPickModels: Boolean get() = canRecognise && picker != null
     private val seen = KeptState(context.kept, MapSerializer(String.serializer(), SavedFace.serializer()), emptyMap(), "faces")
     private val looking = Mutex()
+    private val recognising = Mutex()
     private var there: FaceFiles? = null
     private var book: FaceBook? = null
     private var bookName = ""
@@ -99,17 +100,19 @@ class FaceWork internal constructor(
     suspend fun recognise(asked: Boolean = false, most: Int = 5) {
         val kit = kit ?: return
         val tools = context.tools ?: return
-        if (!wantsFaces() || faceState.value.running) return
-        fun go() = wantsFaces() && tools.onWifi && (asked || tools.resting)
+        val owner = context.owner ?: return
+        if (!wantsFaces() || !recognising.tryLock()) return
+        fun go() = context.owner == owner && wantsFaces() && tools.onWifi && (asked || tools.resting)
         faceState.update { it.copy(running = true) }
         try {
-            val owner = context.owner ?: return
             val files = files(asked) ?: return
             val book = (book ?: return).withSamples(extraSamples())
             val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
             val todo = strangers(index, context.catalog.view(owner), book)
             faceState.update { it.copy(known = book.people.size, waiting = todo.size, checked = seen.value.size, found = seen.value.count { s -> s.value.people.isNotEmpty() }, missing = false) }
             if (kit.has(files)) faceState.update { it.copy(model = 100) } else if (go()) if (!fetch(kit, files, ::go)) return
+            // 重发上次未同步的结果，不必为此再次抽帧或加载模型。
+            if (go()) tell(index, context.catalog.view(owner), owner)
             if (todo.isEmpty() || !kit.has(files) || !go()) return
             var reader: FaceReader? = null
             var learned = false
@@ -117,14 +120,16 @@ class FaceWork internal constructor(
                 if (!go()) break
                 val read = reader ?: kit.open(files).also { reader = it }
                 val found = tools.opened(row.id, { context.link(row.id) }) { url -> tools.peopleIn(url, read, book, ::go) }
-                if (found == null && !go()) break
+                if (!go()) break
                 learned = learned || !found.isNullOrEmpty()
                 seen.change { it + (row.hash to SavedFace(context.now(), found.orEmpty().map { known -> known.id }, failed = found == null)) }
                 faceState.update { it.copy(waiting = it.waiting - 1, checked = seen.value.size, found = seen.value.count { s -> s.value.people.isNotEmpty() }) }
             }
             if (learned) {
-                tell(index, context.catalog.view(owner))
-                onFound()
+                if (context.owner == owner) {
+                    tell(index, context.catalog.view(owner), owner)
+                    onFound()
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -132,6 +137,7 @@ class FaceWork internal constructor(
             context.note(e)
         } finally {
             faceState.update { it.copy(running = false) }
+            recognising.unlock()
         }
     }
 
@@ -187,9 +193,10 @@ class FaceWork internal constructor(
             faceState.update { it.copy(missing = true) }
             return@withLock null
         }
-        if (files.book.name != bookName || book == null) {
+        val revision = "${files.book.id}:${files.book.name}:${files.book.hash}:${files.book.sizeBytes}"
+        if (revision != bookName || book == null) {
             book = FaceBook.parse(context.shelf.read(files.book))
-            bookName = files.book.name
+            bookName = revision
         }
         there = files
         lookedAt = context.now()
@@ -218,11 +225,16 @@ class FaceWork internal constructor(
     }
 
     /** 认出来的告诉电脑，电脑写进索引以后别的设备也看得到。电脑上的程序还不会读就先只在手机上显示。 */
-    private suspend fun tell(index: PeopleIndex, view: CatalogView) {
+    private suspend fun tell(index: PeopleIndex, view: CatalogView, owner: String) {
         if (!index.can(EditKind.FACE)) return
         for ((row, _) in view.videos.distinctBy { it.first.hash }) {
+            if (context.owner != owner) return
             val mine = seen.value[row.hash]?.takeIf { !it.sent && it.people.isNotEmpty() } ?: continue
-            for (person in mine.people) context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.FACE, person = person, video = row.id))
+            for (person in mine.people) {
+                if (context.owner != owner) return
+                context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.FACE, person = person, video = row.id))
+            }
+            if (context.owner != owner) return
             seen.change { it + (row.hash to mine.copy(sent = true)) }
         }
     }

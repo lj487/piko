@@ -40,7 +40,7 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
             defaults.set(true, forKey: Self.key)
             return true
         }
-        return !state.noPasscode
+        return false // never-enrolled devices must explicitly enable when authentication becomes available
     }
 
     private func capability() -> (able: Bool, noPasscode: Bool) {
@@ -202,9 +202,9 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
                 guard self.authSerial == serial, self.authContext === context else { return }
                 let valid = access.policy.accept(ticket: epoch, success: ok)
                 self.authContext = nil
+                for scene in self.scenes.values { self.render(scene) }
                 completion(valid)
                 self.authScene = nil
-                self.render(access)
             }
         }
     }

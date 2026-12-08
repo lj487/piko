@@ -98,6 +98,13 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
 
+      - name: Test privacy access lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc iosApp/Piko/PrivacyAccessPolicy.swift scripts/viewer/PrivacyAccessPolicyTests.swift -o "$RUNNER_TEMP/privacy-access-tests"
+          "$RUNNER_TEMP/privacy-access-tests"
+
       - name: Run iOS simulator tests
         shell: bash
         run: |

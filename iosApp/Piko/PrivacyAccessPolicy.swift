@@ -5,10 +5,11 @@ struct PrivacyAccessPolicy {
     enum Phase { case inactive, active, background }
     private(set) var phase: Phase = .inactive
     private(set) var locked: Bool
+    private var required: Bool
     private(set) var epoch: UInt64 = 0
     private var backgroundAt: TimeInterval?
 
-    init(required: Bool) { locked = required }
+    init(required: Bool) { self.required = required; locked = required }
 
     var covered: Bool { phase != .active || locked }
 
@@ -24,10 +25,12 @@ struct PrivacyAccessPolicy {
 
     mutating func activate(now: TimeInterval, required: Bool, delay: TimeInterval) {
         if !required { locked = false }
+        else if !self.required { locked = true }
         else if let left = backgroundAt {
             let elapsed = now - left
             if elapsed < 0 || elapsed >= delay { locked = true }
         }
+        self.required = required
         backgroundAt = nil
         phase = .active
     }
@@ -39,6 +42,7 @@ struct PrivacyAccessPolicy {
 
     mutating func setRequired(_ required: Bool, authenticated: Bool) {
         epoch &+= 1
+        self.required = required
         locked = required && !authenticated
     }
 

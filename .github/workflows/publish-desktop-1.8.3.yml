@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      VALIDATED_SHA: 453617f0170456c27dbacc74b94668f8029d48a9
+      VALIDATED_SHA: ca74ab30069655228ea22dfe772588230a576619
     steps:
       - uses: actions/checkout@v5
         with:
@@ -343,7 +343,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: lj487/piko
       RELEASE_TAG: desktop-1.8.3
-      RELEASE_COMMIT: 453617f0170456c27dbacc74b94668f8029d48a9
+      RELEASE_COMMIT: ca74ab30069655228ea22dfe772588230a576619
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -372,6 +372,7 @@ jobs:
           - 新进入 Windows 看片版账号工作区默认打开人物页。
           - 人物、最近、文件、我的、任务五个入口独立纵向排列；保留文件与任务快捷键。
           - 复用既有人物索引、搜索、收藏与人物视频列表。
+          - 修复 Windows「我的」页滚动，右侧增加可拖动滚动条，避免桌面顶栏拦截滚动。
           - 保留 1.8.2 网盘整理确认和恢复机制。
           - 共享模块、桌面单测、安装包验证与便携版启动冒烟均为发布门槛。
           - 安装包未使用正式代码签名证书；未进行实际账号与 Windows 10 真机验收。
@@ -384,7 +385,7 @@ jobs:
           python3 - <<'PY'
           import json, pathlib, hashlib
           r=json.loads(pathlib.Path("../assets.json").read_text())
-          assert r["targetCommitish"] == "453617f0170456c27dbacc74b94668f8029d48a9"
+          assert r["targetCommitish"] == "ca74ab30069655228ea22dfe772588230a576619"
           assets={a["name"]:a for a in r["assets"]}
           for f in pathlib.Path(".").iterdir():
               if f.is_file():

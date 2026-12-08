@@ -1,6 +1,8 @@
 package dev.piko.shared.viewer
 
 import dev.piko.shared.viewer.plugins.PluginAction
+import dev.piko.shared.viewer.plugins.PluginPermission
+import kotlin.test.assertNotEquals
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -23,7 +25,8 @@ class PluginActionsTest {
     )
     private val action = PluginAction("sort.js", "pack", "整理")
 
-    private fun plan(ops: String) = pluginPlan(action, Json.parseToJsonElement(ops), view)
+    private fun plan(ops: String, permissions: Set<PluginPermission> = PluginPermission.entries.toSet()) =
+        pluginPlan(action, Json.parseToJsonElement(ops), view, permissions)
 
     @Test
     fun `the script sees the drive without the pending, library and hidden folders`() {
@@ -65,8 +68,24 @@ class PluginActionsTest {
 
     @Test
     fun `a reply that is not a list does nothing`() {
-        val plan = pluginPlan(action, JsonPrimitive("hello"), view)
+        val plan = pluginPlan(action, JsonPrimitive("hello"), view, setOf(PluginPermission.ACTION_READ))
         assertEquals(0, plan.total)
         assertEquals(listOf("插件回的不是一张单子"), plan.skipped)
+    }
+
+    @Test
+    fun `denied writes and guessed hidden IDs never enter a confirmed plan`() {
+        val result = plan("""[
+          {"op":"rename","id":"v1","name":"changed.mp4"},
+          {"op":"move","id":"v3","to":"/其他"},
+          {"op":"pending","id":"v2"},
+          {"op":"move","id":"h1","to":"/其他"}
+        ]""", setOf(PluginPermission.ACTION_READ, PluginPermission.RENAME))
+        assertEquals(mapOf("v1" to "changed.mp4"), result.renames)
+        assertEquals(1, result.total)
+        assertEquals(3, result.skipped.size)
+        val changed = CatalogView(view.rows + ("v1" to CatalogRow("v1", "pack", "externally-changed.mp4", false)))
+        assertNotEquals(result.sourceDigest, pluginSourceDigest(changed, result.sourceIds))
+        assertEquals(0, plan("""[{"op":"rename","id":"v1","name":"changed.mp4"}]""", setOf(PluginPermission.RENAME)).total)
     }
 }

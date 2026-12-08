@@ -103,7 +103,8 @@ class ImportOrganizer(
         val dests = mutableListOf<String>()
         for (video in main) place(folders, job, video, subtitles, alone = job.mains == 1)?.let { dests += it }
         for (album in albums(files)) {
-            val dest = dests.distinct().singleOrNull()?.takeIf { it.startsWith("$PERSON_ROOT/") }
+            val containsCode = videos.any { !it.moved && it.coded && it.folders.take(album.folders.size) == album.folders }
+            val dest = if (containsCode) OTHER_DIR else dests.distinct().singleOrNull()?.takeIf { it.startsWith("$PERSON_ROOT/") }
                 ?: rules.matchPerson((listOf(job.name) + album.folders).joinToString(" "), persons)?.let { "$PERSON_ROOT/$it" }
                 ?: OTHER_DIR
             val name = album.folders.last()

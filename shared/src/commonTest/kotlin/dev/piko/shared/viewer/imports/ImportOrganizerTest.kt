@@ -123,12 +123,24 @@ class ImportOrganizerTest {
         }
     }
 
-    private fun assertCodeDestinations(cloud: FakeCloud, incoming: Map<String, String>) {
+    private fun assertCodeDestinations(cloud: FakeCloud, incoming: Map<String, String>, job: ImportJob) {
         for ((id, oldPath) in incoming) {
             val row = cloud.nodes.getValue(id)
             if (row.item.isFolder || extOf(row.name) !in VIDEO_EXT) continue
             val path = cloud.pathOf(id)
             if (path.startsWith("$IMPORT_TRASH/")) continue
+            // A tiny accessory video can remain inside an intact photo album. Verify the
+            // original relative path and album receipt rather than exempting arbitrary files.
+            val album = job.report.placed.firstOrNull { placed ->
+                val name = placed.name.removeSuffix("（写真图集）")
+                placed.name.endsWith("（写真图集）") &&
+                    oldPath.contains("/$name/") &&
+                    path == "${placed.dest}/$name/${oldPath.substringAfter("/$name/")}"
+            }
+            if (album != null) {
+                assertFalse(path.startsWith("$PERSON_ROOT/") && rules.javName(stemOf(row.name)) != null, oldPath)
+                continue
+            }
             val own = rules.javName(stemOf(oldPath.substringAfterLast('/')))
             val inherited = oldPath.substringBeforeLast('/').split('/').asReversed().firstNotNullOfOrNull { rules.javName(it) }
             val unc = rules.uncensoredCode(oldPath)
@@ -150,7 +162,7 @@ class ImportOrganizerTest {
             ImportOrganizer(cloud, rules).run(job)
             assertEquals(fileIds, cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet(), "case $index")
             if (changed) {
-                assertCodeDestinations(cloud, incoming)
+                assertCodeDestinations(cloud, incoming, job)
                 assertTrue(job.pending.isEmpty(), "case $index")
                 return@forEachIndexed
             }
@@ -202,6 +214,23 @@ class ImportOrganizerTest {
         assertTrue("/日本番号/QXZC/QXZC-321.mp4" in cloud.files(), cloud.files().toString())
         assertTrue("/按人物/张三 Zhang San/张三 普通视频.mp4" in cloud.files(), cloud.files().toString())
         assertTrue(cloud.files().none { it.startsWith("$PERSON_ROOT/") && rules.javName(stemOf(it.substringAfterLast('/'))) != null })
+    }
+
+    @Test
+    fun `photo album keeps its small accessory video without a person folder`() = runBlocking {
+        val cloud = FakeCloud().apply {
+            folder("/按人物/张三 Zhang San")
+            put("/_导入中/t/张三 QXZA-557.mp4", size = 2_000_000_000, hash = "A")
+            repeat(6) { put("/_导入中/t/张三 写真/$it.jpg", size = 2_000_000) }
+            put("/_导入中/t/张三 写真/合集/QXZE-777.ts", size = 5_000_000, hash = "B")
+        }
+        val before = cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet()
+        val job = job()
+        ImportOrganizer(cloud, rules).run(job)
+        assertEquals(before, cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet())
+        assertTrue("/其他/新下载/张三 写真/合集/QXZE-777.ts" in cloud.files(), cloud.files().toString())
+        repeat(6) { assertTrue("/其他/新下载/张三 写真/$it.jpg" in cloud.files()) }
+        assertTrue("/日本番号/QXZA/QXZA-557.mp4" in cloud.files())
     }
 
     @Test

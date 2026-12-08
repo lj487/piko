@@ -78,7 +78,12 @@ fun findDuplicates(catalog: CatalogView, rules: ImportRules, infoOf: (String) ->
     val metadata = catalog.videos.filter { (row, _) ->
         row.id !in exactIds && row.hash.isNotBlank() && row.size > 0 &&
             row.width > 0 && row.height > 0 && row.duration.isFinite() && row.duration > 0
-    }.groupBy { (row, _) -> Triple(row.size, row.width, row.height) }.values.flatMap { rows ->
+    }.groupBy { (row, _) ->
+        // Matching technical metadata does not establish that distinct known episodes
+        // are the same content. Keep code/part boundaries even when byte counts match.
+        val code = infoOf(row.name)
+        Triple(row.size, row.width, row.height) to code?.let { it.code to it.part }
+    }.values.flatMap { rows ->
         val buckets = mutableListOf<MutableList<Pair<CatalogRow, String>>>()
         for (row in rows.sortedBy { it.first.duration }) {
             val last = buckets.lastOrNull()

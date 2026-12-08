@@ -730,8 +730,8 @@ private fun LibraryOrganizationRow(work: ViewerWork, openDuplicates: () -> Unit)
         title = { Text("一键恢复") },
         text = { Text("将本批已尝试的 ${state.recoverable} 个文件恢复到原目录和原名称。找不到原文件或遇到冲突时保留恢复记录，不覆盖其他文件。") },
         confirmButton = {
-            PikoDialogConfirm(onClick = { restore = false; open = true; work.organization.restore() },
-                enabled = state.hasRecovery && !state.running && !state.recoveryBlocked) { Text("确认恢复") }
+            PikoDialogConfirm(label = "确认恢复", onClick = { restore = false; open = true; work.organization.restore() },
+                enabled = state.hasRecovery && !state.running && !state.recoveryBlocked)
         },
         dismissButton = { TextButton(onClick = { restore = false }) { Text("取消") } },
     )
@@ -740,8 +740,8 @@ private fun LibraryOrganizationRow(work: ViewerWork, openDuplicates: () -> Unit)
         title = { Text("结束恢复保护？") },
         text = { Text("保留本批整理后的文件位置和名称，并清除本批恢复记录。此操作不能撤销。") },
         confirmButton = {
-            PikoDialogConfirm(onClick = { keep = false; work.organization.keepChanges() },
-                enabled = state.hasRecovery && !state.running && !state.recoveryBlocked) { Text("保留结果") }
+            PikoDialogConfirm(label = "保留结果", onClick = { keep = false; work.organization.keepChanges() },
+                enabled = state.hasRecovery && !state.running && !state.recoveryBlocked)
         },
         dismissButton = { TextButton(onClick = { keep = false }) { Text("取消") } },
     )

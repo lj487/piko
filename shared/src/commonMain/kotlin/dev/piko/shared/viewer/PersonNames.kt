@@ -84,10 +84,12 @@ internal class PersonNames(index: PeopleIndex, private val rules: RuleData?) {
         // Migrate only original name-derived CODE cards, not arbitrary manually named cards.
         val renamed = index.edits.orEmpty().filter { it.kind == EditKind.NAME && it.state == DoneEdit.State.OK }
             .mapTo(mutableSetOf()) { key(it.to) }
+        val approvedLabels = translations.values.flatten().mapTo(mutableSetOf(), ::key)
         val names = index.people.map { person ->
             val raw = person.automaticNameSource ?: person.name.takeIf {
                 PersonKind.CODE in person.kinds && person.sourceIds.isEmpty() &&
-                    person.id == personIdOf(it) && key(it) !in renamed
+                    byId[person.id]?.name == it && person.id == personIdOf(it) &&
+                    key(it) !in renamed && key(it) !in approvedLabels
             } ?: return@map person
             val approvedNames = translations[key(raw)].orEmpty().distinctBy(::key)
             if (approvedNames.size > 1) return@map person

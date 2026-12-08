@@ -174,8 +174,21 @@ class ImportOrganizerTest {
                 return@forEachIndexed
             }
             val expected = case.jsonObject
-            assertEquals(expected.getValue("after").texts(), cloud.all(), "case $index")
-            assertEquals(expected.getValue("placed").texts(), job.report.placed.map { "${it.dest}/${it.name}" }.sorted(), "case $index")
+            // Historical case 43 used the task folder code even for a distinct video title.
+            // Keep the original fixture intact, but correct its two path expectations explicitly.
+            // All file IDs, directories, receipts and counters are still checked.
+            val pathCorrections = if (index == 43) {
+                assertEquals("QXZA-557", expected.getValue("name").jsonPrimitive.content)
+                assertTrue("/_导入中/QXZA-557/【国产极品】小美.mp4" in incoming.values)
+                mapOf("/日本番号/QXZA/QXZA-557.mp4" to "/其他/新下载/小美.mp4")
+            } else emptyMap()
+            fun expectedPaths(key: String): List<String> {
+                val paths = expected.getValue(key).texts()
+                assertTrue(pathCorrections.keys.all { it in paths }, "case $index $key: stale fixture correction")
+                return paths.map { pathCorrections[it] ?: it }.sorted()
+            }
+            assertEquals(expectedPaths("after"), cloud.all(), "case $index")
+            assertEquals(expectedPaths("placed"), job.report.placed.map { "${it.dest}/${it.name}" }.sorted(), "case $index")
             assertEquals(expected.getValue("dups").jsonPrimitive.int, job.report.dups.size, "case $index")
             assertEquals(expected.getValue("extras").jsonPrimitive.int, job.report.extras.size, "case $index")
             assertEquals(expected.getValue("junk").jsonPrimitive.int, job.report.junk, "case $index")

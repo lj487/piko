@@ -114,7 +114,7 @@ class DuplicateWork internal constructor(
                 val path = view.pathOf(row.parent)?.takeUnless(::isPendingPath) ?: return@rowLoop null
                 copies.of(row, path)
             }
-            if (rows.size < 2) null else SameCode("整理待确认", 0, rows)
+            if (rows.size < 2) null else SameCode("整理待确认", 0, rows, organizationGroupId = group.first())
         }
         val ids = queued.flatMapTo(HashSet()) { group -> group.copies.map { it.row.id } }
         return DuplicateReport(
@@ -158,7 +158,7 @@ class DuplicateWork internal constructor(
         if (gone.size >= group.copies.size || gone.any { it !in group.copies }) return
         duplicateState.update { it.copy(report = DuplicateReport(report.same, report.unclear - group), problem = null) }
         if (gone.isEmpty()) {
-            if (group.code == "整理待确认") {
+            if (group.organizationGroupId != null) {
                 val owner = context.owner
                 val ids = group.copies.mapTo(HashSet()) { it.row.id }
                 inTurn {

@@ -80,8 +80,6 @@ internal val AlikeKind.label: String
         AlikeKind.LIVE -> tr("录像重叠", "Overlapping recordings", "録画の重なり", "녹화 겹침", "錄影重疊")
     }
 
-private val SameCode.key: String get() = "code-$code-$part"
-
 private val SameCode.label: String
     get() = code + (if (part > 0) tr(" 第 $part 集", " part $part", " パート$part", " 파트 $part", " 第 $part 集") else "") + tr(" · ${copies.size} 份", " · ${copies.size} copies", " · ${copies.size} 件", " · ${copies.size}개", " · ${copies.size} 份")
 

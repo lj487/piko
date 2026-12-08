@@ -124,6 +124,7 @@ class ViewerWork(
     /** 唤醒长期没看的视频（见 WarmWork.kt）。 */
     val warm = WarmWork(kept, now, { context.owner?.let { catalog.view(it).videos.map { row -> row.first.id } } }, PikPakWarmProbe(context::drive))
     val pictures = PictureWork(context, avbase, { fresh }, ::photoOf, faces::reader, faces::book) { refresh() }
+    suspend fun faceReader(): dev.piko.shared.viewer.faces.FaceReader? = faces.reader()
     val canKeepKey: Boolean get() = secrets != null
     val processingStatus = context.processing.state
     private val manualProcessingSync = Mutex()

@@ -112,8 +112,8 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
     val pending by data.edits.pending.collectAsStateWithLifecycle()
     val lock = data.lock
     var locked by remember { mutableStateOf(lock?.enabled == true) }
-    var playbackOpen by rememberSaveable { mutableStateOf(false) }
-    var advancedOpen by rememberSaveable { mutableStateOf(false) }
+    var playbackOpen by rememberSaveable { mutableStateOf(platform.closeToTray != null) }
+    var advancedOpen by rememberSaveable { mutableStateOf(platform.closeToTray != null) }
     Column {
         SettingsGroup(tr("常用", "Essentials", "よく使う機能", "자주 쓰는 기능", "常用")) {
             SettingsNavigationRow(
@@ -134,6 +134,16 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 supporting = tr("外观、字幕与下载", "Appearance, subtitles and downloads", "外観、字幕、ダウンロード", "모양, 자막 및 다운로드", "外觀、字幕與下載"),
                 onClick = { onOpenPane(Screen.Settings) },
             )
+        }
+        if (platform.closeToTray != null) {
+            SettingsGroup(tr("版本更新", "Updates", "更新", "업데이트", "版本更新")) {
+                SettingsNavigationRow(
+                    icon = Icons.Outlined.CloudDownload,
+                    title = tr("下载 Windows 新版本", "Download Windows updates", "Windows 更新を取得", "Windows 업데이트 다운로드", "下載 Windows 新版本"),
+                    supporting = tr("当前版本 ${platform.appVersion}，打开项目正式发布页", "Current version ${platform.appVersion}; open official project releases", "現在 ${platform.appVersion}、リリースを開く", "현재 ${platform.appVersion}, 릴리스 열기", "目前版本 ${platform.appVersion}，開啟專案發布頁"),
+                    onClick = { platform.openUrl("https://github.com/lj487/piko/releases") },
+                )
+            }
         }
         data.work?.let { WorkRows(data, it, onOpenPane) }
         if (data.work == null) {
@@ -480,11 +490,11 @@ private fun ComputerTasksRow(data: ViewerData) {
 @Composable
 private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) -> Unit) {
     val choices by data.settings.flow.collectAsStateWithLifecycle()
-    val faces by work.faces.state.collectAsStateWithLifecycle()
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
     var importing by remember { mutableStateOf(false) }
     var keying by remember { mutableStateOf(false) }
-    var toolsOpen by rememberSaveable { mutableStateOf(false) }
+    val tray = LocalPikoPlatform.current.closeToTray
+    var toolsOpen by rememberSaveable { mutableStateOf(tray != null) }
     val active = jobs.count { it.state == JobState.DOWNLOADING || it.state == JobState.ORGANIZING }
     val asking = jobs.count { it.state == JobState.ASKING }
     val failed = jobs.count { it.state == JobState.FAILED }
@@ -508,7 +518,16 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             onClick = { onOpenPane(Screen.Duplicates) },
             trailingIcon = null,
         )
-        if (data.canKeepAlive) {
+        if (tray != null) {
+            val enabled by tray.enabled.collectAsStateWithLifecycle()
+            SettingsSwitchRow(
+                icon = Icons.Outlined.Bolt,
+                title = tr("App 后台保持", "Keep app running in background", "バックグラウンドで維持", "앱 백그라운드 유지", "App 後台保持"),
+                supporting = tr("关闭窗口后留在系统托盘，任务继续运行。退出托盘或电脑休眠会停止。", "Keep working in the system tray after closing the window. Exit or sleep stops work.", "ウィンドウを閉じてもトレイで継続します。", "창을 닫아도 트레이에서 계속 실행합니다.", "關閉視窗後留在系統匣，任務繼續執行。"),
+                checked = enabled,
+                onCheckedChange = { tray.set(it) },
+            )
+        } else if (data.canKeepAlive) {
             SettingsSwitchRow(
                 icon = Icons.Outlined.Bolt,
                 title = tr("App 后台保持", "Keep app running in background", "バックグラウンドで維持", "앱 백그라운드 유지", "App 後台保持"),
@@ -550,7 +569,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
                 onCheckedChange = { wanted -> data.settings.change { it.copy(clipboard = wanted) } },
             )
             WarmRow(work)
-            if (work.faces.canRecognise && work.faces.canPickModels && faces.model < 100) ModelRows(work.faces)
+            if (work.faces.canRecognise && work.faces.canPickModels) ModelRows(work.faces)
             if (work.canKeepKey) {
                 SettingsNavigationRow(
                     icon = Icons.Outlined.Key,
@@ -726,7 +745,9 @@ private fun LibraryScanRow(data: ViewerData, hours: Int) {
                         Text(tr("扫描范围：$count 个视频", "Scan scope: $count videos", "対象：$count 本の動画", "Scan scope: $count videos", "掃描範圍：$count 個影片"))
                     }
                     if (last != null) Text(tr("上次成功 $last", "Last successful scan $last", "前回の成功 $last", "최근 성공 $last", "上次成功 $last"))
-                    Text(tr("后台扫描由 iOS 在到期后安排", "iOS schedules background scans after they are due", "予定時刻以降に iOS が実行します", "예정 시간 이후 iOS가 실행합니다", "到期後由 iOS 安排後台掃描"))
+                    Text(if (LocalPikoPlatform.current.closeToTray != null)
+                        tr("App 运行时按设定间隔自动扫描，后台保持可让关窗后继续。", "Scans at the selected interval while the app runs, including in the tray.", "実行中は設定間隔でスキャンします。", "실행 중 설정 간격으로 스캔합니다.", "App 執行時按設定間隔自動掃描。")
+                        else tr("后台扫描由 iOS 在到期后安排", "iOS schedules background scans after they are due", "予定時刻以降に iOS が実行します", "예정 시간 이후 iOS가 실행합니다", "到期後由 iOS 安排後台掃描"))
                     LIBRARY_SCAN_HOURS.forEach { each ->
                         TextButton(onClick = { data.settings.change { it.copy(libraryScanHours = each) } }) {
                             Text(interval(each) + if (each == hours) " ✓" else "")

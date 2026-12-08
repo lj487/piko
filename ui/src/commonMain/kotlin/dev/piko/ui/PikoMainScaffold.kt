@@ -247,12 +247,12 @@ fun PikoMainScaffold(
     LaunchedEffect(desktop) {
         if (desktop) {
             workspaceModel.ongoingWorkShown = false
-            if (currentTab == MainTab.SETTINGS) currentTab = MainTab.FILES
+            if (currentTab == MainTab.SETTINGS && !ViewerMode.active) currentTab = MainTab.FILES
         }
     }
     LaunchedEffect(workspaceModel.returnedOrigin) {
         workspaceModel.consumeReturnedOrigin()?.let { origin ->
-            currentTab = if (desktop && origin.tab == MainTab.SETTINGS) MainTab.FILES else origin.tab
+            currentTab = if (desktop && origin.tab == MainTab.SETTINGS && !ViewerMode.active) MainTab.FILES else origin.tab
             nav.resetToHome()
             origin.screens.drop(1).forEach(backStack::add)
         }

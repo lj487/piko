@@ -1,0 +1,253 @@
+name: Publish validated iOS viewer 1.8.5
+on:
+  push:
+    branches: [codex/publish-viewer-1.8.5]
+    paths: [.github/workflows/publish-viewer-1.8.5.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-viewer-1.8.5
+  cancel-in-progress: true
+
+jobs:
+  jvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Verify exact release source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only 4e7750cdd5d91a95aae70551ec21560022191e37 HEAD)" = ".github/workflows/publish-viewer-1.8.5.yml"
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: temurin
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Shared and UI tests (retry once on failure)
+        shell: bash
+        run: |
+          set -euo pipefail
+          tasks=(:shared:desktopTest :ui-core:desktopTest :ui-drive:desktopTest :ui-player:desktopTest :ui-settings:desktopTest :ui-transfers:desktopTest :ui-reader:desktopTest :ui:desktopTest)
+          if ! ./gradlew "${tasks[@]}" --no-daemon --stacktrace; then
+            mkdir -p first-attempt
+            cp -r shared/build/reports/tests first-attempt/shared || true
+            ./gradlew "${tasks[@]}" --no-daemon --stacktrace --rerun-tasks
+          fi
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: jvm-smoke-reports
+          path: |
+            first-attempt/
+            shared/build/reports/tests/
+            ui-core/build/reports/tests/
+            ui-drive/build/reports/tests/
+            ui-player/build/reports/tests/
+            ui-settings/build/reports/tests/
+            ui-transfers/build/reports/tests/
+            ui-reader/build/reports/tests/
+            ui/build/reports/tests/
+          if-no-files-found: ignore
+
+  # WinRT、窗口过程、更新清单与 Windows 原生库的用例只能在 Windows 上跑
+
+  desktop-unit:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: zulu
+
+      # 停在 v5 的理由见 release.yml
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Test
+        id: test
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktopApp:desktopTest --stacktrace
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "desktopTest failed on first attempt (exit $LASTEXITCODE), archiving report and retrying..."
+            "retried=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            if (Test-Path desktopApp/build/reports/tests) {
+              Copy-Item desktopApp/build/reports/tests desktopApp/build/reports/tests-attempt1 -Recurse -Force
+            }
+            .\gradlew.bat :desktopApp:desktopTest --stacktrace --rerun-tasks
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload test report
+        if: failure() || steps.test.outputs.retried == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-test-report
+          path: |
+            desktopApp/build/reports/tests
+            desktopApp/build/reports/tests-attempt1
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # 凭据存进钥匙串的行为（-U 覆盖、-i 的行长上限、锁着时的退出码）只能在真实的 macOS 上验
+
+  macos-keychain:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: zulu
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Keychain tests
+        run: ./gradlew :shared:desktopTest --tests '*MacKeychainVaultTest*' --no-daemon --stacktrace
+
+      # 锁着的钥匙串报什么退出码与错误要记下来，成败都打出测试的标准输出
+      - name: Print test output
+        if: always()
+        run: cat shared/build/test-results/desktopTest/TEST-*MacKeychainVaultTest*.xml || true
+
+  # iOS 原生编译链接、SQLite 系统库绑定、模拟器单测与 iOS 15 部署目标宿主冷启动（复用 ios-native.yml）
+
+  ios-simulator:
+    uses: ./.github/workflows/ios-native.yml
+    with:
+      sdk-main: false
+
+  ipa:
+    if: github.repository == 'lj487/piko'
+    uses: ./.github/workflows/ios-ipa.yml
+    with:
+      version: '1.8.5'
+      version-code: '44'
+      artifact-name: piko-ios-arm64-1.8.5.ipa
+    # No signing credentials inherited: preserve the existing unsigned sideload release format.
+  publish:
+    needs: [jvm, desktop-unit, macos-keychain, ios-simulator, ipa]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_REPO: lj487/piko
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_COMMIT: 4e7750cdd5d91a95aae70551ec21560022191e37
+      RELEASE_TAG: viewer-1.8.5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: piko-ios-arm64-1.8.5.ipa
+          path: release-artifact
+          skip-decompress: true
+      - name: Verify device IPA and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          original="release-artifact/piko-ios-arm64-1.8.5.ipa"
+          test -s "$original"
+          python3 - "$original" <<'VERIFY'
+          import hashlib
+          import plistlib
+          import struct
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          def device_slice(image):
+              magic, count = struct.unpack_from(">II", image)
+              offsets = [0]
+              if magic in (0xCAFEBABE, 0xCAFEBABF):
+                  fmt = ">IIQQII" if magic == 0xCAFEBABF else ">IIIII"
+                  offsets = [part[2] for part in (struct.unpack_from(fmt, image, 8 + i * struct.calcsize(fmt))
+                                                for i in range(count)) if part[0] == 0x100000C]
+              for offset in offsets:
+                  signature, cpu, _, _, commands = struct.unpack_from("<IIIII", image, offset)
+                  if signature != 0xFEEDFACF or cpu != 0x100000C:
+                      continue
+                  platform, signed = False, False
+                  cursor = offset + 32
+                  for _ in range(commands):
+                      command, length = struct.unpack_from("<II", image, cursor)
+                      assert length >= 8 and cursor + length <= len(image)
+                      platform |= command == 0x25 or (command == 0x32 and struct.unpack_from("<I", image, cursor + 8)[0] == 2)
+                      signed |= command == 0x1D
+                      cursor += length
+                  if platform:
+                      return signed
+              return None
+
+          ipa = Path(sys.argv[1])
+          with ipa.open("rb") as file:
+              digest = hashlib.file_digest(file, "sha256").hexdigest()
+          with ZipFile(ipa) as package:
+              assert package.testzip() is None, "Corrupt IPA member"
+              names = package.namelist()
+              assert all(not name.startswith("/") and ".." not in name.split("/") for name in names)
+              root = "Payload/Piko.app/"
+              info = plistlib.loads(package.read(root + "Info.plist"))
+              for key, value in {"CFBundleShortVersionString": "1.8.5", "CFBundleVersion": "44", "MinimumOSVersion": "15.0"}.items():
+                  assert info.get(key) == value, (key, info.get(key))
+              binary = package.read(root + "Piko")
+              assert device_slice(binary) is not None
+              vlc = package.read(root + "Frameworks/MobileVLCKit.framework/MobileVLCKit")
+              assert device_slice(vlc) is not None
+              assert b"MobileVLCKit.framework/MobileVLCKit" in binary
+              assert b"GNU LESSER GENERAL PUBLIC LICENSE" in package.read(root + "COPYING.txt").upper()
+              assert any(n.startswith(root + "compose-resources/") for n in names)
+              assert root + "embedded.mobileprovision" not in names
+              assert not any(n.startswith(root + "_CodeSignature/") for n in names)
+              assert all(fragment not in binary for fragment in (b"C:\\Users\\liu", b"/Users/liu/", b"MKV pause/seek/resume probe"))
+              print(info["CFBundleIdentifier"], "1.8.5 (44), iOS 15+, arm64", ipa.stat().st_size, digest)
+          VERIFY
+          asset="release-artifact/piko-viewer-1.8.5.ipa"
+          mv "$original" "$asset"
+          digest=$(sha256sum "$asset" | cut -d' ' -f1)
+          printf '%s  %s\n' "$digest" "$(basename "$asset")" > release-artifact/SHA256SUMS.txt
+          cat > release-notes.md <<'NOTES'
+          ## Piko iOS 1.8.5
+          - 插件按账号与具体版本逐项授权；支持独立字幕、移动、改名及待删除权限。旧版 JavaScript 插件须重新授权，JSON 设置保持原白名单。
+          - 插件操作须确认预览；执行前重新读取插件、核验权限与源文件；拒绝隐藏目录、未授权操作及重名冲突，不永久删除。
+          - 全库补齐缺失海报与头像，图像质量检查、云端内容复用、上传读回核验、持久化续传及单独重试同步入口。
+          - 保留主动生成人物索引、确认上传、历史版本保留、整理预览及一键恢复。
+          - 日语名称自动中文化、原名别名搜索、同名人物冲突审核；未审核禁止上传，审核记录随索引保存。
+          - 包含 iOS 查看权限与可配置重新认证改动。iOS 15+，arm64，构建号 44；未签名 IPA 需自行签名侧载。
+          - 发布门控：本次构建的共享、桌面、iOS 模拟器及钥匙串测试须通过；Android 不作为发布门槛，尚无真机及真实网盘验收。
+          - 现有正式索引引用的历史图片尚未全量失效清查；插件批次执行没有独立一键回滚。
+          NOTES
+          printf '\nSHA-256 `%s`\n' "$digest" >> release-notes.md
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release already exists; verify instead of overwriting."
+          else
+            gh release create "$RELEASE_TAG" "$asset" release-artifact/SHA256SUMS.txt --target "$RELEASE_COMMIT" \
+              --title 'Piko 看片版 1.8.5' --notes-file release-notes.md --draft --latest=false
+          fi
+          gh release view "$RELEASE_TAG" --json targetCommitish,isPrerelease,assets |
+            jq -e --arg sha "$RELEASE_COMMIT" --arg digest "sha256:$digest" \
+              '.targetCommitish == $sha and (.isPrerelease | not) and (.assets | any(.name == "piko-viewer-1.8.5.ipa" and .digest == $digest)) and (.assets | any(.name == "SHA256SUMS.txt"))'
+          if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = "true" ]; then
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          gh release download "$RELEASE_TAG" --pattern piko-viewer-1.8.5.ipa --output published.ipa
+          printf '%s  %s\n' "$digest" published.ipa | sha256sum --check

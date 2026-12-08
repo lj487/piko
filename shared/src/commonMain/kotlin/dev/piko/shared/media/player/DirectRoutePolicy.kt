@@ -3,7 +3,7 @@ package dev.piko.shared.media.player
 /** Prototype policy only; the existing player owns stream eligibility and route switches.
  * Use a monotonic clock; records are process-local and separated by network category.
  */
-internal class DirectRoutePolicy(private val nowMillis: () -> Long) {
+class DirectRoutePolicy(private val nowMillis: () -> Long) {
     enum class Network { WIFI, OTHER }
     private data class Failure(val count: Int, val timestamp: Long)
     private val failures = mutableMapOf<Network, Failure>()

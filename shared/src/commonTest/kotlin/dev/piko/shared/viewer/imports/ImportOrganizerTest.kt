@@ -104,13 +104,56 @@ class ImportOrganizerTest {
         return cloud to ImportJob("j", "magnet:?", 0, name = name, fileId = entry)
     }
 
+    // 旧电脑样本先识别人名/片商，新的规则优先识别番号。
+    // 只对确实改变了分类前提的样本改为验证新规则，其他样本仍核对完整历史结果。
+    private fun changedPrecedence(cloud: FakeCloud): Boolean {
+        val persons = rules.personAliases(cloud.nodes.keys.map(cloud::pathOf).filter {
+            it.substringBeforeLast('/') == PERSON_ROOT
+        }.map { it.substringAfterLast('/') })
+        val studios = cloud.nodes.keys.map(cloud::pathOf).filter {
+            it.substringBeforeLast('/') == STUDIO_ROOT
+        }.map { it.substringAfterLast('/') }
+        return cloud.nodes.entries.any { (id, node) ->
+            val path = cloud.pathOf(id)
+            if (node.item.isFolder || !path.startsWith("$IMPORT_ROOT/") || extOf(node.name) !in VIDEO_EXT) return@any false
+            val names = listOf(stemOf(node.name)) + path.substringBeforeLast('/').removePrefix("$IMPORT_ROOT/").split('/').asReversed()
+            val context = names.map(rules::cleanName).joinToString(" ")
+            names.any { rules.javName(it) != null } && rules.uncensoredCode(context) == null &&
+                (rules.matchPerson(context, persons) != null || rules.matchStudio(context, studios) != null)
+        }
+    }
+
+    private fun assertCodeDestinations(cloud: FakeCloud, incoming: Map<String, String>) {
+        for ((id, oldPath) in incoming) {
+            val row = cloud.nodes.getValue(id)
+            if (row.item.isFolder || extOf(row.name) !in VIDEO_EXT) continue
+            val path = cloud.pathOf(id)
+            if (path.startsWith("$IMPORT_TRASH/")) continue
+            val own = rules.javName(stemOf(oldPath.substringAfterLast('/')))
+            val inherited = oldPath.substringBeforeLast('/').split('/').asReversed().firstNotNullOfOrNull { rules.javName(it) }
+            val unc = rules.uncensoredCode(oldPath)
+            val code = own ?: inherited
+            if (unc != null) assertEquals("$JAV_ROOT/$NO_CENSOR", path.substringBeforeLast('/'), oldPath)
+            else if (code != null) assertEquals("$JAV_ROOT/${code.code.substringBefore('-')}", path.substringBeforeLast('/'), oldPath)
+        }
+    }
+
     @Test
-    fun `everything ends up where the computer would put it`() = runBlocking {
+    fun `historical fixtures and new code priority both preserve files`() = runBlocking {
         val cases = Json.parseToJsonElement(ORGANIZER_FIXTURE).jsonObject.getValue("cases").jsonArray
         assertTrue(cases.size >= 80)
         cases.forEachIndexed { index, case ->
             val (cloud, job) = load(case)
+            val changed = changedPrecedence(cloud)
+            val incoming = cloud.nodes.keys.associateWith(cloud::pathOf).filterValues { it.startsWith("$IMPORT_ROOT/") }
+            val fileIds = cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet()
             ImportOrganizer(cloud, rules).run(job)
+            assertEquals(fileIds, cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet(), "case $index")
+            if (changed) {
+                assertCodeDestinations(cloud, incoming)
+                assertTrue(job.pending.isEmpty(), "case $index")
+                return@forEachIndexed
+            }
             val expected = case.jsonObject
             assertEquals(expected.getValue("after").texts(), cloud.all(), "case $index")
             assertEquals(expected.getValue("placed").texts(), job.report.placed.map { "${it.dest}/${it.name}" }.sorted(), "case $index")
@@ -127,6 +170,8 @@ class ImportOrganizerTest {
         val cases = Json.parseToJsonElement(ORGANIZER_FIXTURE).jsonObject.getValue("cases").jsonArray
         cases.take(60).forEachIndexed { index, case ->
             val (cloud, first) = load(case)
+            val (baseline, baselineJob) = load(case)
+            ImportOrganizer(baseline, rules).run(baselineJob)
             val random = Random(index)
             var saved = Json.encodeToString(ImportJob.serializer(), first)
             cloud.fail = { random.nextInt(5) == 0 }
@@ -137,8 +182,40 @@ class ImportOrganizerTest {
                 if (done) break
             }
             assertTrue(tries < 400, "case $index")
-            assertEquals(case.jsonObject.getValue("after").texts(), cloud.all(), "case $index")
+            assertEquals(baseline.all(), cloud.all(), "case $index")
         }
+    }
+
+    @Test
+    fun `code priority keeps performer and studio aliases out of physical code paths`() = runBlocking {
+        val cloud = FakeCloud().apply {
+            folder("/按人物/张三 Zhang San")
+            folder("/欧美片商/Pine Like")
+            put("/_导入中/t/张三/QXZA-557.mp4", hash = "A")
+            put("/_导入中/t/Pine Like QXZB-123.mkv", hash = "B")
+            put("/_导入中/t/张三 QXZC-321/1.mp4", hash = "C")
+            put("/_导入中/t/张三 普通视频.mp4", hash = "D")
+        }
+        ImportOrganizer(cloud, rules).run(job())
+        assertTrue("/日本番号/QXZA/QXZA-557.mp4" in cloud.files(), cloud.files().toString())
+        assertTrue("/日本番号/QXZB/QXZB-123.mkv" in cloud.files(), cloud.files().toString())
+        assertTrue("/日本番号/QXZC/QXZC-321.mp4" in cloud.files(), cloud.files().toString())
+        assertTrue("/按人物/张三 Zhang San/张三 普通视频.mp4" in cloud.files(), cloud.files().toString())
+        assertTrue(cloud.files().none { it.startsWith("$PERSON_ROOT/") && rules.javName(stemOf(it.substringAfterLast('/'))) != null })
+    }
+
+    @Test
+    fun `a legacy person folder exact duplicate does not create a second copy`() = runBlocking {
+        val cloud = FakeCloud().apply {
+            put("/按人物/张三/QXZA-557.mp4", hash = "A")
+            put("/_导入中/t/QXZA-557.mp4", hash = "A")
+        }
+        val old = cloud.nodes.entries.single { cloud.pathOf(it.key) == "/按人物/张三/QXZA-557.mp4" }.value.item
+        val job = job()
+        ImportOrganizer(cloud, rules, { listOf(ExistingItem("/按人物/张三", old)) }).run(job)
+        assertEquals(1, job.report.dups.size)
+        assertTrue("/按人物/张三/QXZA-557.mp4" in cloud.files())
+        assertTrue(cloud.files().none { it.startsWith("$JAV_ROOT/") })
     }
 
     // --- 库里已有同一集 ---

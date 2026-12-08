@@ -206,6 +206,20 @@ class ImportOrganizer(
             video.info = CodeInfo(code, unc = true, own = mine != null)
             return
         }
+        // 番号是物理存储分类，人名仅是索引属性；任何人物/片商别名都不能抢占明确番号。
+        val own = rules.javName(video.stem)
+        val outer = video.folders.asReversed().mapNotNull { rules.javName(it) }
+        if (own != null) {
+            val same = outer.firstOrNull { it.code == own.code }
+            video.kind = VideoKind.JAV                      // 记号（-U、-C）只写在文件夹名里的也算
+            video.info = (if (same != null && !own.unc && !own.sub) own.copy(unc = same.unc, sub = same.sub) else own).copy(own = true)
+            return
+        } else if (outer.isNotEmpty()) {
+            val bare = rules.barePart(stem)
+            video.kind = VideoKind.JAV
+            video.info = outer.first().copy(own = false, bare = bare != null, part = bare ?: outer.first().part)
+            return
+        }
         rules.matchStudio(context, studios)?.let {
             video.kind = VideoKind.STUDIO
             video.key = it
@@ -214,18 +228,6 @@ class ImportOrganizer(
         rules.matchPerson(context, persons)?.let {
             video.kind = VideoKind.PERSON
             video.key = it
-            return
-        }
-        val own = rules.javName(video.stem)
-        val outer = video.folders.asReversed().mapNotNull { rules.javName(it) }
-        if (own != null) {
-            val same = outer.firstOrNull { it.code == own.code }
-            video.kind = VideoKind.JAV                      // 记号（-U、-C）只写在文件夹名里的也算
-            video.info = (if (same != null && !own.unc && !own.sub) own.copy(unc = same.unc, sub = same.sub) else own).copy(own = true)
-        } else if (outer.isNotEmpty()) {
-            val bare = rules.barePart(stem)
-            video.kind = VideoKind.JAV
-            video.info = outer.first().copy(own = false, bare = bare != null, part = bare ?: outer.first().part)
         }
     }
 
@@ -307,6 +309,13 @@ class ImportOrganizer(
             else code + rules.partLabel(video.info.part, job.totals[code] ?: 0) + rules.nameSuffix(video.info)
         val found = listOf(dest, label).distinct().flatMap { path -> listOf(folders, job, path).filter { !it.isFolder && rules.sameCode(it.name, uncensored, code) }.map { ExistingItem(path, it) } }
         found.firstOrNull { sameContent(video.item, it.item) }?.let { return skip(job, video, "${it.path}/${it.item.name}", kept = false) }
+        // 旧版可能已经把相同视频放进人物目录。只核验完全一致的指纹，避免新建第二份。
+        for (match in similar(video.item).filter { sameContent(video.item, it.item) }) {
+            val current = listOf(folders, job, match.path).firstOrNull { it.id == match.item.id &&
+                it.name == match.item.name && sameContent(video.item, it) } ?: continue
+            if (match.path != dest) say(job, "${current.name}：库里已有相同文件，位于 ${match.path}；可通过片库整理归到 $dest")
+            return skip(job, video, "${match.path}/${current.name}", kept = false)
+        }
         val samePart = found.filter { rules.sameCode(it.item.name, uncensored, code, video.info.part) }
         val comparable = samePart.filter { sameLength(video.item.duration, it.item.duration) }
         // 保留旧版已经提交的用户选择；新导入只自动比较时长相近的同一集。

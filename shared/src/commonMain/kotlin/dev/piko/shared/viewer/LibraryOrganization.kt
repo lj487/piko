@@ -221,8 +221,9 @@ internal fun planLibraryOrganization(view: CatalogView, index: PeopleIndex, rule
         val raw = stemOf(row.name)
         val context = "$raw ${path.substringAfterLast('/')}"
         val studio = if (inRoot(path, STUDIO_ROOT)) path.split('/').getOrNull(2) else rules.matchStudio(context, studios)
-        val uncensored = if (studio == null) rules.uncensoredCode(context) else null
-        val code = if (studio == null && uncensored == null) rules.javName(raw) else null
+        // 明确番号优先于人物与片商标签；旧片库文件只移动，不改原文件名。
+        val uncensored = rules.uncensoredCode(raw)
+        val code = if (uncensored == null) rules.javName(raw) else null
         val people = cast[row.id].orEmpty()
         val existing = libraryPath(path)
         val folder = when {

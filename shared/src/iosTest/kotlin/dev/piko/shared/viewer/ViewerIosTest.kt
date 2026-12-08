@@ -28,6 +28,25 @@ import kotlin.test.assertTrue
 /** 桌面上跑过的同一套逻辑，再在 Kotlin/Native 上过一遍：正则与文件读写的实现不同。 */
 class ViewerIosTest {
     @Test
+    fun multiplePeopleReferenceOneCodeFileWithoutPersonFolders() {
+        val rules = dev.piko.shared.viewer.imports.ImportRules(organizationRules)
+        val rows = listOf(
+            CatalogRow("root", "", "日本番号", true),
+            CatalogRow("label", "root", "QXZA", true),
+            CatalogRow("video", "label", "QXZA-557.mp4", false, created = "2026-12-08T00:00:00"),
+        )
+        val view = CatalogView(rows.associateBy { it.id })
+        val base = PeopleIndex(emptyList(), updated = "20261208-000000")
+        val fresh = freshVideos(base, view, rules, { listOf("Example One", "Example Two") }, { null })
+        val index = base.growing(fresh)
+        assertEquals(2, index.people.size)
+        assertTrue(index.people.all { it.folderId == null && it.videoIds == listOf("video") })
+        assertEquals(1, view.videos.size)
+        assertEquals("/日本番号/QXZA", view.videos.single().second)
+        assertEquals("/日本番号/QXZA", planLibraryOrganization(view, index, rules).single().files.single().destination)
+    }
+
+    @Test
     fun originalOrganizationRulesOnNative() {
         val rules = dev.piko.shared.viewer.imports.ImportRules(organizationRules)
         val rows = listOf(

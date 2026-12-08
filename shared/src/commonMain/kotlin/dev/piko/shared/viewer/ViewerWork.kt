@@ -111,8 +111,8 @@ class ViewerWork(
         onMoved(moved)
         tell("查重移好了", "移走了 ${moved.size} 个，在 /_待删除/重复")
     }
-    val organization = LibraryOrganization(context, copies) { refresh(atOnce = true) }
-    val imports = ImportJobs(kept, now, cloud = context::importCloud, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) })
+    val organization = LibraryOrganization(context, copies, ::verifiedOrganizationCodes) { refresh(atOnce = true) }
+    val imports = ImportJobs(kept, now, cloud = context::importCloud, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) }, verifiedCode = ::verifiedImportCode)
     val faces = FaceWork(context, faceKit, files, wantsFaces, { fresh }, { refresh() })
 
     /** 网盘 /_片库/插件 里的设置和脚本（见 plugins/Plugins.kt）。 */
@@ -333,6 +333,28 @@ class ViewerWork(
                 if (size == LOOKUPS) break
             }
         }
+    }
+
+    /** Syntax alone is not evidence. Require an exact work hit with a nonempty cast. */
+    private fun CodeWork?.hasCast(): Boolean = this?.let { it.found && it.actors.any { name -> name.isNotBlank() } } == true
+
+    private suspend fun verifiedImportCode(code: String): Boolean = avbase.work(code).hasCast()
+
+    /** Bound new network lookups during whole-library organization; unverified files stay put. */
+    private suspend fun verifiedOrganizationCodes(codes: List<String>): Set<String> {
+        val verified = mutableSetOf<String>()
+        var requested = 0
+        val owner = context.owner ?: return emptySet()
+        for (code in codes.distinct()) {
+            if (context.owner != owner) return emptySet()
+            val cached = avbase.known(code)
+            val result = cached ?: if (requested < 20) {
+                requested++
+                avbase.work(code)
+            } else null
+            if (result.hasCast()) verified += code
+        }
+        return verified
     }
 
     private suspend fun lookUpAvbase(codes: List<String>): Boolean {

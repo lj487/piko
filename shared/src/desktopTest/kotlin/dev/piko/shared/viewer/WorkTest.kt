@@ -46,7 +46,7 @@ class WorkTest {
         val memory = Memory()
         var now = 1_800_000_000_000
         var placed = 0
-        private val make = { ImportJobs(memory, { now }, { cloud }, { table }, similar) { placed++ } }
+        private val make = { ImportJobs(memory, { now }, { cloud }, { table }, similar, verifiedCode = { true }) { placed++ } }
         var jobs = make()
         suspend fun restart() {
             jobs = make()
@@ -94,7 +94,7 @@ class WorkTest {
                 return AddedTask("t1", made.fileId, made.name)
             }
         }
-        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table })
+        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table }, verifiedCode = { true })
         jobs.open("me")
         repeat(2) { assertEquals(1, jobs.submit(listOf(magnet(1))).added) }
         assertEquals(listOf("add /_导入中", "add /_导入中"), w.cloud.calls)
@@ -113,7 +113,7 @@ class WorkTest {
                 w.cloud.move(ids, folderId)
             }
         }
-        val jobs = ImportJobs(w.memory, { w.now }, { slow }, { table }) { w.placed++ }
+        val jobs = ImportJobs(w.memory, { w.now }, { slow }, { table }, verifiedCode = { true }) { w.placed++ }
         jobs.open("me")
         jobs.submit(listOf(magnet(1)))
         w.finish("t1", "Zhang San show", "Zhang San show.mp4")
@@ -128,7 +128,7 @@ class WorkTest {
         gate.complete(Unit)
         sorting.join()
         assertEquals(setOf(JobState.DONE, JobState.DOWNLOADING), jobs.flow.value.map { it.state }.toSet())
-        val again = ImportJobs(w.memory, { w.now }, { w.cloud }, { table })
+        val again = ImportJobs(w.memory, { w.now }, { w.cloud }, { table }, verifiedCode = { true })
         again.open("me")
         assertEquals(2, again.flow.value.size)
         assertEquals(1, w.placed)
@@ -148,7 +148,7 @@ class WorkTest {
                         respond.await()
                     }
             }
-            val jobs = ImportJobs(first.memory, { first.now }, { owner -> if (owner == "A") slow else second.cloud }, { table })
+            val jobs = ImportJobs(first.memory, { first.now }, { owner -> if (owner == "A") slow else second.cloud }, { table }, verifiedCode = { true })
             jobs.open("B")
             jobs.submit(listOf(magnet(2)))
             jobs.open("A")
@@ -175,7 +175,7 @@ class WorkTest {
                 if (magnet == second && failSecond) throw ImportProblem("test upload failed")
                 else w.cloud.add(magnet, folderId)
         }
-        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table })
+        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table }, verifiedCode = { true })
         jobs.open("me")
         val batch = listOf(magnet(1), magnet(2))
         val first = jobs.submit(batch)
@@ -226,7 +226,7 @@ class WorkTest {
                     return w.cloud.tasks(ids)
                 }
             }
-            val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table })
+            val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table }, verifiedCode = { true })
             jobs.open("me")
             jobs.submit(listOf(magnet(1)))
             val id = jobs.flow.value.single().id
@@ -256,7 +256,7 @@ class WorkTest {
                     w.cloud.move(ids, folderId)
                 }
             }
-            val jobs = ImportJobs(w.memory, { w.now }, { slow }, { table })
+            val jobs = ImportJobs(w.memory, { w.now }, { slow }, { table }, verifiedCode = { true })
             jobs.open("me")
             jobs.submit(listOf(magnet(1)))
             w.finish("t1", "Zhang San show", "Zhang San show.mp4", "readme.txt")

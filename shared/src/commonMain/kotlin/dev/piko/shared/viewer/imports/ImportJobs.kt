@@ -90,6 +90,8 @@ class ImportJobs(
     private val rules: suspend () -> RuleData?,
     /** 新下的视频和库里的哪些像是同一个。 */
     private val similar: suspend (CloudItem) -> List<ExistingItem> = { emptyList() },
+    /** Require a confirmed title/cast before physical code placement. */
+    private val verifiedCode: suspend (String) -> Boolean = { false },
     /** 放好了东西：人物那边要重新看一遍。 */
     private val onPlaced: suspend () -> Unit = {},
 ) {
@@ -267,7 +269,7 @@ class ImportJobs(
                 }
                 return
             }
-            ImportOrganizer(drive, ImportRules(table), similar, beforeBatch = {
+            ImportOrganizer(drive, ImportRules(table), similar, verifiedCode = verifiedCode, beforeBatch = {
                 turn.withLock { if (job.stopRequested) throw StopOrganization() }
             }) { turn.withLock { save(it) } }.run(job)
             turn.withLock {

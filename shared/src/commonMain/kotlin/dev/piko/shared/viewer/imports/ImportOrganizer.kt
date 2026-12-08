@@ -80,10 +80,14 @@ class ImportOrganizer(
     private val similar: suspend (CloudItem) -> List<ExistingItem> = { emptyList() },
     /** 视频、同名字幕和换下的旧版作为同一组处理。 */
     private val beforeBatch: suspend () -> Unit = {},
+    /** A metadata hit with cast is required; callers without verification fail closed. */
+    private val verifiedCode: suspend (String) -> Boolean = { false },
     /** 记进度。每一步之前、之后都叫。 */
     private val save: suspend (ImportJob) -> Unit = {},
 ) {
     private val recent = mutableListOf<Pair<String, CloudItem>>()
+    private val verification = mutableMapOf<String, Boolean>()
+    private suspend fun confirmed(code: String): Boolean = verification[code] ?: verifiedCode(code).also { verification[code] = it }
 
     suspend fun run(job: ImportJob) {
         val folders = ImportFolders(cloud)
@@ -197,12 +201,12 @@ class ImportOrganizer(
         .filter { it.ext in IMAGE_EXT && it.folders.size > 1 && rules.junkReason(it.item.name, it.item.size, it.folders) == null }
         .groupBy { it.folderId }.values.filter { it.size >= ALBUM_MIN }.map { it.first() }
 
-    private fun classify(video: TaskFile, persons: Map<String, List<String>>, studios: List<String>) {
+    private suspend fun classify(video: TaskFile, persons: Map<String, List<String>>, studios: List<String>) {
         val stem = rules.cleanName(video.stem)
         val context = (listOf(stem) + video.folders.asReversed().map { rules.cleanName(it) }).joinToString(" ")
         val mine = rules.uncensoredCode(video.item.name)
         val code = mine ?: rules.uncensoredCode(context)
-        if (code != null) {
+        if (code != null && confirmed(code)) {
             video.kind = VideoKind.UNCENSORED
             video.info = CodeInfo(code, unc = true, own = mine != null)
             return
@@ -210,24 +214,26 @@ class ImportOrganizer(
         // 番号是物理存储分类，人名仅是索引属性；任何人物/片商别名都不能抢占明确番号。
         val own = rules.javName(video.stem)
         val outer = video.folders.asReversed().mapNotNull { rules.javName(it) }
-        if (own != null) {
+        if (own != null && confirmed(own.code)) {
             val same = outer.firstOrNull { it.code == own.code }
             video.kind = VideoKind.JAV                      // 记号（-U、-C）只写在文件夹名里的也算
             video.info = (if (same != null && !own.unc && !own.sub) own.copy(unc = same.unc, sub = same.sub) else own).copy(own = true)
             return
-        } else if (outer.isNotEmpty()) {
+        } else if (own == null && code == null && outer.map { it.code }.distinct().size == 1 &&
+            (rules.barePart(stem) != null || rules.meaningless(stem)) && confirmed(outer.first().code)) {
             val bare = rules.barePart(stem)
             video.kind = VideoKind.JAV
             video.info = outer.first().copy(own = false, bare = bare != null, part = bare ?: outer.first().part)
             return
         }
-        rules.matchStudio(context, studios)?.let {
-            video.kind = VideoKind.STUDIO
+        // Unverified names use the existing physical folders, never a newly inferred code directory.
+        rules.matchPerson(context, persons)?.let {
+            video.kind = VideoKind.PERSON
             video.key = it
             return
         }
-        rules.matchPerson(context, persons)?.let {
-            video.kind = VideoKind.PERSON
+        rules.matchStudio(context, studios)?.takeIf { it in studios }?.let {
+            video.kind = VideoKind.STUDIO
             video.key = it
         }
     }

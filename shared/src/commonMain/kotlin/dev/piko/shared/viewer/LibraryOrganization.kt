@@ -55,6 +55,7 @@ data class OrganizationProgress(
 class LibraryOrganization internal constructor(
     private val context: WorkContext,
     private val duplicates: DuplicateWork,
+    private val verifiedCodes: suspend (List<String>) -> Set<String>,
     private val onChanged: suspend () -> Unit,
 ) {
     private val status = MutableStateFlow(OrganizationProgress())
@@ -95,7 +96,14 @@ class LibraryOrganization internal constructor(
         val rules = context.bookOf(context.rules() ?: organizationRules)
         val drive = context.importCloud(owner) ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
         checkOwner(owner)
-        val work = planLibraryOrganization(view, index, rules)
+        // Only send candidate codes, never file names or paths, to the existing metadata lookup.
+        val candidates = view.videos.mapNotNull { (row, path) ->
+            if (path.split('/').any { it.startsWith("_") }) null else
+                rules.uncensoredCode(stemOf(row.name)) ?: rules.javName(stemOf(row.name))?.code
+        }.distinct()
+        val verified = verifiedCodes(candidates)
+        checkOwner(owner)
+        val work = planLibraryOrganization(view, index, rules, verified)
         val folders = ImportFolders(drive)
         val byParent = view.rows.values.groupBy { it.parent }
         val childFolders = view.rows.values.filter { it.isFolder }.groupBy { it.parent }
@@ -136,7 +144,8 @@ class LibraryOrganization internal constructor(
         }
         checkOwner(owner)
         status.value = status.value.copy(groups = reviews.size)
-        if (reviews.isNotEmpty()) duplicates.findDuplicates(again = true)
+        // Staged review groups are not an instruction to remove or replace files.
+        // The separate duplicate review action remains available.
         if (updated > 0) onChanged()
     }
 
@@ -203,7 +212,7 @@ class LibraryOrganization internal constructor(
 internal data class LibraryPlacement(val row: CatalogRow, val path: String, val destination: String, val name: String, val key: String)
 internal data class LibraryPlacementBatch(val files: List<LibraryPlacement>, val review: Boolean)
 
-internal fun planLibraryOrganization(view: CatalogView, index: PeopleIndex, rules: ImportRules): List<LibraryPlacementBatch> {
+internal fun planLibraryOrganization(view: CatalogView, index: PeopleIndex, rules: ImportRules, verifiedCodes: Set<String> = emptySet()): List<LibraryPlacementBatch> {
     fun inRoot(path: String, root: String) = path == root || path.startsWith("$root/")
     val library = setOf(PERSON_ROOT, JAV_ROOT, STUDIO_ROOT, "/其他")
     val inboxes = ViewerTuning.config.unsortedFolders.filterNot { inRoot(it, IMPORT_ROOT) }
@@ -213,17 +222,20 @@ internal fun planLibraryOrganization(view: CatalogView, index: PeopleIndex, rule
     fun directories(root: String) = paths.filter { it.substringBeforeLast('/') == root }.map { it.substringAfterLast('/') }
     val cast = mutableMapOf<String, MutableList<Person>>()
     for (person in index.people) for (id in person.videoIds) cast.getOrPut(id) { mutableListOf() } += person
-    val names = rules.personAliases((directories(PERSON_ROOT) + index.people.filter { PersonKind.PERSON in it.kinds }.map { it.name }).distinct())
-    val studios = (directories(STUDIO_ROOT) + knownStudios).distinct()
+    // Existing folders, not virtual index entries, are the physical classification framework.
+    val names = rules.personAliases(directories(PERSON_ROOT).distinct())
+    val studios = directories(STUDIO_ROOT).distinct()
     val planned = view.rows.values.mapNotNull { row ->
         if (!row.isVideo || row.name.startsWith("_")) return@mapNotNull null
         val path = view.pathOf(row.parent)?.takeIf(::allowed) ?: return@mapNotNull null
         val raw = stemOf(row.name)
         val context = "$raw ${path.substringAfterLast('/')}"
-        val studio = if (inRoot(path, STUDIO_ROOT)) path.split('/').getOrNull(2) else rules.matchStudio(context, studios)
+        val studio = if (inRoot(path, STUDIO_ROOT)) path.split('/').getOrNull(2) else rules.matchStudio(context, studios)?.takeIf { it in studios }
         // 明确番号优先于人物与片商标签；旧片库文件只移动，不改原文件名。
-        val uncensored = rules.uncensoredCode(raw)
-        val code = if (uncensored == null) rules.javName(raw) else null
+        val candidateUnc = rules.uncensoredCode(raw)
+        val uncensored = candidateUnc?.takeIf { it in verifiedCodes }
+        val candidate = if (candidateUnc == null) rules.javName(raw) else null
+        val code = candidate?.takeIf { it.code in verifiedCodes }
         val people = cast[row.id].orEmpty()
         val existing = libraryPath(path)
         val folder = when {

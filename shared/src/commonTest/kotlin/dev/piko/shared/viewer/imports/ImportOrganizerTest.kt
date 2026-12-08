@@ -159,7 +159,7 @@ class ImportOrganizerTest {
             val changed = changedPrecedence(cloud)
             val incoming = cloud.nodes.keys.associateWith(cloud::pathOf).filterValues { it.startsWith("$IMPORT_ROOT/") }
             val fileIds = cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet()
-            ImportOrganizer(cloud, rules).run(job)
+            verifiedOrganizer(cloud, rules).run(job)
             assertEquals(fileIds, cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet(), "case $index")
             if (changed) {
                 assertCodeDestinations(cloud, incoming, job)
@@ -183,19 +183,30 @@ class ImportOrganizerTest {
         cases.take(60).forEachIndexed { index, case ->
             val (cloud, first) = load(case)
             val (baseline, baselineJob) = load(case)
-            ImportOrganizer(baseline, rules).run(baselineJob)
+            verifiedOrganizer(baseline, rules).run(baselineJob)
             val random = Random(index)
             var saved = Json.encodeToString(ImportJob.serializer(), first)
             cloud.fail = { random.nextInt(5) == 0 }
             var tries = 0
             while (tries++ < 400) {
                 val job = Json.decodeFromString(ImportJob.serializer(), saved)      // 每次都像重开了应用
-                val done = runCatching { ImportOrganizer(cloud, rules) { saved = Json.encodeToString(ImportJob.serializer(), it) }.run(job) }.isSuccess
+                val done = runCatching { verifiedOrganizer(cloud, rules) { saved = Json.encodeToString(ImportJob.serializer(), it) }.run(job) }.isSuccess
                 if (done) break
             }
             assertTrue(tries < 400, "case $index")
             assertEquals(baseline.all(), cloud.all(), "case $index")
         }
+    }
+
+    @Test
+    fun `unconfirmed code retains existing person classification and does not create code folder`() = runBlocking {
+        val cloud = FakeCloud().apply {
+            folder("/按人物/张三 Zhang San")
+            put("/_导入中/t/张三 QXZA-557.mp4", hash = "A")
+        }
+        ImportOrganizer(cloud, rules).run(job())
+        assertTrue(cloud.files().any { it.startsWith("/按人物/张三 Zhang San/") })
+        assertFalse(cloud.files().any { it.startsWith("/日本番号/") })
     }
 
     @Test
@@ -208,7 +219,7 @@ class ImportOrganizerTest {
             put("/_导入中/t/张三 QXZC-321/1.mp4", hash = "C")
             put("/_导入中/t/张三 普通视频.mp4", hash = "D")
         }
-        ImportOrganizer(cloud, rules).run(job())
+        verifiedOrganizer(cloud, rules).run(job())
         assertTrue("/日本番号/QXZA/QXZA-557.mp4" in cloud.files(), cloud.files().toString())
         assertTrue("/日本番号/QXZB/QXZB-123.mkv" in cloud.files(), cloud.files().toString())
         assertTrue("/日本番号/QXZC/QXZC-321.mp4" in cloud.files(), cloud.files().toString())
@@ -226,7 +237,7 @@ class ImportOrganizerTest {
         }
         val before = cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet()
         val job = job()
-        ImportOrganizer(cloud, rules).run(job)
+        verifiedOrganizer(cloud, rules).run(job)
         assertEquals(before, cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet())
         assertTrue("/其他/新下载/张三 写真/合集/QXZE-777.ts" in cloud.files(), cloud.files().toString())
         repeat(6) { assertTrue("/其他/新下载/张三 写真/$it.jpg" in cloud.files()) }
@@ -241,7 +252,7 @@ class ImportOrganizerTest {
         }
         val old = cloud.nodes.entries.single { cloud.pathOf(it.key) == "/按人物/张三/QXZA-557.mp4" }.value.item
         val job = job()
-        ImportOrganizer(cloud, rules, { listOf(ExistingItem("/按人物/张三", old)) }).run(job)
+        verifiedOrganizer(cloud, rules, { listOf(ExistingItem("/按人物/张三", old)) }).run(job)
         assertEquals(1, job.report.dups.size)
         assertTrue("/按人物/张三/QXZA-557.mp4" in cloud.files())
         assertTrue(cloud.files().none { it.startsWith("$JAV_ROOT/") })
@@ -263,7 +274,7 @@ class ImportOrganizerTest {
     fun `the same file is put with the things to delete， without asking`() = runBlocking {
         for (cloud in listOf(coded(size = 2_000_000_000, hash = "B".repeat(40)))) {
             val job = job()
-            ImportOrganizer(cloud, rules).run(job)
+            verifiedOrganizer(cloud, rules).run(job)
             assertEquals(1, job.report.dups.size)
             assertTrue("/_待删除/导入/t/hhd800.com@qxza-557.mp4" in cloud.files() && "/日本番号/QXZA/QXZA-557.mp4" in cloud.files())
         }
@@ -283,7 +294,7 @@ class ImportOrganizerTest {
         return Alike(cloud, job, ExistingItem("/按人物/Amy", cloud.nodes.getValue(old).item), video)
     }
 
-    private suspend fun Alike.run(vararg found: ExistingItem = arrayOf(old)) = ImportOrganizer(cloud, rules, { found.toList() }).run(job)
+    private suspend fun Alike.run(vararg found: ExistingItem = arrayOf(old)) = verifiedOrganizer(cloud, rules, { found.toList() }).run(job)
 
     @Test
     fun `a download that looks like one in the library asks first`() = runBlocking {
@@ -319,7 +330,7 @@ class ImportOrganizerTest {
     fun `unknown or different duration keeps both versions without asking`() = runBlocking {
         for (cloud in listOf(coded(), coded(size = 2_000_000_000, hash = ""), coded(duration = 5000.0))) {
             val job = job()
-            ImportOrganizer(cloud, rules).run(job)
+            verifiedOrganizer(cloud, rules).run(job)
             assertTrue("/日本番号/QXZA/QXZA-557 [多版本-1].mp4" in cloud.files())
             assertTrue("/日本番号/QXZA/QXZA-557.mp4" in cloud.files())
             assertTrue(job.report.dups.isEmpty())
@@ -330,12 +341,12 @@ class ImportOrganizerTest {
     fun `comparable versions automatically keep the higher quality one`() = runBlocking {
         val better = coded(duration = 7200.0)
         val newJob = job()
-        ImportOrganizer(better, rules).run(newJob)
+        verifiedOrganizer(better, rules).run(newJob)
         assertEquals(1, newJob.report.replaced.size)
         assertTrue("/日本番号/QXZA/字幕/QXZA-557.zh.srt" in better.files())
         val worse = coded(size = 1_000_000_000, duration = 7200.0)
         val oldJob = job()
-        ImportOrganizer(worse, rules).run(oldJob)
+        verifiedOrganizer(worse, rules).run(oldJob)
         assertEquals(1, oldJob.report.kept.size)
         assertTrue("/日本番号/QXZA/QXZA-557.mp4" in worse.files())
     }
@@ -346,14 +357,14 @@ class ImportOrganizerTest {
             put("/日本番号/QXZA/QXZA-557.mp4", 4_000_000_000, "OLD", 600.0, 1280, 720)
             put("/_导入中/t/QXZA-557.mkv", 2_000_000_000, "NEW", 600.0, 1920, 1080)
         }
-        ImportOrganizer(resolution, rules).run(job())
+        verifiedOrganizer(resolution, rules).run(job())
         assertTrue("/日本番号/QXZA/QXZA-557.mkv" in resolution.files())
         assertTrue("/_待删除/导入/旧版本/QXZA/QXZA-557.mp4" in resolution.files())
         val format = FakeCloud().apply {
             put("/日本番号/QXZA/QXZA-557.mkv", 2_000_000_000, "OLD", 600.0, 1920, 1080)
             put("/_导入中/t/QXZA-557.mp4", 2_010_000_000, "NEW", 600.0, 1920, 1080)
         }
-        ImportOrganizer(format, rules).run(job())
+        verifiedOrganizer(format, rules).run(job())
         assertTrue("/日本番号/QXZA/QXZA-557.mp4" in format.files())
         assertTrue("/_待删除/导入/旧版本/QXZA/QXZA-557.mkv" in format.files())
     }
@@ -366,7 +377,7 @@ class ImportOrganizerTest {
             put("/日本番号/QXZA/字幕/QXZA-557.zh.srt", 60000)
             put("/_导入中/t/QXZA-557.mp4", 3_000_000_000, "NEW", 600.0)
         }
-        ImportOrganizer(cloud, rules).run(job())
+        verifiedOrganizer(cloud, rules).run(job())
         assertTrue("/日本番号/QXZA/QXZA-557.mkv" in cloud.files())
         assertTrue("/日本番号/QXZA/QXZA-557 [多版本-1].mp4" in cloud.files())
         assertTrue("/日本番号/QXZA/字幕/QXZA-557.zh.srt" in cloud.files())
@@ -394,7 +405,7 @@ class ImportOrganizerTest {
         val job = job()
         val video = cloud.nodes.entries.single { !it.value.item.isFolder && cloud.pathOf(it.key).startsWith("/_导入中/") }
         job.answers[video.key] = answer
-        ImportOrganizer(cloud, rules).run(job)
+        verifiedOrganizer(cloud, rules).run(job)
         return job
     }
 
@@ -433,7 +444,7 @@ class ImportOrganizerTest {
             put("/日本番号/QXZA/QXZA-557-A.mp4", 2_000_000_000, "B".repeat(40))
             put("/_导入中/t/QXZA-557-B.mp4", 2_000_000_001, "C".repeat(40))
         }
-        ImportOrganizer(cloud, rules).run(job())
+        verifiedOrganizer(cloud, rules).run(job())
         assertTrue("/日本番号/QXZA/QXZA-557-B.mp4" in cloud.files(), cloud.files().toString())
     }
 
@@ -447,14 +458,14 @@ class ImportOrganizerTest {
 
     @Test
     fun `a missing download is said so， and two folders of one name stop it`() = runBlocking {
-        assertFailsWith<ImportProblem> { ImportOrganizer(FakeCloud().apply { folder(IMPORT_ROOT) }, rules).run(job()) }
+        assertFailsWith<ImportProblem> { verifiedOrganizer(FakeCloud().apply { folder(IMPORT_ROOT) }, rules).run(job()) }
         val cloud = FakeCloud().apply {
             put("/_导入中/t/QXZA-557.mp4")
             new("日本番号", "", true)
             new("日本番号", "", true)
         }
         val before = cloud.all()
-        assertFailsWith<ImportProblem> { ImportOrganizer(cloud, rules).run(job()) }
+        assertFailsWith<ImportProblem> { verifiedOrganizer(cloud, rules).run(job()) }
         assertEquals(before, cloud.all())
     }
 
@@ -463,3 +474,9 @@ class ImportOrganizerTest {
         assertEquals(listOf("5 MB", "1.5 GB", "12.0 GB"), listOf(5_200_000L, 1_460_000_000L, 12_000_000_000L).map(ImportOrganizer::sizeText))
     }
 }
+
+private fun verifiedOrganizer(
+    cloud: ImportCloud, rules: ImportRules,
+    similar: suspend (CloudItem) -> List<ExistingItem> = { emptyList() },
+    save: suspend (ImportJob) -> Unit = {},
+): ImportOrganizer = ImportOrganizer(cloud, rules, similar, verifiedCode = { true }, save = save)

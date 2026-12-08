@@ -25,6 +25,7 @@ struct PikoApp: App {
 
     init() {
         IosAiSubtitleBridge.shared.registerDecoder(decoder: IosNativeAiSubtitleDecoder())
+        IosVlcBridge.shared.registerFactory(factory: PikoVlcFactory())
     }
 
     var body: some Scene {

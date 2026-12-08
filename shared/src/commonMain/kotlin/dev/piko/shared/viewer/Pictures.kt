@@ -129,12 +129,27 @@ internal suspend fun coverOrFrame(cover: suspend () -> ByteArray?, frame: suspen
     return first?.takeIf { it.size in HEAD_BYTES } ?: frame()
 }
 
-/** 从视频里做一张海报：最多看四张画面，脸够大够正就用，不然用最好的。一张都取不到为 null。 */
+/** Decode before upload. A byte-count check alone cannot establish that the image is usable. */
+internal fun validPicture(tools: PictureTools, bytes: ByteArray): Boolean {
+    if (bytes.size !in HEAD_BYTES) return false
+    return tools.open(bytes)?.using { it.width >= 120 && it.height >= 120 && it.light in 16.0..242.0 } == true
+}
+
+internal fun Picture.usableFrame(): Boolean = width >= 240 && height >= 160 && light in 16.0..242.0
+
+/** Try multiple frames; a single unavailable frame is not a failed video. */
 suspend fun PictureTools.posterOf(url: String): ByteArray? {
     var best: Picture? = null
+    var failure: Exception? = null
     try {
         for (moment in POSTER_MOMENTS) {
-            val picture = frame(url, moment) ?: continue
+            val picture = try { frame(url, moment) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { failure = e; null } ?: continue
+            if (!picture.usableFrame()) {
+                picture.close()
+                continue
+            }
             val old = best
             if (old == null || picture.score() > old.score()) {
                 old?.close()
@@ -144,7 +159,9 @@ suspend fun PictureTools.posterOf(url: String): ByteArray? {
             }
             if (best.goodEnough()) break
         }
-        return best?.poster()
+        val chosen = best
+        if (chosen == null) failure?.let { throw it }
+        return chosen?.poster()
     } finally {
         best?.close()
     }

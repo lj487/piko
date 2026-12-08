@@ -10,6 +10,9 @@ import kotlinx.serialization.builtins.serializer
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class KeptStateTest {
     private class Memory(var full: Boolean = false) : PikoCacheStore {
@@ -68,5 +71,21 @@ class KeptStateTest {
         store.files[key] = "not json"
         kept.open("me")
         assertEquals(emptyList(), kept.value)
+    }
+
+    @Test
+    fun `durable upload journal does not advance if saving fails or account changed`() = runBlocking {
+        val store = Memory()
+        val kept = state(store)
+        kept.open("me")
+        assertTrue(kept.changeForDurably("me") { it + 1 })
+        store.full = true
+        assertFailsWith<IllegalStateException> { kept.changeForDurably("me") { it + 2 } }
+        assertEquals(listOf(1), kept.value)
+        assertFalse(kept.changeForDurably("other") { it + 3 })
+        store.full = false
+        val again = state(store)
+        again.open("me")
+        assertEquals(listOf(1), again.value)
     }
 }

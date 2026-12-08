@@ -46,6 +46,17 @@ internal class KeptState<T>(
         true
     }
 
+    /** For upload journals: never advance in memory if durable storage or read-back fails. */
+    suspend fun changeForDurably(owner: String, block: (T) -> T): Boolean = turn.withLock {
+        if (account != owner || owner.isEmpty()) return@withLock false
+        val next = tidy(block(value))
+        val encoded = JSON.encodeToString(serializer, next)
+        store.write(key(account), encoded)
+        check(store.read(key(account)) == encoded) { "Durable state verification failed" }
+        value = next
+        true
+    }
+
     private suspend fun keep(next: T) {
         value = tidy(next)
         if (account.isEmpty()) return

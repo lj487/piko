@@ -60,7 +60,11 @@ class ViewerIosTest {
         )
         val view = CatalogView(rows.associateBy { it.id })
         val index = PeopleIndex(listOf(Person("test", "Example Actor", videoIds = listOf("a", "b", "c", "d"), kinds = setOf(PersonKind.CODE))))
-        val plan = planLibraryOrganization(view, index, rules).flatMap { it.files }
+        val unverified = planLibraryOrganization(view, index, rules).flatMap { it.files }
+        assertEquals("/日本番号/Example Actor", unverified.single { it.row.id == "a" }.destination)
+        assertTrue(unverified.all { it.destination == it.path && it.name == it.row.name })
+        val plan = planLibraryOrganization(view, index, rules, setOf("QXZA-557")).flatMap { it.files }
+        assertEquals(4, plan.size)
         assertTrue(plan.all { it.destination == "/日本番号/QXZA" && it.name == it.row.name })
         val report = findDuplicates(view, rules)
         val group = report.same.single()

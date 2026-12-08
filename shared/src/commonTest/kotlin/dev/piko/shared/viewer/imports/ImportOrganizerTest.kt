@@ -142,8 +142,15 @@ class ImportOrganizerTest {
                 continue
             }
             val own = rules.javName(stemOf(oldPath.substringAfterLast('/')))
-            val inherited = oldPath.substringBeforeLast('/').split('/').asReversed().firstNotNullOfOrNull { rules.javName(it) }
+            val folders = oldPath.substringBeforeLast('/').removePrefix("$IMPORT_ROOT/").split('/').asReversed()
+            val outer = folders.mapNotNull { rules.javName(it) }
+            val stem = rules.cleanName(stemOf(oldPath.substringAfterLast('/')))
             val unc = rules.uncensoredCode(oldPath)
+            // A parent code applies only to a bare part or meaningless name, never a distinct title.
+            val inherited = outer.firstOrNull()?.takeIf {
+                own == null && unc == null && outer.map { it.code }.distinct().size == 1 &&
+                    (rules.barePart(stem) != null || rules.meaningless(stem))
+            }
             val code = own ?: inherited
             if (unc != null) assertEquals("$JAV_ROOT/$NO_CENSOR", path.substringBeforeLast('/'), oldPath)
             else if (code != null) assertEquals("$JAV_ROOT/${code.code.substringBefore('-')}", path.substringBeforeLast('/'), oldPath)
@@ -225,6 +232,20 @@ class ImportOrganizerTest {
         assertTrue("/日本番号/QXZC/QXZC-321.mp4" in cloud.files(), cloud.files().toString())
         assertTrue("/按人物/张三 Zhang San/张三 普通视频.mp4" in cloud.files(), cloud.files().toString())
         assertTrue(cloud.files().none { it.startsWith("$PERSON_ROOT/") && rules.javName(stemOf(it.substringAfterLast('/'))) != null })
+    }
+
+    @Test
+    fun `a distinct named video does not inherit a surrounding code`() = runBlocking {
+        val cloud = FakeCloud().apply {
+            folder("/按人物/李小四")
+            put("/_导入中/t/QXZA-557/李小四 独立视频.mp4", hash = "A")
+            put("/_导入中/t/QXZA-557/1.mp4", hash = "B")
+        }
+        val ids = cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet()
+        verifiedOrganizer(cloud, rules).run(job())
+        assertEquals(ids, cloud.nodes.filterValues { !it.item.isFolder }.keys.toSet())
+        assertTrue(cloud.files().any { it.startsWith("/按人物/李小四/") })
+        assertTrue(cloud.files().any { it.startsWith("/日本番号/QXZA/") })
     }
 
     @Test

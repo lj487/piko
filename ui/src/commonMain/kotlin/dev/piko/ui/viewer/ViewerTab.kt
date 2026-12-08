@@ -723,7 +723,7 @@ private fun LibraryScanRow(data: ViewerData, hours: Int) {
                         Text(tr("进度按已完成阶段计算", "Progress counts completed stages", "完了した段階の進捗", "완료된 단계 기준 진행률", "進度按已完成階段計算"), style = MaterialTheme.typography.bodySmall)
                     }
                     state.videoCount?.let { count ->
-                        Text(tr("扫描范围：$count 个视频", "Scan scope: $count videos", "対象：$count 本の動画", "스캔 범위: $count개 영상", "掃描範圍：$count 個影片"))
+                        Text(tr("扫描范围：$count 个视频", "Scan scope: $count videos", "対象：$count 本の動画", "Scan scope: $count videos", "掃描範圍：$count 個影片"))
                     }
                     if (last != null) Text(tr("上次成功 $last", "Last successful scan $last", "前回の成功 $last", "최근 성공 $last", "上次成功 $last"))
                     Text(tr("后台扫描由 iOS 在到期后安排", "iOS schedules background scans after they are due", "予定時刻以降に iOS が実行します", "예정 시간 이후 iOS가 실행합니다", "到期後由 iOS 安排後台掃描"))

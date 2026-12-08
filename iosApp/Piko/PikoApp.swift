@@ -24,6 +24,8 @@ struct PikoApp: App {
     @StateObject private var hostState = PikoHostUiState()
 
     init() {
+        IosAppLockBridge.shared.register(delegate: PikoPrivacyLock.shared)
+        PikoPrivacyLock.shared.start()
         IosAiSubtitleBridge.shared.registerDecoder(decoder: IosNativeAiSubtitleDecoder())
     }
 

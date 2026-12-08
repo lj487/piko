@@ -104,8 +104,12 @@ class DuplicateWork internal constructor(
 
     private fun withOrganized(view: CatalogView, ordinary: DuplicateReport): DuplicateReport {
         val copies = Copies(view)
+        val knownDuplicates = ordinary.same.flatMapTo(HashSet()) { group ->
+            (listOf(group.keep) + group.extra).map { it.row.id }
+        }
         val queued = organized.value.mapNotNull { group ->
             val rows = group.mapNotNull rowLoop@{ id ->
+                if (id in knownDuplicates) return@rowLoop null
                 val row = view.rows[id]?.takeIf { it.isVideo } ?: return@rowLoop null
                 val path = view.pathOf(row.parent)?.takeUnless(::isPendingPath) ?: return@rowLoop null
                 copies.of(row, path)
@@ -288,13 +292,20 @@ class DuplicateWork internal constructor(
     suspend fun similar(item: CloudItem): List<ExistingItem> = try {
         val owner = context.owner
         val mark = item.hash.uppercase()
-        val table = if (owner == null || mark.length != 40) null else printFile.get()
-        if (owner == null || table == null) {
+        if (owner == null || mark.length != 40 || item.size <= 0) {
             emptyList()
         } else {
             val view = catalog.view(owner)
             val identical = view.videos.filter { (row, _) -> row.id != item.id && row.size == item.size && row.hash.uppercase() == mark }
-            val ids = if (item.duration > 0) table.like(item.duration, printOf(mark)).toSet() else emptySet()
+            // 内容指纹完全相同不依赖电脑额外生成的截图索引。
+            val table = try {
+                printFile.get()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            val ids = if (item.duration > 0 && table != null) table.like(item.duration, printOf(mark)).toSet() else emptySet()
             val close = view.videos.filter { (row, _) -> row.id in ids && row.id != item.id }
             (identical + close).distinctBy { it.first.id }.map { (row, path) ->
                 ExistingItem(path, CloudItem(row.id, row.name, isFolder = false, size = row.size, hash = row.hash, duration = row.duration, width = row.width, height = row.height))

@@ -203,9 +203,9 @@ private fun DuplicateHead(state: DuplicateProgress, onAgain: () -> Unit, onMove:
             val extra = report.same.sumOf { it.extra.size }
             if (extra > 0) {
                 Button(onClick = onMove, modifier = Modifier.fillMaxWidth()) {
-                    Text(tr("把一样的 $extra 个移到待删除（${ImportOrganizer.sizeText(report.extraBytes)}）", "Move $extra identical files away (${ImportOrganizer.sizeText(report.extraBytes)})", "同一の $extra 件を移動（${ImportOrganizer.sizeText(report.extraBytes)}）", "동일한 ${extra}개 이동(${ImportOrganizer.sizeText(report.extraBytes)})", "把一樣的 $extra 個移到待刪除（${ImportOrganizer.sizeText(report.extraBytes)}）"))
+                    Text(tr("把判定重复的 $extra 个移到待删除（${ImportOrganizer.sizeText(report.extraBytes)}）", "Move $extra matched duplicates (${ImportOrganizer.sizeText(report.extraBytes)})", "重複と判定した $extra 件を移動（${ImportOrganizer.sizeText(report.extraBytes)}）", "중복으로 판정한 ${extra}개 이동(${ImportOrganizer.sizeText(report.extraBytes)})", "把判定重複的 $extra 個移到待刪除（${ImportOrganizer.sizeText(report.extraBytes)}）"))
                 }
-                Note(tr("指纹和大小都一样；留字幕全的、早存的，移到 /_待删除/重复。", "Same fingerprint and size. The one with more subtitles, then the older one, stays.", "指紋とサイズが同じ。字幕の多い方、古い方を残します。", "지문과 크기가 같음. 자막이 많은 것, 오래된 것을 남깁니다.", "指紋和大小都一樣；留字幕全的、早存的，移到 /_待删除/重复。"))
+                Note(tr("指纹和大小一致，或不同指纹但大小、宽高一致且时长差不超过1秒。没有逐帧比较；确认后移到 /_待删除/重复。", "Same fingerprint and size, or same size and dimensions with duration within 1 second. No frame-by-frame comparison. Review before moving.", "指紋とサイズが一致、またはサイズと解像度が一致し長さの差が1秒以内。フレーム比較は未実施。移動前に確認してください。", "지문과 크기가 같거나 크기와 해상도가 같고 길이 차이가 1초 이내입니다. 프레임 비교는 하지 않았습니다. 이동 전 확인하세요.", "指紋和大小一致，或不同指紋但大小、寬高一致且時長差不超過1秒。沒有逐幀比較；確認後移到 /_待删除/重复。"))
             }
             if (report.unclear.isNotEmpty()) Note(tr("下面 ${report.unclear.size} 组同一集、内容不一样，点开选留哪些。", "${report.unclear.size} groups below differ. Tap to choose what to keep.", "下の ${report.unclear.size} 組は内容が異なります。タップして選択。", "아래 ${report.unclear.size}개 그룹은 내용이 다릅니다. 눌러서 선택하세요.", "下面 ${report.unclear.size} 組同一集、內容不一樣，點開選留哪些。"))
         }

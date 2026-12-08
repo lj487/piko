@@ -274,7 +274,17 @@ class ImportOrganizer(
         existing.firstOrNull { sameContent(video.item, it) }?.let { return skip(job, video, "$dest/${it.name}", kept = false) }
         // 换过编码、画质、名字的同一个视频：先问
         val answer = job.answers[video.item.id]
-        val rivals = if (answer == Answer.BOTH) emptyList() else similar(video.item).filter { rival -> listOf(folders, job, rival.path).any { it.id == rival.item.id } }
+        val liveMatches = similar(video.item).mapNotNull { rival ->
+            val current = listOf(folders, job, rival.path).firstOrNull {
+                it.id == rival.item.id && it.name == rival.item.name && it.size == rival.item.size &&
+                    it.hash.equals(rival.item.hash, ignoreCase = true)
+            } ?: return@mapNotNull null
+            ExistingItem(rival.path, current)
+        }
+        liveMatches.firstOrNull { sameContent(video.item, it.item) }?.let {
+            return skip(job, video, "${it.path}/${it.item.name}", kept = false)
+        }
+        val rivals = if (answer == Answer.BOTH) emptyList() else liveMatches
         if (rivals.isNotEmpty() && answer == null) throw AskUser(Question(video.item.id, video.item, "", rivals))
         if (rivals.isNotEmpty() && answer == Answer.OLD) return skip(job, video, "${rivals[0].path}/${rivals[0].item.name}", kept = true)
         val outIds = rivals.mapTo(mutableSetOf()) { it.item.id }

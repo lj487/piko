@@ -107,7 +107,8 @@ internal class DesktopPictureTools(
         }
     }
 
-    private fun facesOf(picture: DesktopPicture): List<FaceBox> = try {
+    private fun facesOf(picture: DesktopPicture): List<FaceBox> {
+        return try {
         val rgb = picture.rgb() ?: return emptyList()
         val found = runBlocking { reader() } ?: return emptyList()
         val (w, h) = picture.width.toDouble() to picture.height.toDouble()
@@ -130,6 +131,7 @@ internal class DesktopPictureTools(
     } catch (e: Throwable) {
         PikoLog.w(TAG, "Finding faces failed: ${e::class.simpleName}")
         emptyList()
+    }
     }
 
     private companion object {

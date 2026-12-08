@@ -135,6 +135,16 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 onClick = { onOpenPane(Screen.Settings) },
             )
         }
+        if (platform.closeToTray != null) {
+            SettingsGroup(tr("版本更新", "Updates", "更新", "업데이트", "版本更新")) {
+                SettingsNavigationRow(
+                    icon = Icons.Outlined.CloudDownload,
+                    title = tr("下载 Windows 新版本", "Download Windows updates", "Windows 更新を取得", "Windows 업데이트 다운로드", "下載 Windows 新版本"),
+                    supporting = tr("当前版本 ${platform.appVersion}，打开项目正式发布页", "Current version ${platform.appVersion}; open official project releases", "現在 ${platform.appVersion}、リリースを開く", "현재 ${platform.appVersion}, 릴리스 열기", "目前版本 ${platform.appVersion}，開啟專案發布頁"),
+                    onClick = { platform.openUrl("https://github.com/lj487/piko/releases") },
+                )
+            }
+        }
         data.work?.let { WorkRows(data, it, onOpenPane) }
         if (data.work == null) {
             SettingsGroup(tr("自动处理", "Automatic processing", "自動処理", "자동 처리", "自動處理")) {
@@ -480,7 +490,6 @@ private fun ComputerTasksRow(data: ViewerData) {
 @Composable
 private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) -> Unit) {
     val choices by data.settings.flow.collectAsStateWithLifecycle()
-    val faces by work.faces.state.collectAsStateWithLifecycle()
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
     var importing by remember { mutableStateOf(false) }
     var keying by remember { mutableStateOf(false) }

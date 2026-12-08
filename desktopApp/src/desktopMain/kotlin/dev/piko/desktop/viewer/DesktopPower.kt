@@ -31,10 +31,10 @@ internal object DesktopPower {
             Arena.ofConfined().use { arena ->
                 // SYSTEM_POWER_STATUS：第一个字节是交流电，0 没插、1 插着、255 不知道
                 val status = arena.allocate(12)
-                val plugged = (power.invokeWithArguments(status) as Int) != 0 && status.get(JAVA_BYTE, 0).toInt() != 0
+                val plugged = (power.invokeWithArguments(status) as Int) != 0 && status.get(JAVA_BYTE, 0).toInt() == 1
                 val state = arena.allocate(JAVA_INT)
                 // QUNS_BUSY 2：全屏程序；QUNS_RUNNING_D3D_FULL_SCREEN 3：全屏游戏；QUNS_PRESENTATION_MODE 4：演示
-                val busy = (notice.invokeWithArguments(state) as Int) == 0 && state.get(JAVA_INT, 0) in 2..4
+                val busy = (notice.invokeWithArguments(state) as Int) != 0 || state.get(JAVA_INT, 0) in 2..4
                 plugged && !busy
             }
         } catch (_: Throwable) {

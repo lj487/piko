@@ -132,6 +132,11 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
             )
         }
         data.work?.let { WorkRows(data, it, onOpenPane) }
+        if (data.work == null) {
+            SettingsGroup(tr("自动处理", "Automatic processing", "自動処理", "자동 처리", "自動處理")) {
+                ComputerTasksRow(data)
+            }
+        }
         SettingsGroup(tr("偏好与隐私", "Preferences & privacy", "設定とプライバシー", "환경설정 및 개인정보", "偏好與隱私")) {
             if (lock != null) {
                 SettingsSwitchRow(
@@ -463,6 +468,19 @@ private fun ModelRows(work: FaceWork) {
 
 private const val MODEL_PAGE = "https://github.com/lj487/piko/releases/tag/face-models-1"
 
+@Composable
+private fun ComputerTasksRow(data: ViewerData) {
+    var open by remember { mutableStateOf(false) }
+    SettingsNavigationRow(
+        icon = Icons.Outlined.HighQuality,
+        title = tr("电脑任务", "Computer tasks", "PC の処理", "PC 작업", "電腦任務"),
+        supporting = tr("查看进度、审核与暂停状态", "Progress, review and pause status", "進捗、確認、一時停止", "진행, 검토, 일시정지 상태", "查看進度、審核與暫停狀態"),
+        onClick = { open = true },
+        trailingIcon = null,
+    )
+    if (open) JasnaTasksDialog(data) { open = false }
+}
+
 /** 电脑不在时手机自己做的事。 */
 @Composable
 private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) -> Unit) {
@@ -506,6 +524,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             PictureProcessingRow(work)
         }
         ProcessingRow(work)
+        ComputerTasksRow(data)
         ExpandableMeRow(
             Icons.Outlined.Extension,
             tr("更多工具", "More tools", "その他のツール", "추가 도구", "更多工具"),

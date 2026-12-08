@@ -68,7 +68,7 @@ class PluginActionsTest {
 
     @Test
     fun `a reply that is not a list does nothing`() {
-        val plan = pluginPlan(action, JsonPrimitive("hello"), view)
+        val plan = pluginPlan(action, JsonPrimitive("hello"), view, setOf(PluginPermission.ACTION_READ))
         assertEquals(0, plan.total)
         assertEquals(listOf("插件回的不是一张单子"), plan.skipped)
     }

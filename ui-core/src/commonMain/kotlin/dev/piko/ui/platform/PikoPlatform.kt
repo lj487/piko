@@ -114,6 +114,10 @@ interface PikoPlatform {
 
     val uploadPicker: UploadPicker
 
+    /** Explicit download-link file picker. Unsupported platforms keep the existing UI. */
+    @Composable
+    fun rememberLinkFilesLauncher(onPicked: (links: String, failed: Int, limited: Int) -> Unit): (() -> Unit)? = null
+
     /** 只读挂载选择器，返回设备路径或持久化 SAF URI 与展示名。 */
     @Composable
     fun rememberLocalFolderLauncher(onPicked: (String, String) -> Unit): (() -> Unit)? = null

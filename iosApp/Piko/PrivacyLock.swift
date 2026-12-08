@@ -160,7 +160,9 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
     }
 
     private func activate(_ access: SceneAccess) {
-        access.policy.activate(now: ProcessInfo.processInfo.systemUptime, required: wanted, delay: TimeInterval(delaySeconds()))
+        let required = wanted
+        access.policy.activate(now: ProcessInfo.processInfo.systemUptime, required: required, delay: TimeInterval(delaySeconds()))
+        if required && !capability().able && !access.policy.locked { access.policy.lockNow() }
         render(access)
         if access.policy.locked && !access.asked && authContext == nil {
             access.asked = true
@@ -200,7 +202,8 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
             DispatchQueue.main.async {
                 guard self.authSerial == serial, self.authContext === context else { return }
-                let valid = access.policy.accept(ticket: epoch, success: ok)
+                let stillForeground = access.scene.activationState != .background && access.scene.activationState != .unattached
+                let valid = access.policy.accept(ticket: epoch, success: ok && stillForeground)
                 self.authContext = nil
                 for scene in self.scenes.values { self.render(scene) }
                 completion(valid)
@@ -234,7 +237,7 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
         }
         // Do not change the key window (the player uses it to find its host). Block the
         // underlying app windows' interaction and accessibility while their content is hidden.
-        for window in access.scene.windows where window !== access.coverWindow && window.windowLevel < (access.coverWindow?.windowLevel ?? .alert) {
+        for window in access.scene.windows where window !== access.coverWindow && window.windowLevel.rawValue < (access.coverWindow?.windowLevel ?? .alert).rawValue {
             if !access.suppressed.contains(where: { $0.window === window }) {
                 access.suppressed.append((window, window.isUserInteractionEnabled, window.accessibilityElementsHidden))
                 window.isUserInteractionEnabled = false

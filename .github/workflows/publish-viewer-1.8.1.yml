@@ -1,0 +1,161 @@
+name: Publish validated iOS viewer 1.8.1
+on:
+  push:
+    branches: [codex/publish-viewer-1.8.1]
+    paths: [.github/workflows/publish-viewer-1.8.1.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-viewer-1.8.1
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'lj487/piko'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: lj487/piko
+      VALIDATED_SHA: 545497851a90fccd186621a3194dca7a67c4ac4b
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Verify exact validated source and iOS test gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only "$VALIDATED_SHA" HEAD)" = ".github/workflows/publish-viewer-1.8.1.yml"
+          # Wait for the already-running PR validation, then require its exact source SHA.
+          for attempt in $(seq 1 180); do
+            gh run view 48022993670 --json headSha,status,jobs > validation.json
+            jq -e --arg sha "$VALIDATED_SHA" '.headSha == $sha' validation.json
+            if jq -e '.status == "completed"' validation.json >/dev/null; then break; fi
+            sleep 30
+          done
+          jq -e --arg sha "$VALIDATED_SHA" '
+            .headSha == $sha and .status == "completed" and
+            ([.jobs[] | select(.name == "ios-simulator / simulator-tests" or .name == "jvm" or .name == "desktop-unit" or .name == "macos-keychain")] |
+             length == 4 and all(.conclusion == "success"))
+          ' validation.json
+  ipa:
+    needs: validate
+    uses: ./.github/workflows/ios-ipa.yml
+    with:
+      version: '1.8.1'
+      version-code: '40'
+      artifact-name: piko-ios-arm64-1.8.1.ipa
+    # No signing credentials inherited: preserve the existing unsigned sideload release format.
+  publish:
+    needs: [validate, ipa]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_REPO: lj487/piko
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_COMMIT: 545497851a90fccd186621a3194dca7a67c4ac4b
+      RELEASE_TAG: viewer-1.8.1
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: piko-ios-arm64-1.8.1.ipa
+          path: release-artifact
+          skip-decompress: true
+      - name: Verify device IPA and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          original="release-artifact/piko-ios-arm64-1.8.1.ipa"
+          test -s "$original"
+          python3 - "$original" <<'VERIFY'
+          import hashlib
+          import plistlib
+          import struct
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          def device_slice(image):
+              magic, count = struct.unpack_from(">II", image)
+              offsets = [0]
+              if magic in (0xCAFEBABE, 0xCAFEBABF):
+                  fmt = ">IIQQII" if magic == 0xCAFEBABF else ">IIIII"
+                  offsets = [part[2] for part in (struct.unpack_from(fmt, image, 8 + i * struct.calcsize(fmt))
+                                                for i in range(count)) if part[0] == 0x100000C]
+              for offset in offsets:
+                  signature, cpu, _, _, commands = struct.unpack_from("<IIIII", image, offset)
+                  if signature != 0xFEEDFACF or cpu != 0x100000C:
+                      continue
+                  platform, signed = False, False
+                  cursor = offset + 32
+                  for _ in range(commands):
+                      command, length = struct.unpack_from("<II", image, cursor)
+                      assert length >= 8 and cursor + length <= len(image)
+                      platform |= command == 0x25 or (command == 0x32 and struct.unpack_from("<I", image, cursor + 8)[0] == 2)
+                      signed |= command == 0x1D
+                      cursor += length
+                  if platform:
+                      return signed
+              return None
+
+          ipa = Path(sys.argv[1])
+          with ipa.open("rb") as file:
+              digest = hashlib.file_digest(file, "sha256").hexdigest()
+          with ZipFile(ipa) as package:
+              assert package.testzip() is None, "Corrupt IPA member"
+              names = package.namelist()
+              assert all(not name.startswith("/") and ".." not in name.split("/") for name in names)
+              root = "Payload/Piko.app/"
+              info = plistlib.loads(package.read(root + "Info.plist"))
+              for key, value in {"CFBundleShortVersionString": "1.8.1", "CFBundleVersion": "40", "MinimumOSVersion": "15.0"}.items():
+                  assert info.get(key) == value, (key, info.get(key))
+              binary = package.read(root + "Piko")
+              assert device_slice(binary) is not None
+              vlc = package.read(root + "Frameworks/MobileVLCKit.framework/MobileVLCKit")
+              assert device_slice(vlc) is not None
+              assert b"MobileVLCKit.framework/MobileVLCKit" in binary
+              assert b"GNU LESSER GENERAL PUBLIC LICENSE" in package.read(root + "COPYING.txt").upper()
+              assert any(n.startswith(root + "compose-resources/") for n in names)
+              assert root + "embedded.mobileprovision" not in names
+              assert not any(n.startswith(root + "_CodeSignature/") for n in names)
+              assert all(fragment not in binary for fragment in (b"C:\\Users\\liu", b"/Users/liu/", b"MKV pause/seek/resume probe"))
+              print(info["CFBundleIdentifier"], "1.8.1 (40), iOS 15+, arm64", ipa.stat().st_size, digest)
+          VERIFY
+          asset="release-artifact/piko-viewer-1.8.1.ipa"
+          mv "$original" "$asset"
+          digest=$(sha256sum "$asset" | cut -d' ' -f1)
+          printf '%s  %s\n' "$digest" "$(basename "$asset")" > release-artifact/SHA256SUMS.txt
+          cat > release-notes.md <<'NOTES'
+          ## Piko iOS 1.8.1
+          iOS 15+，arm64，构建号 40。未签名 IPA，需要自行签名侧载。
+
+          - 更新片库时显示实际扫描阶段和阶段进度；在目录读取完成后显示扫描范围内的视频数。
+          - 将 App 后台保持开关移至片库管理，保留原有按账号设置，默认关闭。
+          - 后台保持可能增加耗电，iOS 仍可能暂停或终止应用。
+          - 包含 1.8.0 之后整理规则开发分支的改动。
+
+          [iOS / JVM 验证](https://github.com/lj487/piko/actions/runs/48022993670)。发布门控覆盖 iOS 模拟器、JVM、桌面单元测试及 macOS 钥匙串测试；Android 不属于此次 iOS 发布门控。尚无 iPhone 真机验收。
+          NOTES
+          printf '\nSHA-256 `%s`\n' "$digest" >> release-notes.md
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release already exists; verify instead of overwriting."
+          else
+            gh release create "$RELEASE_TAG" "$asset" release-artifact/SHA256SUMS.txt --target "$RELEASE_COMMIT" \
+              --title 'Piko 看片版 1.8.1' --notes-file release-notes.md --draft --latest=false
+          fi
+          gh release view "$RELEASE_TAG" --json targetCommitish,isPrerelease,assets |
+            jq -e --arg sha "$RELEASE_COMMIT" --arg digest "sha256:$digest" \
+              '.targetCommitish == $sha and (.isPrerelease | not) and (.assets | any(.name == "piko-viewer-1.8.1.ipa" and .digest == $digest)) and (.assets | any(.name == "SHA256SUMS.txt"))'
+          if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = "true" ]; then
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          gh release download "$RELEASE_TAG" --pattern piko-viewer-1.8.1.ipa --output published.ipa
+          printf '%s  %s\n' "$digest" published.ipa | sha256sum --check

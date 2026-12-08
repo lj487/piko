@@ -171,6 +171,7 @@ class ViewerWork(
             fresh = emptyList()
             unsortedRows.value = emptyList()
             context.open()
+            context.processing.open(account)
             copies.open(account)
             organization.open(account)
             indexProgress.value = IndexProgress()
@@ -279,6 +280,7 @@ class ViewerWork(
             // 刚放好文件的要马上看到，不用刚列过的目录
             val view = if (atOnce) catalog.view(owner, fresh = 0) else catalog.view(owner)
             val rules = peopleRules(index)
+            context.processing.refresh(owner)
             show(index, view, rules)
             var learned = try {
                 askTpdb(view, index).matched > 0
@@ -480,6 +482,8 @@ class ViewerWork(
     private suspend fun askTpdb(view: CatalogView, index: PeopleIndex?, retryMisses: Boolean = false): TpdbBatch = tpdbTurn.withLock {
         val owner = context.owner ?: return@withLock TpdbBatch()
         if (!tpdb.ready) return@withLock TpdbBatch()
+        if (!context.processing.refresh(owner)) return@withLock TpdbBatch()
+        context.processing.publish(owner, fingerprints.value.map { (key, value) -> ProcessingRecord("oshash", key, listOf(value)) })
         val known = loadCasts()
         val from = if (retryMisses) null else index?.let { dayBefore(it.updated) }
         val now = context.now()
@@ -501,7 +505,8 @@ class ViewerWork(
             try {
                 if (context.owner != owner) return@withLock TpdbBatch()
                 val key = processedVideoKey(row.hash) ?: continue
-                val print = fingerprints.value[key] ?: known[key]?.fingerprint?.takeIf { it.isNotBlank() } ?: fingerprint(row)
+                val print = fingerprints.value[key] ?: context.processing.get("oshash", key)?.values?.singleOrNull()
+                    ?: known[key]?.fingerprint?.takeIf { it.isNotBlank() } ?: fingerprint(row)
                 if (print != null) {
                     if (!fingerprints.changeFor(owner) { it + (key to print) }) return@withLock TpdbBatch()
                     prints[key] = print
@@ -513,6 +518,7 @@ class ViewerWork(
             }
         }
         if (prints.isEmpty()) throw TpdbFailure("没能读取待查视频的文件指纹")
+        context.processing.publish(owner, prints.map { (key, value) -> ProcessingRecord("oshash", key, listOf(value)) })
         if (context.owner != owner) return@withLock TpdbBatch()
         val found = tpdb.byHash(prints.values.distinct())
         if (context.owner != owner) return@withLock TpdbBatch()

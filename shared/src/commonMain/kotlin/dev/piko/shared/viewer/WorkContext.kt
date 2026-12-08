@@ -30,6 +30,7 @@ internal class WorkContext(
     val onProblem: (LoadProblem) -> Unit,
 ) {
     val shelf = LibraryShelf(::drive, repository, now)
+    val processing = ProcessingSync(this)
 
     /** 登录着的账号。 */
     val owner: String? get() = client()?.account

@@ -117,6 +117,10 @@ class FaceWork internal constructor(
         try {
             val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
             val view = context.catalog.view(owner)
+            if (!context.processing.refresh(owner)) return
+            context.processing.publish(owner, seen.value.filterValues { !it.failed }.map { (key, result) ->
+                ProcessingRecord("face", key, result.people)
+            })
             // 已有处理结果的同步不依赖模型或样脸文件。
             if (go()) tell(index, view, owner)
             val files = files(asked) ?: return
@@ -136,6 +140,7 @@ class FaceWork internal constructor(
                 learned = learned || !found.isNullOrEmpty()
                 val key = processedVideoKey(row.hash) ?: continue
                 if (!seen.changeFor(owner) { it + (key to SavedFace(context.now(), found.orEmpty().map { known -> known.id }.distinct(), failed = found == null)) }) break
+                if (found != null) context.processing.publish(owner, listOf(ProcessingRecord("face", key, found.map { it.id }.distinct())))
                 faceState.update { it.copy(waiting = it.waiting - 1, checked = seen.value.size, found = seen.value.count { s -> s.value.people.isNotEmpty() }) }
             }
             if (learned) {
@@ -226,7 +231,10 @@ class FaceWork internal constructor(
     internal suspend fun book(): FaceBook? = files(asked = false)?.let { book }?.withSamples(extraSamples())
 
     /** 认出来的：视频指纹 → 人物 id。 */
-    internal fun recognised(hash: String): List<String> = processedVideoKey(hash)?.let { seen.value[it] }?.people.orEmpty()
+    internal fun recognised(hash: String): List<String> {
+        val key = processedVideoKey(hash) ?: return emptyList()
+        return seen.value[key]?.people?.takeIf { it.isNotEmpty() } ?: context.processing.get("face", key)?.values.orEmpty()
+    }
 
     /** 电脑没认过、也不知道是谁的视频，新的在前。看过的不再看，没看成的过几天再试。 */
     private fun strangers(index: PeopleIndex, view: CatalogView, book: FaceBook): List<CatalogRow> {
@@ -234,7 +242,7 @@ class FaceWork internal constructor(
         return view.videos.filter { (row, path) ->
             val key = processedVideoKey(row.hash) ?: return@filter false
             row.created.take(10) >= book.since && row.id !in known && index.withVideo(row.id) == null && personOfFolder(path) == null &&
-                shouldProcessFace(seen.value[key], context.now(), FACE_RETRY)
+                context.processing.get("face", key) == null && shouldProcessFace(seen.value[key], context.now(), FACE_RETRY)
         }.map { it.first }.sortedByDescending { it.created }.distinctBy { processedVideoKey(it.hash) }
     }
 

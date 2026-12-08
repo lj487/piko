@@ -104,9 +104,10 @@ class PictureWork internal constructor(
         }
         val now = saved.value
         val byHash = view.videos.mapNotNull { (row, _) ->
-            processedVideoKey(row.hash)?.let { now.posters[it] }?.let { row.id to it }
+            processedVideoKey(row.hash)?.let { key -> now.posters[key] ?: context.processing.get("poster", key)?.values?.singleOrNull() }?.let { row.id to it }
         }.toMap() + reuseIndexedPosters(index, view)
-        return { plain -> plain.decorated(byHash, now.heads, now.chosen) }
+        val heads = index.people.mapNotNull { person -> context.processing.get("head", person.id)?.values?.singleOrNull()?.let { person.id to it } }.toMap() + now.heads
+        return { plain -> plain.decorated(byHash, heads, now.chosen) }
     }
 
     private class PictureTask(val key: String, val make: suspend () -> ByteArray?)
@@ -124,6 +125,9 @@ class PictureWork internal constructor(
         var madeThisRound = false
         pictureState.update { it.copy(running = true, why = "") }
         try {
+            if (!context.processing.refresh(owner)) return
+            context.processing.publish(owner, saved.value.posters.map { (key, hash) -> ProcessingRecord("poster", key, listOf(hash)) } +
+                saved.value.heads.map { (key, hash) -> ProcessingRecord("head", key, listOf(hash)) })
             // 先补发已上传的记录，再续传已生成的图片；成功的任务不再读视频。
             madeThisRound = resumePictures(owner)
             val todo = wanted(tools)
@@ -191,7 +195,7 @@ class PictureWork internal constructor(
         val posters = view.videos
             .filter { (row, _) ->
                 val key = processedVideoKey(row.hash) ?: return@filter false
-                row.id !in index.posters && row.id !in reused && key !in known.posters && due(key) &&
+                row.id !in index.posters && row.id !in reused && key !in known.posters && context.processing.get("poster", key) == null && due(key) &&
                     row.created.take(10) >= from && !isTall(row.width, row.height)
             }
             .sortedByDescending { it.first.created }.distinctBy { processedVideoKey(it.first.hash) }
@@ -200,7 +204,7 @@ class PictureWork internal constructor(
             video.people.map { Triple(personIdOf(it), it, false) to video } +
                 video.identifiedPeople.map { Triple(it.id, it.name, true) to video }
         }.groupBy { it.first.first }
-        val heads = named.filterKeys { id -> index.person(id) == null && id !in known.heads && due(id) }
+        val heads = named.filterKeys { id -> index.person(id) == null && id !in known.heads && context.processing.get("head", id) == null && due(id) }
             .map { (id, entries) ->
                 val name = entries.first().first.second
                 val identified = entries.any { it.first.third }
@@ -417,6 +421,7 @@ class PictureWork internal constructor(
             updated.copy(staged = updated.staged - key, unsent = updated.unsent + (key to hash), later = updated.later - key)
         }) return
         context.kept.delete(stagedKey(owner, key))
+        context.processing.publish(owner, listOf(ProcessingRecord(if (key.startsWith("p")) "head" else "poster", key, listOf(hash))))
         syncPicture(owner, key, hash)
     }
 

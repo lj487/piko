@@ -112,6 +112,11 @@ class LibraryOrganizationTest {
         assertEquals("/其他/新下载/QXZA-557.mp4", cloud.pathOf(video))
         cloud.rename(video, "new.mp4")
         cloud.move(listOf(video), target)
+        cloud.rename(video, "QXZA-557.mp4")
+        restoreOrganizationChange(cloud, change)
+        assertEquals("/其他/新下载/QXZA-557.mp4", cloud.pathOf(video))
+        cloud.rename(video, "new.mp4")
+        cloud.move(listOf(video), target)
         val unrelated = cloud.put("/其他/新下载/QXZA-557.mp4", hash = "C")
         assertFailsWith<ImportProblem> { restoreOrganizationChange(cloud, change) }
         assertEquals("/其他/恢复测试/new.mp4", cloud.pathOf(video))

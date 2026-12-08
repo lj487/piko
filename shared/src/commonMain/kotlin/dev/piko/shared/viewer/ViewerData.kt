@@ -163,6 +163,13 @@ class ViewerData(
         }
     }
 
+    fun reviewPeopleConflictNow(draftId: Long, conflictId: String, keepId: String?) {
+        scope.launch(Dispatchers.Default) {
+            val owner = client()?.account ?: return@launch
+            work?.reviewPeopleConflict(owner, draftId, conflictId, keepId)
+        }
+    }
+
     fun discardPeopleIndexNow(draftId: Long) {
         scope.launch(Dispatchers.Default) {
             val owner = client()?.account ?: return@launch

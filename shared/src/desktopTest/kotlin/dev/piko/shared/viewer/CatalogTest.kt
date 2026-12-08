@@ -235,6 +235,18 @@ class CatalogTest {
     }
 
     @Test
+    fun `Japanese code directory name is translated without metadata lookup`() {
+        val prior = PeopleIndex(emptyList(), updated = index.updated)
+        val catalog = view(base + listOf(folder("jpname", "桜沢", "codes"), file("jpvideo", "QXZA-559.mp4", "jpname")))
+        val result = prior.growing(freshVideos(prior, catalog, rules, { null }, { null }))
+        val person = result.person(personIdOf("桜沢"))
+        assertEquals("樱泽", person?.name)
+        assertEquals("桜沢", person?.automaticNameSource)
+        assertTrue("桜沢" in person!!.also)
+        assertEquals(listOf("jpvideo"), person.videoIds)
+    }
+
+    @Test
     fun `the same automatic display name never merges different source names`() {
         val prior = PeopleIndex(emptyList(), updated = index.updated)
         val videos = freshVideos(prior, view(), rules, { listOf("さくら", "サクラ") }, { null })
@@ -242,6 +254,50 @@ class CatalogTest {
         assertEquals(setOf(personIdOf("さくら"), personIdOf("サクラ")), ones.map { it.id }.toSet())
         assertEquals(setOf("さくら", "サクラ"), ones.map { it.automaticNameSource }.toSet())
         assertTrue(ones.all { it.videoIds == listOf("d1") })
+    }
+
+    @Test
+    fun `same translated name with one stable identity produces one card across scans and index reload`() {
+        val prior = PeopleIndex(emptyList(), updated = index.updated)
+        val catalog = view(base + listOf(file("d2", "QXZA-558.mp4", "qxza"), file("d3", "QXZA-559.mp4", "qxza")))
+        val casts = mapOf(
+            "QXZA-557" to listOf(AvbaseActor("桜沢", "71")),
+            "QXZA-558" to listOf(AvbaseActor("桜澤", "71")),
+            "QXZA-559" to listOf(AvbaseActor("桜沢", "72")),
+        )
+        fun scan(from: PeopleIndex, catalog: CatalogView) =
+            scanFreshPeople(from, catalog, rules, { null }, { null }, emptyMap()) { casts[it].orEmpty() }
+                .let { it.index.growing(it.videos) }
+        val grown = scan(prior, catalog)
+        val sameName = grown.people.filter { it.name == "樱泽" }
+        assertEquals(2, sameName.size)
+        assertEquals(setOf("avbase:71", "avbase:72"), sameName.flatMap { it.sourceIds }.toSet())
+        val first = assertNotNull(grown.person(personIdOf("avbase:71")))
+        assertEquals(setOf("d1", "d2"), first.videoIds.toSet())
+        assertTrue("桜沢" in first.also && "桜澤" in first.also)
+        assertEquals(listOf("d3"), grown.person(personIdOf("avbase:72"))?.videoIds)
+        val reopened = assertNotNull(parsePeopleIndex(phoneIndexText(grown, "{}", index.updated)))
+        val repeated = scan(reopened, catalog)
+        assertEquals(sameName.map { it.id }.toSet(), repeated.people.filter { it.name == "樱泽" }.map { it.id }.toSet())
+        assertEquals(setOf("d1", "d2"), repeated.person(first.id)?.videoIds?.toSet())
+    }
+
+    @Test
+    fun `unverified equivalent translations stay separate across repeated scans`() {
+        val prior = PeopleIndex(emptyList(), updated = index.updated)
+        val catalog = view(base + listOf(
+            folder("jp1", "桜沢", "codes"), folder("jp2", "桜澤", "codes"),
+            file("jpvideo1", "QXZA-558.mp4", "jp1"), file("jpvideo2", "QXZA-559.mp4", "jp2"),
+        ))
+        fun scan(from: PeopleIndex) = from.growing(freshVideos(from, catalog, rules, { null }, { null }))
+        val grown = scan(prior)
+        val reopened = assertNotNull(parsePeopleIndex(phoneIndexText(grown, "{}", index.updated)))
+        val repeated = scan(reopened)
+        val people = repeated.people.filter { it.name == "樱泽" }
+        assertEquals(2, people.size)
+        assertEquals(setOf(personIdOf("桜沢"), personIdOf("桜澤")), people.map { it.id }.toSet())
+        assertEquals(listOf("jpvideo1"), repeated.person(personIdOf("桜沢"))?.videoIds)
+        assertEquals(listOf("jpvideo2"), repeated.person(personIdOf("桜澤"))?.videoIds)
     }
 
     @Test

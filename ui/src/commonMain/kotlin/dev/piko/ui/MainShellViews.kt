@@ -704,9 +704,34 @@ private fun MainSidebar(
 
 @Composable
 private fun MainTabSwitch(currentTab: MainTab?, onTabClick: (MainTab) -> Unit, collapsed: Boolean) {
-    val tabs = if (ViewerMode.active) MainTab.shown + MainTab.TRANSFERS else listOf(MainTab.FILES, MainTab.TRANSFERS)
     val snail by LocalPikoServices.current.preferences.snailModeFlow.collectAsStateWithLifecycle(initialValue = SnailMode())
     val shortcutModifier = LocalPikoPlatform.current.shortcutModifier
+    if (ViewerMode.active) {
+        // 五个入口不能挤在同一行；展开和收起侧栏时都保留独立的人物入口。
+        (MainTab.shown + MainTab.TRANSFERS).forEach { tab ->
+            val selected = tab == currentTab
+            if (tab == MainTab.TRANSFERS) {
+                CollapsedTransfersSidebarItem(
+                    selected = selected,
+                    snailed = snail.enabled,
+                    shortcut = shortcutModifier.label("2"),
+                    onClick = { onTabClick(tab) },
+                    railCompact = collapsed,
+                )
+            } else {
+                SidebarItem(
+                    icon = tab.icon(false),
+                    selectedIcon = tab.icon(true),
+                    label = tab.title,
+                    selected = selected,
+                    onClick = { onTabClick(tab) },
+                    shortcut = if (tab == MainTab.FILES) shortcutModifier.label("1") else "",
+                )
+            }
+        }
+        return
+    }
+    val tabs = listOf(MainTab.FILES, MainTab.TRANSFERS)
     if (collapsed) {
         tabs.forEach { tab ->
             val selected = tab == currentTab
@@ -783,6 +808,7 @@ private fun CollapsedTransfersSidebarItem(
     snailed: Boolean,
     shortcut: String,
     onClick: () -> Unit,
+    railCompact: Boolean = true,
 ) {
     val activity = rememberTransferActivity()
     val showSpeedOnRail = activity.maxSpeed > 0L
@@ -794,7 +820,7 @@ private fun CollapsedTransfersSidebarItem(
         selected = selected,
         onClick = onClick,
         trailing = if (showSpeedOnRail) {
-            { SidebarTransferReadout(activity, checked = selected, railCompact = true) }
+            { SidebarTransferReadout(activity, checked = selected, railCompact = railCompact, compact = !railCompact) }
         } else null,
         accent = snailed,
         shortcut = shortcut,

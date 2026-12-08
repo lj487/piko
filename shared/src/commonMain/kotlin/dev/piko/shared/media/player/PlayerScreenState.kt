@@ -94,6 +94,8 @@ class PlayerScreenState(
     onPersistAiSubtitleOnDemand: (suspend (Boolean) -> Unit)? = null,
     initialAiSubtitleSavedSeconds: Long = 0L,
     onAddAiSubtitleSavedSeconds: (suspend (Long) -> Unit)? = null,
+    private val directRoutePolicy: DirectRoutePolicy? = null,
+    private val directNetwork: () -> DirectRoutePolicy.Network? = { null },
 ) {
     var fileId by mutableStateOf(initialFileId)
         private set
@@ -438,6 +440,8 @@ class PlayerScreenState(
     private var usingProxy = false
     private var preferDirectLink = false
     private var directLinkTried = false
+    private var directAttemptNetwork: DirectRoutePolicy.Network? = null
+    private var directAttemptRecorded = false
     private var stableJob: Job? = null
     private var startedThisAttempt by mutableStateOf(false)
     private var openStartedAt = TimeSource.Monotonic.markNow()
@@ -1287,6 +1291,8 @@ class PlayerScreenState(
                     PlayableMediaKind.Video, PlayableMediaKind.Audio -> {
                         val proxyUrl = playback.proxyUrl.takeUnless { preferDirectLink }
                         usingProxy = proxyUrl != null
+                        directAttemptNetwork = if (!usingProxy && playback.proxyUrl != null && preferDirectLink) directNetwork() else null
+                        directAttemptRecorded = false
                         val info = playback.info
                         val variantDesc = if (info.isOrigin) {
                             ORIGINAL_QUALITY
@@ -1375,6 +1381,10 @@ class PlayerScreenState(
                 stableJob = scope.launch {
                     delay(STABLE_PLAYBACK_MILLIS)
                     retryAttempt = 0
+                    val network = directAttemptNetwork
+                    if (network != null && network == directNetwork() && backend.isPlaying && !backend.isBuffering) {
+                        directRoutePolicy?.worked(network)
+                    }
                 }
             }
 
@@ -1435,6 +1445,21 @@ class PlayerScreenState(
             return
         }
 
+        val routeNetwork = directAttemptNetwork
+        if (startedThisAttempt && !usingProxy && routeNetwork != null && routeNetwork == directNetwork() &&
+            directRoutePolicy != null && !directAttemptRecorded && prepared?.proxyUrl != null
+        ) {
+            // Only learn from an interrupted stream that had already started, not an unsupported codec at startup.
+            directAttemptRecorded = true
+            directRoutePolicy.stalled(routeNetwork)
+            pendingStartMillis = currentPosition()
+            preferDirectLink = false
+            directLinkTried = true
+            isRecovering = true
+            reload()
+            return
+        }
+
         if (!startedThisAttempt) {
             val activePrepared = prepared
             val proxyUrl = activePrepared?.proxyUrl
@@ -1492,7 +1517,7 @@ class PlayerScreenState(
             }
             // 还没出第一帧：同一条路原样重试没有意义，换一条
             pendingStartMillis = attemptStartMillis
-            if (usingProxy && !directLinkTried) {
+            if (usingProxy && !directLinkTried && directNetwork()?.let { directRoutePolicy?.allowsDirect(it) } != false) {
                 // 代理与直链读的是同一份字节，先排除代理本身的问题。只试一次：
                 // 直链也失败就说明坏的不是代理，换到转码流后不必再绕一遍直链
                 PikoLog.i(TAG, "Pre-first-frame proxy failure, retrying once via direct URL: ${logFile(fileId, title)}")

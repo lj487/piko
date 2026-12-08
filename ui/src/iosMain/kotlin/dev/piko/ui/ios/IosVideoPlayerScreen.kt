@@ -48,8 +48,12 @@ import dev.piko.ui.screens.player.rememberScrubFrameCache
 import dev.piko.ui.screens.player.siblingMedia
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSUserDefaults
+import dev.piko.shared.media.player.DirectRoutePolicy
+import kotlin.time.TimeSource
 import platform.UIKit.UIApplication
 import kotlin.math.abs
 
@@ -74,6 +78,21 @@ internal fun IosVideoPlayerScreen(
     val platform = LocalPikoPlatform.current
     val preferences = services.preferences
     val scope = rememberCoroutineScope()
+
+    // Process-local network history; opt-in policy is deliberately disabled by default.
+    val adaptiveRouteEnabled = remember { NSUserDefaults.standardUserDefaults.boolForKey("piko.experimental.adaptiveRoute") }
+    var routeNetwork by remember { mutableStateOf<dev.piko.shared.media.player.DirectRoutePolicy.Network?>(null) }
+    LaunchedEffect(platform, adaptiveRouteEnabled) {
+        if (adaptiveRouteEnabled) {
+            platform.observeSystemStatus().collect { status ->
+                routeNetwork = when (status?.networkType) {
+                    dev.piko.ui.platform.PlayerNetworkType.Wifi -> dev.piko.shared.media.player.DirectRoutePolicy.Network.WIFI
+                    dev.piko.ui.platform.PlayerNetworkType.Cellular, dev.piko.ui.platform.PlayerNetworkType.Ethernet -> dev.piko.shared.media.player.DirectRoutePolicy.Network.OTHER
+                    else -> null
+                }
+            }
+        }
+    }
 
     var siblingVideos by remember(initialFileId) { mutableStateOf<List<FileStat>>(emptyList()) }
     var stateRef by remember(initialFileId) { mutableStateOf<PlayerScreenState?>(null) }
@@ -108,6 +127,8 @@ internal fun IosVideoPlayerScreen(
             onPersistAiSubtitleOnDemand = { preferences.setAiSubtitleOnDemand(it) },
             initialAiSubtitleSavedSeconds = snapshot.aiSubtitleSavedSeconds,
             onAddAiSubtitleSavedSeconds = { preferences.addAiSubtitleSavedSeconds(it) },
+            directRoutePolicy = if (adaptiveRouteEnabled) IosAdaptiveRoute.policy else null,
+            directNetwork = { routeNetwork },
         ).also { stateRef = it }
     }
 
@@ -455,4 +476,9 @@ internal fun IosVideoPlayerScreen(
             }
         }
     }
+}
+
+private object IosAdaptiveRoute {
+    private val start = TimeSource.Monotonic.markNow()
+    val policy = DirectRoutePolicy { start.elapsedNow().inWholeMilliseconds }
 }

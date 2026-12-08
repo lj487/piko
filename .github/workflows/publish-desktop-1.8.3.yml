@@ -35,7 +35,8 @@ jobs:
           cat validation.json |
             jq -e --arg sha "$VALIDATED_SHA" '.headSha == $sha and .status == "completed" and ([.jobs[] | select(.name == "jvm" or .name == "desktop-unit")] | length == 2 and all(.conclusion == "success"))'
   windows:
-    needs: [validate]
+    # Build concurrently with validation; only publish after both succeed.
+    if: github.repository == 'lj487/piko'
     permissions:
       contents: read
       actions: read

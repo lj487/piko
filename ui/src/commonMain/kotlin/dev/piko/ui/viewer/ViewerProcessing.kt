@@ -102,7 +102,7 @@ internal fun FaceProcessingRow(work: ViewerWork, automatic: Boolean, onAutomatic
     val status = when {
         face.running && face.model in 1..99 -> tr("模型下载 ${face.model}%", "Model download ${face.model}%", "モデル取得 ${face.model}%", "모델 다운로드 ${face.model}%", "模型下載 ${face.model}%")
         face.running -> tr("处理中，待处理 ${face.waiting}", "Working, ${face.waiting} waiting", "処理中、残り ${face.waiting}", "처리 중, 대기 ${face.waiting}", "處理中，待處理 ${face.waiting}")
-        !automatic -> tr("自动识别已关闭", "Automatic recognition off", "自動認識オフ", "자동 인식 꺼짐", "自動識別已關閉")
+        !automatic -> tr("人物识别已关闭", "Face recognition off", "顔認識オフ", "얼굴 인식 꺼짐", "人物識別已關閉")
         face.missing -> tr("缺少样脸或模型", "Face data or model missing", "顔データまたはモデルなし", "얼굴 데이터 또는 모델 없음", "缺少樣臉或模型")
         face.why.isNotBlank() -> tr("上次处理未完成", "Last run incomplete", "前回未完了", "최근 작업 미완료", "上次處理未完成")
         else -> tr("本机完成 ${face.checked}，共享完成 ${cloud.facesMatched + cloud.facesUnmatched}", "${face.checked} local, ${cloud.facesMatched + cloud.facesUnmatched} shared", "端末 ${face.checked}、共有 ${cloud.facesMatched + cloud.facesUnmatched}", "로컬 ${face.checked}, 공유 ${cloud.facesMatched + cloud.facesUnmatched}", "本機完成 ${face.checked}，共享完成 ${cloud.facesMatched + cloud.facesUnmatched}")
@@ -115,10 +115,13 @@ internal fun FaceProcessingRow(work: ViewerWork, automatic: Boolean, onAutomatic
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(status)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(tr("自动识别", "Automatic recognition", "自動認識", "자동 인식", "自動識別"), modifier = Modifier.weight(1f))
+                    Text(tr("启用人物识别", "Enable face recognition", "顔認識を有効にする", "얼굴 인식 사용", "啟用人物識別"), modifier = Modifier.weight(1f))
                     Switch(checked = automatic, onCheckedChange = onAutomaticChange)
                 }
                 Metric(tr("模型就绪度", "Model readiness", "モデル準備", "모델 준비", "模型就緒度"), "${face.model}%")
+                if (face.model < 100 && !face.running && work.faces.canPickModels) {
+                    Note(tr("可在「更多工具」中安装识别模型。", "Install recognition models under More tools.", "その他のツールからモデルを導入できます。", "추가 도구에서 인식 모델을 설치할 수 있습니다.", "可在「更多工具」中安裝識別模型。"))
+                }
                 if (face.running && face.model in 1..99) LinearProgressIndicator(progress = { face.model / 100f }, modifier = Modifier.fillMaxWidth())
                 Metric(tr("本机匹配", "Local matches", "端末一致", "로컬 일치", "本機匹配"), face.found.toString())
                 Metric(tr("本机未匹配", "Local no match", "端末一致なし", "로컬 미일치", "本機未匹配"), face.unmatched.toString())

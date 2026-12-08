@@ -174,67 +174,67 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 playbackOpen,
             ) { playbackOpen = !playbackOpen }
             if (playbackOpen) {
-            SettingsSwitchRow(
-                icon = Icons.Outlined.QueuePlayNext,
-                title = tr("连续播放", "Play next automatically", "連続再生", "연속 재생", "連續播放"),
-                supporting = tr("播完自动播放列表里的下一项，画中画中暂停自动换集", "Plays the next item automatically except in Picture in Picture", "次の項目を自動で再生します。ピクチャ・イン・ピクチャでは自動で切り替わりません", "목록의 다음 항목을 자동 재생합니다. 화면 속 화면에서는 자동으로 전환되지 않습니다", "播完自動播放清單裡的下一項，子母畫面中暫停自動切換"),
-                checked = choices.playNext,
-                onCheckedChange = { wanted -> data.settings.change { it.copy(playNext = wanted) } },
-            )
-            SettingsSwitchRow(
-                icon = Icons.Outlined.BatterySaver,
-                title = tr("省电播放", "Low-power playback", "省電力再生", "저전력 재생", "省電播放"),
-                supporting = tr("系统直放支持的网盘视频，卡住时改由应用加载。指定默认清晰度时，先查询符合该设置的转码", "Streams supported videos directly, with an app fallback if playback stalls. A default quality setting gives matching transcodes priority", "対応する動画を直接再生し、停止時はアプリ経由に切り替えます。既定の画質を指定すると、条件に合う変換済み動画を優先します", "지원되는 영상을 바로 재생하고 재생이 멈추면 앱을 통해 불러옵니다. 기본 화질을 지정하면 조건에 맞는 변환 영상을 우선합니다", "系統直接播放支援的網盤影片，卡住時改由應用程式載入。指定預設畫質時，先查詢符合設定的轉檔"),
-                checked = choices.directPlay,
-                onCheckedChange = { wanted -> data.settings.change { it.copy(directPlay = wanted) } },
-            )
-            QualityRow(choices.quality) { wanted -> data.settings.change { it.copy(quality = wanted) } }
-            OwnPlayer.guard?.let { guard ->
-                val broken by guard.broken.collectAsStateWithLifecycle()
                 SettingsSwitchRow(
-                    icon = Icons.Outlined.SmartDisplay,
-                    title = tr("内置播放器", "Built-in player", "内蔵プレーヤー", "내장 플레이어", "內建播放器"),
-                    supporting = if (broken != null && choices.ownPlayer) {
-                        tr("上次播放时应用异常退出，已改回系统播放器。打开就再试", "The app quit while playing, so the system player is used. Turn on to try again", "再生中に終了したためシステムプレーヤーに戻しました。オンで再試行", "재생 중 종료되어 시스템 플레이어로 돌아갔습니다. 켜면 다시 시도합니다", "上次播放時應用異常結束，已改回系統播放器。打開就再試")
-                    } else {
-                        tr("有旋转、锁定、倍速、字幕和手势；关掉用系统播放器，放不了或出错也会自动换", "Rotate, lock, speed, subtitles and gestures. Off uses the system player, also used when something fails", "回転、ロック、速度、字幕、ジェスチャー。オフまたは失敗時はシステムプレーヤー", "회전, 잠금, 배속, 자막, 제스처. 끄거나 실패하면 시스템 플레이어", "有旋轉、鎖定、倍速、字幕和手勢；關掉用系統播放器，放不了或出錯也會自動換")
-                    },
-                    checked = choices.ownPlayer && broken == null,
-                    onCheckedChange = { wanted ->
-                        if (wanted) guard.forgive()
-                        data.settings.change { it.copy(ownPlayer = wanted) }
-                    },
+                    icon = Icons.Outlined.QueuePlayNext,
+                    title = tr("连续播放", "Play next automatically", "連続再生", "연속 재생", "連續播放"),
+                    supporting = tr("播完自动播放列表里的下一项，画中画中暂停自动换集", "Plays the next item automatically except in Picture in Picture", "次の項目を自動で再生します。ピクチャ・イン・ピクチャでは自動で切り替わりません", "목록의 다음 항목을 자동 재생합니다. 화면 속 화면에서는 자동으로 전환되지 않습니다", "播完自動播放清單裡的下一項，子母畫面中暫停自動切換"),
+                    checked = choices.playNext,
+                    onCheckedChange = { wanted -> data.settings.change { it.copy(playNext = wanted) } },
                 )
-                val record = broken
-                if (record != null && choices.ownPlayer) {
-                    SettingsNavigationRow(
-                        icon = Icons.Outlined.BugReport,
-                        title = tr("播放器记录", "Player record", "プレーヤー記録", "플레이어 기록", "播放器記錄"),
-                        supporting = record,
-                        onClick = { services.postAppNotice(record) },
+                SettingsSwitchRow(
+                    icon = Icons.Outlined.BatterySaver,
+                    title = tr("省电播放", "Low-power playback", "省電力再生", "저전력 재생", "省電播放"),
+                    supporting = tr("系统直放支持的网盘视频，卡住时改由应用加载。指定默认清晰度时，先查询符合该设置的转码", "Streams supported videos directly, with an app fallback if playback stalls. A default quality setting gives matching transcodes priority", "対応する動画を直接再生し、停止時はアプリ経由に切り替えます。既定の画質を指定すると、条件に合う変換済み動画を優先します", "지원되는 영상을 바로 재생하고 재생이 멈추면 앱을 통해 불러옵니다. 기본 화질을 지정하면 조건에 맞는 변환 영상을 우선합니다", "系統直接播放支援的網盤影片，卡住時改由應用程式載入。指定預設畫質時，先查詢符合設定的轉檔"),
+                    checked = choices.directPlay,
+                    onCheckedChange = { wanted -> data.settings.change { it.copy(directPlay = wanted) } },
+                )
+                QualityRow(choices.quality) { wanted -> data.settings.change { it.copy(quality = wanted) } }
+                OwnPlayer.guard?.let { guard ->
+                    val broken by guard.broken.collectAsStateWithLifecycle()
+                    SettingsSwitchRow(
+                        icon = Icons.Outlined.SmartDisplay,
+                        title = tr("内置播放器", "Built-in player", "内蔵プレーヤー", "내장 플레이어", "內建播放器"),
+                        supporting = if (broken != null && choices.ownPlayer) {
+                            tr("上次播放时应用异常退出，已改回系统播放器。打开就再试", "The app quit while playing, so the system player is used. Turn on to try again", "再生中に終了したためシステムプレーヤーに戻しました。オンで再試行", "재생 중 종료되어 시스템 플레이어로 돌아갔습니다. 켜면 다시 시도합니다", "上次播放時應用異常結束，已改回系統播放器。打開就再試")
+                        } else {
+                            tr("有旋转、锁定、倍速、字幕和手势；关掉用系统播放器，放不了或出错也会自动换", "Rotate, lock, speed, subtitles and gestures. Off uses the system player, also used when something fails", "回転、ロック、速度、字幕、ジェスチャー。オフまたは失敗時はシステムプレーヤー", "회전, 잠금, 배속, 자막, 제스처. 끄거나 실패하면 시스템 플레이어", "有旋轉、鎖定、倍速、字幕和手勢；關掉用系統播放器，放不了或出錯也會自動換")
+                        },
+                        checked = choices.ownPlayer && broken == null,
+                        onCheckedChange = { wanted ->
+                            if (wanted) guard.forgive()
+                            data.settings.change { it.copy(ownPlayer = wanted) }
+                        },
                     )
+                    val record = broken
+                    if (record != null && choices.ownPlayer) {
+                        SettingsNavigationRow(
+                            icon = Icons.Outlined.BugReport,
+                            title = tr("播放器记录", "Player record", "プレーヤー記録", "플레이어 기록", "播放器記錄"),
+                            supporting = record,
+                            onClick = { services.postAppNotice(record) },
+                        )
+                    }
                 }
-            }
             }
         }
         SettingsGroup(tr("更多", "More", "その他", "더 보기", "更多")) {
             if (data.work == null) {
-            SettingsNavigationRow(
-                icon = Icons.Outlined.People,
-                title = tr("人物索引", "People index", "人物索引", "인물 색인", "人物索引"),
-                supporting = people.problem?.label ?: people.index?.let { index ->
-                    tr("${index.people.size} 人 · 点一下去网盘核对", "${index.people.size} people · tap to check the drive", "${index.people.size} 人 · タップして確認", "${index.people.size}명 · 눌러서 확인", "${index.people.size} 人 · 點一下去網盤核對")
-                } ?: tr("点一下去网盘核对", "Tap to check the drive", "タップして確認", "눌러서 확인", "點一下去網盤核對"),
-                onClick = {
-                    scope.launch {
-                        data.refreshPeople(force = true)
-                        services.postAppNotice(
-                            data.people.state.value.problem?.label ?: tr("人物索引已是最新", "The index is up to date", "索引は最新です", "색인이 최신입니다", "人物索引已是最新"),
-                        )
-                    }
-                },
-                trailingIcon = null,
-            )
+                SettingsNavigationRow(
+                    icon = Icons.Outlined.People,
+                    title = tr("人物索引", "People index", "人物索引", "인물 색인", "人物索引"),
+                    supporting = people.problem?.label ?: people.index?.let { index ->
+                        tr("${index.people.size} 人，点击刷新", "${index.people.size} people, tap to refresh", "${index.people.size} 人、タップして更新", "${index.people.size}명, 눌러서 새로고침", "${index.people.size} 人，點擊重新整理")
+                    } ?: tr("点一下去网盘核对", "Tap to check the drive", "タップして確認", "눌러서 확인", "點一下去網盤核對"),
+                    onClick = {
+                        scope.launch {
+                            data.refreshPeople(force = true)
+                            services.postAppNotice(
+                                data.people.state.value.problem?.label ?: tr("人物索引已是最新", "The index is up to date", "索引は最新です", "색인이 최신입니다", "人物索引已是最新"),
+                            )
+                        }
+                    },
+                    trailingIcon = null,
+                )
             }
             val index = people.index
             if (index?.editable == true) {
@@ -258,36 +258,36 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
             ) { advancedOpen = !advancedOpen }
             if (advancedOpen) {
                 WritesRow(choices.writes) { wanted -> data.settings.change { it.copy(writes = wanted) } }
-            if (data.canKeepAlive) {
-                SettingsSwitchRow(
-                    icon = Icons.Outlined.Bolt,
-                    title = tr("后台继续处理", "Continue in background", "バックグラウンド処理", "백그라운드 처리", "後台繼續處理"),
-                    supporting = tr("离开应用、锁屏以后不让系统挂起，导入、查重、海报接着做：后台一直放没有声音的音频。比较耗电，系统内存紧时照样会关；正在放片子时不用开", "Keeps working after you leave or lock the phone by playing silence. Uses more battery; the system may still close it", "無音を再生して離れても動き続けます。電池を多く使います", "무음을 재생해 앱을 나가도 계속 작동합니다. 배터리를 더 씁니다", "離開應用、鎖定以後不讓系統掛起，匯入、查重、海報接著做：後台一直放沒有聲音的音訊。比較耗電，系統記憶體緊時照樣會關"),
-                    checked = choices.keepAlive,
-                    onCheckedChange = { wanted -> data.settings.change { it.copy(keepAlive = wanted) } },
+                if (data.canKeepAlive) {
+                    SettingsSwitchRow(
+                        icon = Icons.Outlined.Bolt,
+                        title = tr("后台继续处理", "Continue in background", "バックグラウンド処理", "백그라운드 처리", "後台繼續處理"),
+                        supporting = tr("离开应用、锁屏以后不让系统挂起，导入、查重、海报接着做：后台一直放没有声音的音频。比较耗电，系统内存紧时照样会关；正在放片子时不用开", "Keeps working after you leave or lock the phone by playing silence. Uses more battery; the system may still close it", "無音を再生して離れても動き続けます。電池を多く使います", "무음을 재생해 앱을 나가도 계속 작동합니다. 배터리를 더 씁니다", "離開應用、鎖定以後不讓系統掛起，匯入、查重、海報接著做：後台一直放沒有聲音的音訊。比較耗電，系統記憶體緊時照樣會關"),
+                        checked = choices.keepAlive,
+                        onCheckedChange = { wanted -> data.settings.change { it.copy(keepAlive = wanted) } },
+                    )
+                }
+                SettingsNavigationRow(
+                    icon = Icons.Outlined.DeleteSweep,
+                    title = tr("清空观看记录", "Clear watch history", "視聴履歴を消去", "시청 기록 지우기", "清空觀看記錄"),
+                    supporting = tr("这台手机上有 ${history.size} 条", "${history.size} on this phone", "この端末に ${history.size} 件", "이 기기에 ${history.size}개", "這台手機上有 ${history.size} 條"),
+                    onClick = { clearing = true },
+                    trailingIcon = null,
+                    enabled = history.isNotEmpty(),
                 )
-            }
-            SettingsNavigationRow(
-                icon = Icons.Outlined.DeleteSweep,
-                title = tr("清空观看记录", "Clear watch history", "視聴履歴を消去", "시청 기록 지우기", "清空觀看記錄"),
-                supporting = tr("这台手机上有 ${history.size} 条", "${history.size} on this phone", "この端末に ${history.size} 件", "이 기기에 ${history.size}개", "這台手機上有 ${history.size} 條"),
-                onClick = { clearing = true },
-                trailingIcon = null,
-                enabled = history.isNotEmpty(),
-            )
-            SettingsNavigationRow(
-                icon = Icons.Outlined.BugReport,
-                title = tr("导出诊断", "Export diagnostics", "診断をエクスポート", "진단 내보내기", "匯出診斷"),
-                supporting = tr("只有数目和出错代码，没有片名、人名和账号", "Counts and error codes only; no titles, names or account", "件数とエラーコードのみ。題名、人名、アカウントは含みません", "개수와 오류 코드만 포함. 제목, 이름, 계정 없음", "只有數目和出錯代碼，沒有片名、人名和帳號"),
-                onClick = {
-                    scope.launch {
-                        if (!platform.exportLog("piko-viewer-diagnostics.txt", data.report(platform.appVersion, platform.deviceSummary))) {
-                            services.postAppNotice(tr("导出失败", "Export failed", "エクスポートに失敗しました", "내보내지 못했습니다", "匯出失敗"))
+                SettingsNavigationRow(
+                    icon = Icons.Outlined.BugReport,
+                    title = tr("导出诊断", "Export diagnostics", "診断をエクスポート", "진단 내보내기", "匯出診斷"),
+                    supporting = tr("只有数目和出错代码，没有片名、人名和账号", "Counts and error codes only; no titles, names or account", "件数とエラーコードのみ。題名、人名、アカウントは含みません", "개수와 오류 코드만 포함. 제목, 이름, 계정 없음", "只有數目和出錯代碼，沒有片名、人名和帳號"),
+                    onClick = {
+                        scope.launch {
+                            if (!platform.exportLog("piko-viewer-diagnostics.txt", data.report(platform.appVersion, platform.deviceSummary))) {
+                                services.postAppNotice(tr("导出失败", "Export failed", "エクスポートに失敗しました", "내보내지 못했습니다", "匯出失敗"))
+                            }
                         }
-                    }
-                },
-                trailingIcon = null,
-            )
+                    },
+                    trailingIcon = null,
+                )
             }
         }
     }
@@ -513,30 +513,31 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             toolsOpen,
         ) { toolsOpen = !toolsOpen }
         if (toolsOpen) {
-        SettingsSwitchRow(
-            icon = Icons.Outlined.ContentPaste,
-            title = tr("自动识别下载链接", "Detect download links", "ダウンロードリンクを検出", "다운로드 링크 감지", "自動識別下載連結"),
-            supporting = tr(
-                "应用在前台且视频未播放时，识别剪贴板里的磁力和 ED2K，提交前先确认",
-                "Checks copied magnet and ED2K links in the foreground while video isn't playing, then asks before submitting",
-                "前面で動画を再生していないときにマグネットと ED2K を検出し、送信前に確認します",
-                "앱이 전면에 있고 동영상을 재생하지 않을 때 마그넷과 ED2K를 감지하고 제출 전에 확인합니다",
-                "應用在前台且影片未播放時，識別剪貼簿裡的磁力和 ED2K，提交前先確認",
-            ),
-            checked = choices.clipboard,
-            onCheckedChange = { wanted -> data.settings.change { it.copy(clipboard = wanted) } },
-        )
+            SettingsSwitchRow(
+                icon = Icons.Outlined.ContentPaste,
+                title = tr("自动识别下载链接", "Detect download links", "ダウンロードリンクを検出", "다운로드 링크 감지", "自動識別下載連結"),
+                supporting = tr(
+                    "应用在前台且视频未播放时，识别剪贴板里的磁力和 ED2K，提交前先确认",
+                    "Checks copied magnet and ED2K links in the foreground while video isn't playing, then asks before submitting",
+                    "前面で動画を再生していないときにマグネットと ED2K を検出し、送信前に確認します",
+                    "앱이 전면에 있고 동영상을 재생하지 않을 때 마그넷과 ED2K를 감지하고 제출 전에 확인합니다",
+                    "應用在前台且影片未播放時，識別剪貼簿裡的磁力和 ED2K，提交前先確認",
+                ),
+                checked = choices.clipboard,
+                onCheckedChange = { wanted -> data.settings.change { it.copy(clipboard = wanted) } },
+            )
             WarmRow(work)
             if (work.faces.canRecognise && work.faces.canPickModels && faces.model < 100) ModelRows(work.faces)
-        if (work.canKeepKey) {
-            SettingsNavigationRow(
-                icon = Icons.Outlined.Key,
-                title = tr("人物资料服务", "Performer lookup", "出演者情報サービス", "출연자 정보 서비스", "人物資料服務"),
-                supporting = if (work.tpdb.ready) tr("TPDB 已配置", "TPDB configured", "TPDB 設定済み", "TPDB 설정됨", "TPDB 已設定") else tr("未配置 TPDB，无法自动查询", "TPDB not configured", "TPDB 未設定", "TPDB 설정 안 됨", "未設定 TPDB，無法自動查詢"),
-                onClick = { keying = true },
-                trailingIcon = null,
-            )
-        }            PluginRows(work)
+            if (work.canKeepKey) {
+                SettingsNavigationRow(
+                    icon = Icons.Outlined.Key,
+                    title = tr("人物资料服务", "Performer lookup", "出演者情報サービス", "출연자 정보 서비스", "人物資料服務"),
+                    supporting = if (work.tpdb.ready) tr("TPDB 已配置", "TPDB configured", "TPDB 設定済み", "TPDB 설정됨", "TPDB 已設定") else tr("未配置 TPDB，无法自动查询", "TPDB not configured", "TPDB 未設定", "TPDB 설정 안 됨", "未設定 TPDB，無法自動查詢"),
+                    onClick = { keying = true },
+                    trailingIcon = null,
+                )
+            }
+            PluginRows(work)
         }
     }
     if (importing) ImportPanel(work) { importing = false }
@@ -596,7 +597,7 @@ private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
             }
         },
         confirmButton = {
-            TextButton(onClick = data::generatePeopleIndexNow, enabled = scan.phase != LibraryScanPhase.RUNNING && !progress.running) {
+            TextButton(onClick = data::generatePeopleIndexNow, enabled = scan.phase != LibraryScanPhase.RUNNING && !progress.running && !refreshing) {
                 Text(tr("重新生成分类", "Rebuild categories", "分類を再生成", "분류 다시 생성", "重新產生分類"))
             }
         },
@@ -610,7 +611,7 @@ private fun LibraryOrganizationRow(work: ViewerWork, openDuplicates: () -> Unit)
     var open by remember { mutableStateOf(false) }
     var started by remember { mutableStateOf(false) }
     val title = tr("整理网盘", "Organize drive", "ドライブ整理", "드라이브 정리", "整理網盤")
-    val intro = tr("番号归厂牌，人物只通过索引显示。保留已有文件名，同名冲突交给查重。", "Code videos go to label folders; people are indexed. Existing names stay; collisions require review.", "品番はメーカー別、人物は索引のみ。既存名は保持し、競合は確認へ。", "번호 영상은 제작사 폴더, 인물은 색인으로 표시합니다. 기존 이름을 유지하고 충돌은 확인합니다.", "番號歸廠牌，人物只透過索引顯示。保留已有檔名，同名衝突交給查重。")
+    val intro = tr("自动归类视频和字幕", "Sort videos and subtitles", "動画と字幕を整理", "영상과 자막 정리", "自動歸類影片和字幕")
     val status = if (state.total > 0) tr(
         "已处理 ${state.finished}/${state.total}，变更 ${state.changed}，待查重 ${state.groups} 组，失败 ${state.failed}。",
         "${state.finished}/${state.total} processed, ${state.changed} changed, ${state.groups} to review, ${state.failed} failed.",
@@ -634,6 +635,7 @@ private fun LibraryOrganizationRow(work: ViewerWork, openDuplicates: () -> Unit)
         text = {
             Column {
                 Text(status)
+                Text(tr("番号归厂牌，人物只通过索引显示。保留已有文件名，同名冲突需确认。", "Code videos go to label folders; people are indexed. Existing names stay; collisions require review.", "品番はメーカー別、人物は索引のみ。既存名は保持し、競合は確認へ。", "번호 영상은 제작사 폴더, 인물은 색인으로 표시합니다. 기존 이름을 유지하고 충돌은 확인합니다.", "番號歸廠牌，人物只透過索引顯示。保留已有檔名，同名衝突需確認。"))
                 if (state.message.isNotBlank() && state.message != status) Text(state.message)
                 if (state.running && state.total > 0) LinearProgressIndicator(progress = { state.finished.toFloat() / state.total })
             }

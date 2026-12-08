@@ -519,21 +519,44 @@ class ViewerWork(
 
     // ---- 插件的按钮 ----
 
-    /** 点了插件的按钮：给它网盘目录，拿回单子并核对。插件没回话为 null。 */
-    suspend fun planAction(action: PluginAction): PluginPlan? {
-        val owner = context.owner ?: return null
-        val view = catalog.view(owner, fresh = 0)
+    private val pluginPlanLock = Mutex()
+    private var pendingPluginPlan: PluginPlan? = null
+
+    /** A preview is single-use and bound to the account, plugin version, grants and source files. */
+    suspend fun planAction(action: PluginAction): PluginPlan? = pluginPlanLock.withLock {
+        pendingPluginPlan = null
+        val owner = context.owner ?: return@withLock null
+        if (!plugins.refreshForAction()) return@withLock null
+        val access = plugins.access(action)?.takeIf { it.account == owner } ?: return@withLock null
+        var view = catalog.completeTreeView(owner)
+        if (view == null) {
+            val repository = context.repository()
+            if (repository.currentAccount != owner) return@withLock null
+            repository.probeRemoteChanges(force = true, incrementalOnly = false).getOrThrow()
+            view = catalog.completeTreeView(owner)
+        }
+        val complete = view ?: return@withLock null
         val rules = context.rules()?.let(context::bookOf)
-        val reply = plugins.run(action, pluginSnapshot(view, rules)) ?: return null
-        return pluginPlan(action, reply, view)
+        val reply = plugins.run(action, pluginSnapshot(complete, rules, dev.piko.shared.viewer.plugins.PluginPermission.SUBTITLES in access.permissions)) ?: return@withLock null
+        if (context.owner != owner || !plugins.authorized(action, access)) return@withLock null
+        pluginPlan(action, reply, complete, access.permissions, access).also { pendingPluginPlan = it }
     }
 
-    /** 人确认了：照单子做，做完马上对一下目录。 */
-    suspend fun applyPlan(plan: PluginPlan): PluginDone {
-        val done = applyPluginPlan(context, plan)
+    suspend fun applyPlan(plan: PluginPlan): PluginDone = pluginPlanLock.withLock {
+        if (pendingPluginPlan !== plan) return@withLock PluginDone(0, plan.total, "预览已失效，请重新生成")
+        pendingPluginPlan = null
+        val access = plan.access ?: return@withLock PluginDone(0, plan.total, "缺少授权")
+        val owner = access.account
+        fun allowed() = context.owner == owner && plugins.authorized(plan.action, access)
+        if (!allowed() || !plugins.refreshForAction() || !allowed())
+            return@withLock PluginDone(0, plan.total, "插件已更新、权限已撤销或无法核验云端版本，请重新预览")
+        val latest = catalog.completeTreeView(owner)
+        if (latest == null || pluginSourceDigest(latest, plan.sourceIds) != plan.sourceDigest || !allowed())
+            return@withLock PluginDone(0, plan.total, "文件目录已变化，请重新生成预览")
+        val done = applyPluginPlan(context, plan, owner, ::allowed)
         PikoLog.i("ViewerPlugins", "Action ${plan.action.id}: ${done.done} done, ${done.failed} failed")
         refresh(atOnce = true)
-        return done
+        done
     }
 
     /** 从手机的“文件”里挑插件文件（.js、.json，可以多选）传到 /_片库/插件；同名的旧文件移到待删除。返回说给人听的话；没挑为 null。 */

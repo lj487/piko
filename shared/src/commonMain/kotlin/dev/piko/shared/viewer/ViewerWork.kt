@@ -491,7 +491,7 @@ class ViewerWork(
                 val prior = known[key]
                 prior == null || (prior.cast.isEmpty() && (retryMisses || !prior.confirmedMiss || now - prior.at > TPDB_RETRY))
             }
-            .sortedWith(compareBy<CatalogRow> { known[processedVideoKey(it.hash)]?.at ?: Long.MIN_VALUE }.thenByDescending { it.created })
+            .sortedWith(compareBy<CatalogRow> { processedVideoKey(it.hash)?.let { key -> known[key]?.at } ?: Long.MIN_VALUE }.thenByDescending { it.created })
             .distinctBy { processedVideoKey(it.hash) }
             .take(LOOKUPS)
             .toList()

@@ -36,5 +36,8 @@ class PictureFallbackTest {
         val view = CatalogView(rows.associateBy { it.id })
         val index = PeopleIndex(emptyList(), posters = mapOf("a" to "poster"))
         assertEquals(mapOf("b" to "poster"), reuseIndexedPosters(index, view))
+        assertEquals(mapOf(hash to "poster"), indexedPostersByHash(index, view))
+        val conflicting = PeopleIndex(emptyList(), posters = mapOf("a" to "poster", "b" to "other"))
+        assertTrue(indexedPostersByHash(conflicting, view).isEmpty())
     }
 }

@@ -96,6 +96,12 @@ class PictureWork internal constructor(
         if (saved.value.chosen.any { (id, hash) -> index.person(id)?.avatarHash == hash }) {
             saved.change { it.copy(chosen = it.chosen.filter { (id, hash) -> index.person(id)?.avatarHash != hash }) }
         }
+        val owner = context.owner
+        val indexed = indexedPostersByHash(index, view)
+        if (owner != null && indexed.any { (key, hash) -> key !in saved.value.posters && hash.isNotBlank() }) {
+            // 索引的海报也写进处理记录；原文件改名、换 ID 或移出目录后仍可直接调用。
+            saved.changeFor(owner) { record -> record.copy(posters = indexed + record.posters) }
+        }
         val now = saved.value
         val byHash = view.videos.mapNotNull { (row, _) ->
             processedVideoKey(row.hash)?.let { now.posters[it] }?.let { row.id to it }
@@ -122,7 +128,7 @@ class PictureWork internal constructor(
             madeThisRound = resumePictures(owner)
             val todo = wanted(tools)
             pictureState.update { it.copy(waiting = todo.size) }
-            if (context.owner != owner || !tools.onWifi || todo.isEmpty()) return
+            if (context.owner != owner || !tools.onWifi) return
             var done = 0
             for (task in todo.take(most)) {
                 if (context.owner != owner || !tools.onWifi || !(asked || tools.resting)) break
@@ -131,10 +137,13 @@ class PictureWork internal constructor(
                 try {
                     val bytes = task.make()
                     if (context.owner != owner) break
-                    if (!tools.onWifi || (!asked && !tools.resting)) break
                     if (bytes != null && bytes.size in HEAD_BYTES) {
-                        stageAndUpload(owner, task.key, bytes)
-                    } else why = if (bytes == null) "取不到画面" else "图的大小不对"
+                        stageAndUpload(owner, task.key, bytes, uploadNow = tools.onWifi && (asked || tools.resting))
+                        if (!tools.onWifi || (!asked && !tools.resting)) break
+                    } else {
+                        if (!tools.onWifi || (!asked && !tools.resting)) break
+                        why = if (bytes == null) "取不到画面" else "图的大小不对"
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: ViewOnlyException) {
@@ -148,7 +157,7 @@ class PictureWork internal constructor(
                 }
                 if (context.owner != owner) break
                 val ok = why.isEmpty()
-                madeThisRound = madeThisRound || ok
+                madeThisRound = madeThisRound || ok || task.key in saved.value.unsent
                 if (!ok && task.key !in saved.value.staged && task.key !in saved.value.unsent) {
                     saved.changeFor(owner) { it.copy(later = it.later + (task.key to context.now() / 1000 + PICTURE_RETRY)) }
                 }
@@ -392,12 +401,12 @@ class PictureWork internal constructor(
     private fun stagedKey(owner: String, key: String) = "picture-stage-${accountKey(owner)}-$key.b64"
 
     /** 先落盘，后上传；即使应用退出或上传失败，下次也直接读取同一张图片。 */
-    private suspend fun stageAndUpload(owner: String, key: String, bytes: ByteArray) {
+    private suspend fun stageAndUpload(owner: String, key: String, bytes: ByteArray, uploadNow: Boolean = true) {
         if (context.owner != owner) return
         val hash = gcidOf(bytes)
         context.kept.write(stagedKey(owner, key), Base64.encode(bytes))
         if (!saved.changeFor(owner) { it.copy(staged = it.staged + (key to hash)) }) return
-        uploadStaged(owner, key, hash, bytes)
+        if (uploadNow) uploadStaged(owner, key, hash, bytes)
     }
 
     private suspend fun uploadStaged(owner: String, key: String, hash: String, bytes: ByteArray) {
@@ -471,15 +480,19 @@ class PictureWork internal constructor(
 }
 
 /** 相同视频指纹可以复用索引中已有海报；没有指纹或已有独立海报的不改。 */
-internal fun reuseIndexedPosters(index: PeopleIndex, view: CatalogView): Map<String, String> {
-    val byHash = view.videos.mapNotNull { (row, _) ->
-        index.posters[row.id]?.takeIf { it.isNotBlank() && row.hash.length == 40 }?.let { row.hash.uppercase() to it }
+internal fun indexedPostersByHash(index: PeopleIndex, view: CatalogView): Map<String, String> =
+    view.videos.mapNotNull { (row, _) ->
+        val key = processedVideoKey(row.hash) ?: return@mapNotNull null
+        index.posters[row.id]?.takeIf { it.isNotBlank() }?.let { key to it }
     }.groupBy({ it.first }, { it.second }).mapNotNull { (hash, covers) ->
         covers.distinct().singleOrNull()?.let { hash to it }
     }.toMap()
+
+internal fun reuseIndexedPosters(index: PeopleIndex, view: CatalogView): Map<String, String> {
+    val byHash = indexedPostersByHash(index, view)
     return view.videos.mapNotNull { (row, _) ->
-        if (row.id in index.posters || row.hash.length != 40) null
-        else byHash[row.hash.uppercase()]?.let { row.id to it }
+        if (row.id in index.posters) null
+        else processedVideoKey(row.hash)?.let { byHash[it] }?.let { row.id to it }
     }.toMap()
 }
 

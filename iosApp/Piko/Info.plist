@@ -50,6 +50,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Authenticate to protect access to Piko.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>把下载好的图片与视频存进相册时需要访问照片库。</string>
 	<key>NSLocalNetworkUsageDescription</key>

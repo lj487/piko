@@ -275,7 +275,7 @@ internal fun SyncAndDataSettingsSection(
         "应用锁", "App lock", "锁屏", "screen off", "biometric", "lock", "隐私", "安全",
         "アプリロック", "画面オフ", "앱 잠금", "應用程式鎖",
     )
-    val matchHideRecents = appSecurity != null && match("隐藏最近任务", "Hide in recents", "privacy", "screenshot", "最近任务", "防截屏", "プライバシー", "최근 앱 숨기기")
+    val matchHideRecents = appSecurity?.supportsHideInRecents == true && match("隐藏最近任务", "Hide in recents", "privacy", "screenshot", "最近任务", "防截屏", "プライバシー", "최근 앱 숨기기")
     val matchPrivacyGroup = matchAppLock || matchHideRecents
 
     if (matchSyncGroup || matchCredGroup || matchPrivacyGroup) {
@@ -418,23 +418,20 @@ internal fun SyncAndDataSettingsSection(
                                 ),
                                 checked = appLockEnabled,
                                 onCheckedChange = { enabled ->
-                                    val ok = appSecurity.setAppLockEnabled(enabled)
-                                    if (enabled && !ok) {
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar(
-                                                tr(
-                                                    "请先在系统设置中开启锁屏密码或生物识别",
-                                                    "Set up a device screen lock or biometrics in system settings first",
-                                                    "先に端末設定で画面ロックまたは生体認証を設定してください",
-                                                    "먼저 시스템 설정에서 화면 잠금 또는 생체 인증을 설정하세요",
-                                                    "請先在系統設定中開啟螢幕鎖定密碼或生物辨識",
-                                                ),
-                                            )
+                                    scope.launch {
+                                        if (!appSecurity.changeAppLockEnabled(enabled)) {
+                                            snackbarHostState.showSnackbar(tr(
+                                                "应用锁设置未更改，请检查系统认证",
+                                                "App lock unchanged; check device authentication",
+                                                "アプリロックは変更されませんでした。端末認証を確認してください",
+                                                "앱 잠금이 변경되지 않았습니다. 기기 인증을 확인하세요",
+                                                "應用程式鎖未變更，請檢查系統認證",
+                                            ))
                                         }
                                     }
                                 },
                             )
-                            if (appLockEnabled) {
+                            if (appLockEnabled && appSecurity.supportsScreenOffOnly) {
                                 SettingsSwitchRow(
                                     icon = Icons.Outlined.Lock,
                                     title = tr("仅锁屏后锁定", "Lock only after screen off", "画面オフ時のみロック", "화면이 꺼질 때만 잠금", "僅鎖屏後鎖定"),

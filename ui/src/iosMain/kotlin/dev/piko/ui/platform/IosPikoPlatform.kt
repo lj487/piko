@@ -168,6 +168,8 @@ class IosPikoPlatform(
 
     override val supportsBlur: Boolean = true
 
+    override val appSecurity: AppSecurityController = dev.piko.ui.ios.IosAppLockBridge
+
     // iPad 外接键盘用 Command，iPhone 上没有快捷键入口
     override val shortcutModifier: ShortcutModifier = ShortcutModifier.Command
 

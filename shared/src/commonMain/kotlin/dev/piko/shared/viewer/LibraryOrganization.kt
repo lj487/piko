@@ -1,5 +1,7 @@
 package dev.piko.shared.viewer
 
+import dev.piko.shared.viewer.imports.CloudItem
+import dev.piko.shared.viewer.imports.Located
 import dev.piko.shared.viewer.imports.IMPORT_ROOT
 import dev.piko.shared.viewer.imports.ImportCloud
 import dev.piko.shared.viewer.imports.ImportFolders
@@ -25,6 +27,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 
@@ -42,6 +47,39 @@ internal val organizationRules: RuleData by lazy {
     """.trimIndent()))
 }
 
+@Serializable
+data class OrganizationChange(
+    val id: String,
+    val originalParent: String,
+    val originalPath: String,
+    val originalName: String,
+    val destination: String,
+    val name: String,
+    val size: Long,
+    val hash: String,
+    val subtitle: Boolean = false,
+    val destinationParent: String? = null,
+) {
+    val before: String get() = "$originalPath/$originalName"
+    val after: String get() = "$destination/$name"
+}
+
+@Serializable
+data class OrganizationBatch(val changes: List<OrganizationChange>)
+
+data class OrganizationPlan(
+    val id: Long,
+    val scanned: Int,
+    val batches: List<OrganizationBatch>,
+    val reviews: List<List<String>>,
+    val skipped: List<String>,
+) {
+    val changes: List<OrganizationChange> = batches.flatMap { it.changes }
+}
+
+@Serializable
+internal data class OrganizationRecovery(val id: Long, val batches: List<OrganizationBatch>)
+
 data class OrganizationProgress(
     val running: Boolean = false,
     val finished: Int = 0,
@@ -50,6 +88,10 @@ data class OrganizationProgress(
     val groups: Int = 0,
     val failed: Int = 0,
     val message: String = "",
+    val preview: OrganizationPlan? = null,
+    val hasRecovery: Boolean = false,
+    val recoverable: Int = 0,
+    val recoveryBlocked: Boolean = false,
 )
 
 class LibraryOrganization internal constructor(
@@ -62,19 +104,178 @@ class LibraryOrganization internal constructor(
     val progress = status.asStateFlow()
     private val turn = Mutex()
     @Volatile private var account = ""
+    private var recovery: OrganizationRecovery? = null
+    private var attempted = 0
+    private var sequence = 0L
+    private fun backupKey(owner: String) = "organization-recovery-${accountKey(owner)}.json"
+    private fun cursorKey(owner: String, id: Long) = "organization-recovery-${accountKey(owner)}-$id.cursor"
 
-    internal fun open(owner: String) {
+    internal suspend fun open(owner: String) = turn.withLock {
         account = owner
-        status.value = OrganizationProgress()
+        recovery = null
+        attempted = 0
+        try {
+            val saved = context.kept.read(backupKey(owner))
+            if (!saved.isNullOrBlank()) {
+                val decoded = Json.decodeFromString(OrganizationRecovery.serializer(), saved)
+                val cursor = context.kept.read(cursorKey(owner, decoded.id))?.toIntOrNull()
+                    ?: throw ImportProblem("恢复记录不完整，请先核对本机备份")
+                require(cursor in 0..decoded.batches.size)
+                recovery = decoded
+                attempted = cursor
+            }
+            status.value = OrganizationProgress(hasRecovery = recovery != null, recoverable = countRecoverable())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            status.value = OrganizationProgress(recoveryBlocked = true, message = "恢复记录无法读取，已禁止继续整理：${context.reason(e)}")
+        }
     }
 
-    fun start() {
+    private fun countRecoverable(): Int = recovery?.batches.orEmpty().take(attempted).sumOf { it.changes.size }
+
+    /** Scan only: no mkdir, rename, move, or duplicate staging is allowed here. */
+    fun start() = launch("正在同步完整网盘目录并生成预览") { owner ->
+        if (recovery != null || status.value.recoveryBlocked) throw ImportProblem("请先恢复或确认保留上一批整理结果")
+        status.value = OrganizationProgress(running = true, message = "正在同步完整网盘目录并生成预览")
+        val index = context.people.grown() ?: throw ImportProblem("请先扫描并生成人物索引")
+        val view = context.catalog.completeTreeView(owner) ?: throw ImportProblem("请等待完整网盘目录同步完成")
+        val rules = context.bookOf(context.rules() ?: organizationRules)
+        checkOwner(owner)
+        val candidates = view.rows.values.filter { it.isVideo }.mapNotNull {
+            rules.uncensoredCode(stemOf(it.name)) ?: rules.javName(stemOf(it.name))?.code
+        }.distinct()
+        val verified = verifiedCodes(candidates)
+        checkOwner(owner)
+        val plan = buildOrganizationPreview(++sequence, view, planLibraryOrganization(view, index, rules, verified))
+        status.value = OrganizationProgress(running = true, preview = plan,
+            message = "扫描完成，请核对全部整理信息后确认；尚未改动任何文件")
+    }
+
+    /** A stale dialog cannot execute a different preview. */
+    fun confirm(planId: Long) = launch("正在保存原始位置与名称") { owner ->
+        val plan = status.value.preview?.takeIf { it.id == planId } ?: throw ImportProblem("预览已失效，请重新扫描")
+        if (recovery != null || status.value.recoveryBlocked) throw ImportProblem("上一批恢复记录尚未处理")
+        val drive = context.importCloud(owner) ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        val fresh = context.catalog.completeTreeView(owner) ?: throw ImportProblem("目录未同步完成，请重新扫描")
+        checkOwner(owner)
+        // Abort the entire plan before any write if a planned source or original directory has changed.
+        for (change in plan.changes) {
+            val row = fresh.rows[change.id]
+            if (row == null || row.isFolder || row.parent != change.originalParent || row.name != change.originalName ||
+                row.size != change.size || !row.hash.equals(change.hash, true) ||
+                fresh.pathOf(row.parent) != change.originalPath) {
+                status.value = status.value.copy(preview = null)
+                throw ImportProblem("扫描后有文件发生变化，请重新扫描确认：${change.before}")
+            }
+        }
+        status.value = OrganizationProgress(running = true, total = plan.changes.size, message = "正在保存恢复记录")
+        if (plan.batches.isNotEmpty()) {
+            val record = OrganizationRecovery(context.now(), plan.batches)
+            // The entire immutable plan must be durably written and read back before the first cloud mutation.
+            persist(cursorKey(owner, record.id), "0")
+            persist(backupKey(owner), Json.encodeToString(OrganizationRecovery.serializer(), record))
+            recovery = record
+            attempted = 0
+            status.value = status.value.copy(hasRecovery = true)
+        }
+        try {
+            for ((index, batch) in plan.batches.withIndex()) {
+                checkOwner(owner)
+                // Write-ahead cursor includes the currently attempted group, even after process termination.
+                persist(cursorKey(owner, checkNotNull(recovery).id), (index + 1).toString())
+                attempted = index + 1
+                status.value = status.value.copy(recoverable = countRecoverable())
+                val locations = preflightOrganizationBatch(drive, batch)
+                checkOwner(owner)
+                withContext(NonCancellable) {
+                    for ((change, destination) in locations) {
+                        checkOwner(owner)
+                        val row = CatalogRow(change.id, change.originalParent, change.originalName, false, change.size, change.hash)
+                        relocateCloudFile(drive, row, destination, change.name)
+                        val current = drive.locate(listOf(change.id))?.get(change.id)
+                        if (current == null || current.parent != destination || current.item.name != change.name || !matchesOrganizationFile(change, current.item))
+                            throw ImportProblem("整理结果未能核验：${change.after}")
+                        status.value = status.value.copy(finished = status.value.finished + 1, changed = status.value.changed + 1)
+                    }
+                }
+            }
+            checkOwner(owner)
+            if (plan.reviews.isNotEmpty()) duplicates.stageGroups(owner, plan.reviews)
+            status.value = status.value.copy(groups = plan.reviews.size, message = "整理完成，已保留一键恢复记录")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            status.value = status.value.copy(failed = 1)
+            throw e
+        } finally {
+            if (context.owner == owner && attempted > 0) onChanged()
+        }
+    }
+
+    fun restore() = launch("正在恢复本批文件原始位置和名称") { owner ->
+        val record = recovery ?: throw ImportProblem("没有可恢复的整理记录")
+        if (status.value.recoveryBlocked) throw ImportProblem("恢复记录不完整")
+        val drive = context.importCloud(owner) ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        val batches = record.batches.take(attempted).asReversed()
+        status.value = OrganizationProgress(running = true, total = countRecoverable(), hasRecovery = true,
+            recoverable = countRecoverable(), message = "正在恢复原始位置和名称")
+        var failed = 0
+        try {
+            for (batch in batches) {
+                for (change in batch.changes.asReversed()) {
+                    checkOwner(owner)
+                    try {
+                        withContext(NonCancellable) { restoreOrganizationChange(drive, change) { checkOwner(owner) } }
+                        status.value = status.value.copy(changed = status.value.changed + 1)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failed++
+                        status.value = status.value.copy(failed = failed, message = "${change.before}：${context.reason(e)}")
+                    }
+                    status.value = status.value.copy(finished = status.value.finished + 1)
+                }
+            }
+            checkOwner(owner)
+            if (failed == 0) {
+                clearRecovery(owner)
+                status.value = status.value.copy(message = "已恢复本批文件原始位置和名称（新建的空目录保留）")
+            } else {
+                status.value = status.value.copy(message = "有 $failed 项无法安全恢复，未覆盖文件，恢复记录保留，可重试。最近错误：${status.value.message}")
+            }
+        } finally {
+            if (context.owner == owner && batches.isNotEmpty()) onChanged()
+        }
+    }
+
+    /** Only after an explicit separate user confirmation; never overwrite a recovery point silently. */
+    fun keepChanges() = launch("正在结束本批恢复保护") { owner ->
+        if (recovery == null || status.value.recoveryBlocked) throw ImportProblem("没有可结束的恢复记录")
+        clearRecovery(owner)
+        status.value = OrganizationProgress(running = true, message = "已保留整理结果，可以重新扫描")
+    }
+
+    private suspend fun persist(key: String, value: String) {
+        context.kept.write(key, value)
+        if (context.kept.read(key) != value) throw ImportProblem("本机恢复记录写入核验失败，已停止整理")
+    }
+
+    private suspend fun clearRecovery(owner: String) {
+        checkOwner(owner)
+        persist(backupKey(owner), "")
+        recovery = null
+        attempted = 0
+        status.value = status.value.copy(hasRecovery = false, recoverable = 0)
+    }
+
+    private fun launch(message: String, task: suspend (String) -> Unit) {
         val owner = context.owner ?: return
         if (account != owner || !turn.tryLock()) return
-        status.value = OrganizationProgress(running = true, message = "正在核对网盘目录与人物索引")
+        status.value = status.value.copy(running = true, message = message)
         context.scope.launch(Dispatchers.Default) {
             try {
-                ViewerBusy.holding { organize(owner) }
+                ViewerBusy.holding { task(owner) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -89,124 +290,124 @@ class LibraryOrganization internal constructor(
     private fun checkOwner(owner: String) {
         if (account != owner || context.owner != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
     }
+}
 
-    private suspend fun organize(owner: String) {
-        val index = context.people.grown() ?: throw ImportProblem("请先扫描并生成人物索引")
-        val view = context.catalog.completeTreeView(owner) ?: throw ImportProblem("请等待网盘目录同步完成")
-        val rules = context.bookOf(context.rules() ?: organizationRules)
-        val drive = context.importCloud(owner) ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
-        checkOwner(owner)
-        // Only send candidate codes, never file names or paths, to the existing metadata lookup.
-        val candidates = view.videos.mapNotNull { (row, path) ->
-            if (path.split('/').any { it.startsWith("_") }) null else
-                rules.uncensoredCode(stemOf(row.name)) ?: rules.javName(stemOf(row.name))?.code
-        }.distinct()
-        val verified = verifiedCodes(candidates)
-        checkOwner(owner)
-        val work = planLibraryOrganization(view, index, rules, verified)
-        val folders = ImportFolders(drive)
-        val byParent = view.rows.values.groupBy { it.parent }
-        val childFolders = view.rows.values.filter { it.isFolder }.groupBy { it.parent }
-        var updated = 0
-        var failed = 0
-        var finished = 0
-        val reviews = mutableListOf<List<String>>()
-        status.value = OrganizationProgress(running = true, total = work.sumOf { it.files.size })
-        for (batch in work) {
-            checkOwner(owner)
-            val moved = mutableListOf<String>()
-            for (file in batch.files) {
-                checkOwner(owner)
-                try {
-                    val subtitles = buildList {
-                        addAll(byParent[file.row.parent].orEmpty().filter { it.isSubtitle })
-                        val child = childFolders[file.row.parent].orEmpty().singleOrNull { it.name == SUB_DIR }
-                        if (child != null) addAll(byParent[child.id].orEmpty().filter { it.isSubtitle })
-                    }.filter { sub ->
-                        val owners = subtitleOwners(sub.name, byParent[file.row.parent].orEmpty().filter { it.isVideo }) { it.name }
-                        owners.singleOrNull()?.id == file.row.id
-                    }
-                    if (place(drive, folders, file, subtitles)) updated++
-                    moved += file.row.id
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    failed++
-                    status.value = status.value.copy(message = context.reason(e))
-                }
-                finished++
-                status.value = status.value.copy(finished = finished, changed = updated, failed = failed)
-            }
-            if (batch.review && moved.size > 1) {
-                reviews += moved
-                duplicates.stageGroups(owner, listOf(moved))
-            }
-        }
-        checkOwner(owner)
-        status.value = status.value.copy(groups = reviews.size)
-        // Staged review groups are not an instruction to remove or replace files.
-        // The separate duplicate review action remains available.
-        if (updated > 0) onChanged()
+/** Produce exact moves and names, including subtitles, without touching the cloud. Conflicts are skipped, never silently suffixed. */
+internal fun buildOrganizationPreview(id: Long, view: CatalogView, placements: List<LibraryPlacementBatch>): OrganizationPlan {
+    val byParent = view.rows.values.groupBy { it.parent }
+    val directories = view.rows.values.filter { it.isFolder }.mapNotNull { row -> view.pathOf(row.id)?.let { it to row } }
+        .groupBy({ it.first.lowercase() }, { it.second })
+    val occupied = mutableMapOf<Pair<String, String>, MutableSet<String>>()
+    for (row in view.rows.values) {
+        val path = view.pathOf(row.parent) ?: continue
+        occupied.getOrPut(path.lowercase() to row.name.lowercase()) { mutableSetOf() } += row.id
     }
+    val reserved = mutableSetOf<Pair<String, String>>()
+    val batches = mutableListOf<OrganizationBatch>()
+    val skipped = mutableListOf<String>()
+    val reviews = mutableListOf<List<String>>()
+    fun change(row: CatalogRow, from: String, destination: String, name: String): OrganizationChange? {
+        if (from == destination && row.name == name) return null
+        return OrganizationChange(row.id, row.parent, from, row.name, destination, name, row.size, row.hash, row.isSubtitle,
+            directories[destination.lowercase()]?.singleOrNull()?.id)
+    }
+    fun invalid(change: OrganizationChange): Boolean {
+        if (change.originalParent.isBlank() || change.name.isBlank() || '/' in change.name || '\\' in change.name) return true
+        val source = change.originalPath.lowercase()
+        val dest = change.destination.lowercase()
+        if (directories[source]?.size != 1 || directories[dest].orEmpty().size > 1) return true
+        var prefix = ""
+        for (part in change.destination.split('/').filter { it.isNotBlank() }) {
+            val occupants = occupied[prefix.lowercase() to part.lowercase()].orEmpty()
+            prefix += "/$part"
+            val folders = directories[prefix.lowercase()].orEmpty()
+            if (folders.size > 1 || occupants.any { found -> folders.none { it.id == found } } ||
+                folders.any { view.pathOf(it.id) != prefix }) return true
+        }
+        val key = dest to change.name.lowercase()
+        return key in reserved ||
+            occupied[key].orEmpty().any { it != change.id } ||
+            occupied[source to change.name.lowercase()].orEmpty().any { it != change.id }
+    }
+    for (batch in placements) {
+        val accepted = mutableListOf<String>()
+        for (file in batch.files) {
+            val row = file.row
+            val changes = buildList {
+                val siblings = byParent[row.parent].orEmpty()
+                val children = siblings.filter { it.isFolder && it.name == SUB_DIR }
+                val subtitles = siblings.filter { it.isSubtitle } +
+                    children.flatMap { byParent[it.id].orEmpty().filter { sub -> sub.isSubtitle } }
+                for (sub in subtitles.distinctBy { it.id }) {
+                    val owners = subtitleOwners(sub.name, siblings.filter { it.isVideo }) { it.name }
+                    if (owners.singleOrNull()?.id != row.id) continue
+                    val name = relatedSubtitleName(sub.name, row.name, file.name) ?: continue
+                    val path = view.pathOf(sub.parent) ?: continue
+                    change(sub, path, "${file.destination}/$SUB_DIR", name)?.let { add(it) }
+                }
+                change(row, file.path, file.destination, file.name)?.let { add(it) }
+            }
+            val targets = changes.map { it.destination.lowercase() to it.name.lowercase() }
+            if (changes.any(::invalid) || targets.distinct().size != targets.size) {
+                skipped += "${file.path}/${row.name}：重名、目录不明确或原位置无法安全恢复"
+                continue
+            }
+            reserved += targets
+            if (changes.isNotEmpty()) batches += OrganizationBatch(changes)
+            accepted += row.id
+        }
+        if (batch.review && accepted.size > 1) reviews += accepted
+    }
+    return OrganizationPlan(id, view.rows.values.count { it.isVideo }, batches, reviews, skipped)
+}
 
-    private suspend fun place(drive: ImportCloud, folders: ImportFolders, file: LibraryPlacement, subtitles: List<CatalogRow>): Boolean {
-        val row = file.row
-        val existing = libraryPath(file.path)
-        if (file.path == file.destination && row.name == file.name &&
-            (existing || subtitles.all { it.parent != row.parent })) return false
-        val original = drive.list(row.parent)
-        if (original.none { it.id == row.id && it.name == row.name && it.size == row.size && it.hash.equals(row.hash, true) }) {
-            throw ImportProblem("文件已变化，请重新扫描后整理")
-        }
-        val destination = folders.ensure(file.destination)
-        val used = (original + drive.list(destination)).filter { it.id != row.id }.mapTo(HashSet()) { it.name.lowercase() }
-        var target = file.name
-        var n = 2
-        while (target.lowercase() in used) {
-            if (existing) throw ImportProblem("目标已有同名文件，保留原文件等待查重确认")
-            target = beforeVersionSuffix(stemOf(file.name), " (${n++})") + extOf(file.name)
-        }
-        val subtitleFolder = if (subtitles.isEmpty()) null else folders.ensure("${file.destination}/$SUB_DIR")
-        val changes = if (subtitleFolder == null) emptyList() else {
-            val taken = drive.list(subtitleFolder).associate { it.name.lowercase() to it.id }.toMutableMap()
-            subtitles.mapNotNull { sub ->
-                val name = relatedSubtitleName(sub.name, row.name, target) ?: return@mapNotNull null
-                if (taken[name.lowercase()]?.let { it != sub.id } == true) throw ImportProblem("目标字幕与已有文件重名")
-                taken[name.lowercase()] = sub.id
-                val source = drive.list(sub.parent)
-                if (source.none { it.id == sub.id && it.name == sub.name } ||
-                    source.any { it.id != sub.id && it.name.equals(name, true) }
-                ) throw ImportProblem("来源字幕已变化或重名，请重新扫描")
-                (sub to name).takeIf { sub.parent != subtitleFolder || sub.name != name }
-            }
-        }
-        withContext(NonCancellable) {
-            val done = mutableListOf<Pair<CatalogRow, String>>()
-            try {
-                if (subtitleFolder != null) {
-                    for ((sub, name) in changes) {
-                        relocateCloudFile(drive, sub, subtitleFolder, name)
-                        done += sub to name
-                    }
-                }
-                relocateCloudFile(drive, row, destination, target)
-            } catch (e: Exception) {
-                if (subtitleFolder != null) {
-                    for ((sub, name) in done.asReversed()) {
-                        val current = CatalogRow(sub.id, subtitleFolder, name, false, sub.size, sub.hash)
-                        try {
-                            relocateCloudFile(drive, current, sub.parent, sub.name)
-                        } catch (rollback: Exception) {
-                            e.addSuppressed(rollback)
-                            throw ImportProblem("整理中断，部分字幕未能退回原目录")
-                        }
-                    }
-                }
-                throw e
-            }
-        }
-        return destination != row.parent || target != row.name || changes.isNotEmpty()
+private fun matchesOrganizationFile(change: OrganizationChange, item: CloudItem): Boolean =
+    item.id == change.id && !item.isFolder && item.size == change.size && item.hash.equals(change.hash, true)
+
+/** Verify the approved names/locations using live listings, before any member of the video/subtitle group changes. */
+internal suspend fun preflightOrganizationBatch(drive: ImportCloud, batch: OrganizationBatch): List<Pair<OrganizationChange, String>> {
+    val folders = ImportFolders(drive)
+    for (change in batch.changes) {
+        if (folders.find(change.originalPath) != change.originalParent) throw ImportProblem("原目录已变化：${change.originalPath}")
+        val source = drive.list(change.originalParent)
+        if (source.none { matchesOrganizationFile(change, it) && it.name == change.originalName } ||
+            source.any { it.id != change.id && it.name.equals(change.name, true) })
+            throw ImportProblem("来源文件变化或重名：${change.before}")
+        val target = folders.find(change.destination)
+        if (change.destinationParent != null && target != change.destinationParent)
+            throw ImportProblem("目标目录已变化：${change.destination}")
+        if (target != null && drive.list(target).any { it.id != change.id && it.name.equals(change.name, true) })
+            throw ImportProblem("目标已有同名文件：${change.after}")
     }
+    // Folder creation is allowed only after the recovery plan has been saved by the caller.
+    return batch.changes.map { it to folders.ensure(it.destination) }
+}
+
+/** Recover by stable ID, never guess or overwrite; tolerate a crash after rename but before move. */
+internal suspend fun restoreOrganizationChange(drive: ImportCloud, change: OrganizationChange, checkOwner: () -> Unit = {}) {
+    val folders = ImportFolders(drive)
+    if (change.originalParent.isBlank() || folders.find(change.originalPath) != change.originalParent)
+        throw ImportProblem("原目录不存在或已变化，需人工核对")
+    val target = folders.find(change.destination)
+    val original = drive.list(change.originalParent)
+    val located = drive.locate(listOf(change.id))?.get(change.id)
+        ?: original.singleOrNull { it.id == change.id }?.let { Located(change.originalParent, it) }
+        ?: target?.let { parent -> drive.list(parent).singleOrNull { it.id == change.id }?.let { Located(parent, it) } }
+        ?: throw ImportProblem("找不到原文件 ID")
+    if (!matchesOrganizationFile(change, located.item)) throw ImportProblem("文件内容已变化")
+    if (located.parent == change.originalParent && located.item.name == change.originalName) return
+    if (located.item.name != change.name ||
+        (located.parent != change.originalParent && located.parent != target) ||
+        (located.parent != change.originalParent && change.destinationParent != null && target != change.destinationParent))
+        throw ImportProblem("文件已被其他操作移动或改名")
+    if (original.any { it.id != change.id && it.name.equals(change.originalName, true) } ||
+        drive.list(located.parent).any { it.id != change.id && it.name.equals(change.originalName, true) })
+        throw ImportProblem("恢复名称与现有文件冲突")
+    checkOwner()
+    val row = CatalogRow(change.id, located.parent, located.item.name, false, change.size, change.hash)
+    relocateCloudFile(drive, row, change.originalParent, change.originalName)
+    if (drive.list(change.originalParent).none { matchesOrganizationFile(change, it) && it.name == change.originalName })
+        throw ImportProblem("恢复结果未能核验")
 }
 
 internal data class LibraryPlacement(val row: CatalogRow, val path: String, val destination: String, val name: String, val key: String)

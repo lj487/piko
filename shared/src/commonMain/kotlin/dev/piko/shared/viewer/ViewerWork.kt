@@ -323,9 +323,10 @@ class ViewerWork(
                         .mapTo(HashSet()) { (row, _) -> row.id },
                 )
                 val draft = makePhoneIndexDraft(++indexSequence, owner, checkNotNull(base), current, indexCatalogDigest(view))
-                if (forceIndex) {
+                if (forceIndex || draft.preview.conflicts.isNotEmpty()) {
                     indexDraft = draft
-                    indexProgress.value = IndexProgress("生成完成，等待确认上传", 4, preview = draft.preview)
+                    val message = if (draft.preview.conflicts.isNotEmpty()) "发现同名人物冲突，等待人工审核" else "生成完成，等待确认上传"
+                    indexProgress.value = IndexProgress(message, 4, preview = draft.preview)
                 } else {
                     indexProgress.value = IndexProgress("正在核验并上传网盘索引", 4, running = true)
                     val latest = catalog.completeTreeView(owner) ?: throw dev.piko.shared.viewer.imports.ImportProblem("目录未同步完成，已取消上传")
@@ -348,6 +349,10 @@ class ViewerWork(
     suspend fun publishPeopleIndex(owner: String, draftId: Long) = turn.withLock {
         if (account != owner || context.owner != owner) return@withLock
         val draft = indexDraft?.takeIf { it.preview.id == draftId } ?: return@withLock
+        if (draft.preview.conflicts.isNotEmpty()) {
+            indexProgress.value = IndexProgress("请先完成同名人物审核", 4, preview = draft.preview)
+            return@withLock
+        }
         indexProgress.value = IndexProgress("正在检查网盘变化并上传", 4, running = true, preview = draft.preview)
         try {
             val latest = catalog.completeTreeView(owner) ?: throw dev.piko.shared.viewer.imports.ImportProblem("目录未同步完成，请重试")
@@ -359,6 +364,19 @@ class ViewerWork(
             indexProgress.value = IndexProgress("上传中断，请核对云端后重试", 4, preview = draft.preview)
             throw e
         } catch (e: Exception) {
+            indexProgress.value = IndexProgress(context.reason(e), 4, preview = draft.preview)
+        }
+    }
+
+    suspend fun reviewPeopleConflict(owner: String, draftId: Long, conflictId: String, keepId: String?) = turn.withLock {
+        if (owner != account || owner != context.owner) return@withLock
+        val draft = indexDraft?.takeIf { it.preview.id == draftId } ?: return@withLock
+        try {
+            val next = reviewPhoneIndexDraft(draft, ++indexSequence, conflictId, keepId)
+            indexDraft = next
+            val message = if (next.preview.conflicts.isEmpty()) "审核完成，等待确认上传" else "剩余 ${next.preview.conflicts.size} 对人物待审核"
+            indexProgress.value = IndexProgress(message, 4, preview = next.preview)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
             indexProgress.value = IndexProgress(context.reason(e), 4, preview = draft.preview)
         }
     }

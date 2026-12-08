@@ -133,6 +133,7 @@ data class PhoneIndexPreview(
     val bytes: Int,
     val baseName: String?,
     val unchanged: Boolean,
+    val conflicts: List<PersonConflict> = emptyList(),
 )
 
 internal data class PhoneIndexDraft(
@@ -143,21 +144,28 @@ internal data class PhoneIndexDraft(
     val text: String,
 )
 
-internal fun makePhoneIndexDraft(id: Long, owner: String, base: PhoneIndexBase, index: PeopleIndex, catalogDigest: String): PhoneIndexDraft {
+internal fun makePhoneIndexDraft(id: Long, owner: String, base: PhoneIndexBase, index: PeopleIndex, catalogDigest: String,
+    reviewed: Set<String> = conflictReviews(base.raw)): PhoneIndexDraft {
     if (index.people.isEmpty() || index.files.isEmpty()) throw dev.piko.shared.viewer.imports.ImportProblem("没有可发布的完整人物索引，请核对片库范围和分类结果")
-    val text = phoneIndexText(index, base.raw.orEmpty(), "19700102-000000")
+    val conflicts = personConflicts(index, base.index)
+    val keptReviews = reviewed.intersect(conflicts.map { it.id }.toSet())
+    val pending = conflicts.filterNot { it.id in keptReviews }
+    val root = Json.parseToJsonElement(phoneIndexText(index, base.raw.orEmpty(), "19700102-000000")) as JsonObject
+    val text = JsonObject(root + (CONFLICT_REVIEWS to kotlinx.serialization.json.JsonArray(keptReviews.sorted().map { JsonPrimitive(it) }))).toString()
     val bytes = text.encodeToByteArray().size
     if (bytes.toLong() > PHONE_INDEX_MAX) throw dev.piko.shared.viewer.imports.ImportProblem("人物索引超过 8 MiB，无法上传")
-    val unchanged = base.index?.let { indexDigest(it) == indexDigest(index) } == true
+    val unchanged = base.index?.let { indexDigest(it) == indexDigest(index) } == true &&
+        keptReviews == conflictReviews(base.raw)
     val assigned = index.people.flatMap { it.videoIds }.distinct().count { it in index.files }
     return PhoneIndexDraft(PhoneIndexPreview(id, index.people.size, index.files.size, assigned,
-        index.subtitled.orEmpty().size, index.posters.size, bytes, base.name, unchanged),
+        index.subtitled.orEmpty().size, index.posters.size, bytes, base.name, unchanged, pending),
         owner, base, catalogDigest, text)
 }
 
 internal fun requireCurrentIndexDraft(draft: PhoneIndexDraft, owner: String, base: PhoneIndexBase, catalogDigest: String) {
     if (draft.owner != owner || draft.base.signature != base.signature || draft.catalogDigest != catalogDigest)
         throw dev.piko.shared.viewer.imports.ImportProblem("生成后网盘目录或云端索引已变化，请重新生成预览")
+    if (draft.preview.conflicts.isNotEmpty()) throw dev.piko.shared.viewer.imports.ImportProblem("仍有同名人物冲突未审核，禁止上传")
 }
 
 /** Upload only the confirmed immutable draft; never remove a previous cloud index. */

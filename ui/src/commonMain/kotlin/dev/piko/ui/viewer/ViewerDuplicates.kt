@@ -198,6 +198,9 @@ private fun DuplicateHead(state: DuplicateProgress, onAgain: () -> Unit, onMove:
         report == null -> TextButton(onClick = onAgain) { Text(tr("再查一遍", "Check again", "再確認", "다시 확인", "再查一遍")) }
         report.same.isEmpty() && report.unclear.isEmpty() -> Note(tr("没有重复", "No duplicates", "重複なし", "중복 없음", "沒有重複"))
         else -> {
+            val exact = report.same.count { it.exactContent }
+            val metadata = report.same.size - exact
+            Note(tr("完全重复 $exact 组，元数据匹配 $metadata 组，待人工确认 ${report.unclear.size} 组", "$exact exact groups, $metadata metadata matches, ${report.unclear.size} to review", "完全重複 $exact 組、メタデータ一致 $metadata 組、要確認 ${report.unclear.size} 組", "완전 중복 $exact 그룹, 메타데이터 일치 $metadata 그룹, 확인 ${report.unclear.size} 그룹", "完全重複 $exact 組，元資料匹配 $metadata 組，待人工確認 ${report.unclear.size} 組"))
             val extra = report.same.sumOf { it.extra.size }
             if (extra > 0) {
                 Button(onClick = onMove, modifier = Modifier.fillMaxWidth()) {
@@ -252,6 +255,11 @@ private fun Moving(left: Int, moved: Int, groups: Boolean = false) {
     if (moved > 0) Note(tr("已移走 $moved 个", "$moved moved", "$moved 件を移動", "$moved 개 이동", "已移走 $moved 個"))
 }
 
+private val dev.piko.shared.viewer.SameFiles.exactContent: Boolean get() =
+    keep.row.hash.isNotBlank() && keep.row.size > 0 && extra.all {
+        it.row.hash.equals(keep.row.hash, ignoreCase = true) && it.row.size == keep.row.size
+    }
+
 @Composable
 private fun CodeList(state: DuplicateProgress, list: LazyListState, onPlay: (FileStat, List<FileStat>) -> Unit, onOpen: (SameCode) -> Unit) {
     ToTopOnTap(list)
@@ -262,6 +270,8 @@ private fun CodeList(state: DuplicateProgress, list: LazyListState, onPlay: (Fil
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Shot(videos.first().thumbnailLink, Modifier.width(104.dp), onPlay = { onPlay(videos.first(), videos) })
                 Column(Modifier.weight(1f)) {
+                    Note(if (group.exactContent) tr("指纹与大小一致", "Same fingerprint and size", "指紋とサイズ一致", "지문과 크기 일치", "指紋與大小一致")
+                        else tr("元数据匹配，未逐帧验证", "Metadata match, frames not verified", "メタデータ一致、フレーム未検証", "메타데이터 일치, 프레임 미검증", "元資料匹配，未逐幀驗證"))
                     Text(tr("留 ", "Keep ", "残す ", "유지 ", "留 ") + group.keep.where, style = MaterialTheme.typography.bodyMedium)
                     group.extra.forEach { Note(tr("移 ", "Move ", "移動 ", "이동 ", "移 ") + it.where) }
                 }

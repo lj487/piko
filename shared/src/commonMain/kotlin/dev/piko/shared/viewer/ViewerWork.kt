@@ -125,6 +125,26 @@ class ViewerWork(
     val warm = WarmWork(kept, now, { context.owner?.let { catalog.view(it).videos.map { row -> row.first.id } } }, PikPakWarmProbe(context::drive))
     val pictures = PictureWork(context, avbase, { fresh }, ::photoOf, faces::reader, faces::book) { refresh() }
     val canKeepKey: Boolean get() = secrets != null
+    val processingStatus = context.processing.state
+    private val manualProcessingSync = Mutex()
+
+    /** Only reconcile existing receipts; do not start model inference, downloads or TPDB queries. */
+    fun syncProcessingNow() = detached {
+        if (!manualProcessingSync.tryLock()) return@detached
+        try {
+            val owner = context.owner ?: return@detached
+            if (owner != account || !context.processing.refresh(owner, force = true)) return@detached
+            context.processing.publish(owner, faces.processingRecords() + pictures.processingRecords() +
+                fingerprints.value.map { (key, value) -> ProcessingRecord("oshash", key, listOf(value)) })
+            if (context.owner == owner && account == owner) {
+                val index = indexedPeople()
+                val view = catalog.view(owner)
+                if (context.owner == owner) show(index, view, peopleRules(index))
+            }
+        } finally {
+            manualProcessingSync.unlock()
+        }
+    }
 
     @Volatile
     private var fresh: List<FreshVideo> = emptyList()

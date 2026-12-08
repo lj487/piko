@@ -30,6 +30,9 @@ data class FaceProgress(
     val running: Boolean = false,
     /** 网盘里还没有样脸和模型。 */
     val missing: Boolean = false,
+    val unmatched: Int = 0,
+    val failed: Int = 0,
+    val why: String = "",
 )
 
 /** 手机上选定的样脸。 */
@@ -95,10 +98,25 @@ class FaceWork internal constructor(
             if (again) normalized.filterValues { !it.failed } else normalized
         }
         faceState.value = FaceProgress()
+        recount()
         there = null
         book = null
         bookName = ""
         lookedAt = 0
+    }
+
+    private fun recount() {
+        val records = seen.value.values
+        faceState.update { it.copy(
+            checked = records.count { r -> !r.failed },
+            found = records.count { r -> !r.failed && r.people.isNotEmpty() },
+            unmatched = records.count { r -> !r.failed && r.people.isEmpty() },
+            failed = records.count { r -> r.failed },
+        ) }
+    }
+
+    internal fun processingRecords(): List<ProcessingRecord> = seen.value.filterValues { !it.failed }.map { (key, result) ->
+        ProcessingRecord("face", key, result.people)
     }
 
     /** 现在就做，不等充电。 */
@@ -113,20 +131,19 @@ class FaceWork internal constructor(
         val owner = context.owner ?: return
         if (!wantsFaces() || !recognising.tryLock()) return
         fun go() = context.owner == owner && wantsFaces() && tools.onWifi && (asked || tools.resting)
-        faceState.update { it.copy(running = true) }
+        faceState.update { it.copy(running = true, why = "") }
         try {
             val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
             val view = context.catalog.view(owner)
             if (!context.processing.refresh(owner)) return
-            context.processing.publish(owner, seen.value.filterValues { !it.failed }.map { (key, result) ->
-                ProcessingRecord("face", key, result.people)
-            })
+            context.processing.publish(owner, processingRecords())
             // 已有处理结果的同步不依赖模型或样脸文件。
             if (go()) tell(index, view, owner)
             val files = files(asked) ?: return
             val book = (book ?: return).withSamples(extraSamples())
             val todo = strangers(index, view, book)
-            faceState.update { it.copy(known = book.people.size, waiting = todo.size, checked = seen.value.size, found = seen.value.count { s -> s.value.people.isNotEmpty() }, missing = false) }
+            faceState.update { it.copy(known = book.people.size, waiting = todo.size, missing = false) }
+            recount()
             if (todo.isEmpty() || !go()) return
             if (kit.has(files)) faceState.update { it.copy(model = 100) } else if (!fetch(kit, files, ::go)) return
             if (!kit.has(files) || !go()) return
@@ -141,7 +158,8 @@ class FaceWork internal constructor(
                 val key = processedVideoKey(row.hash) ?: continue
                 if (!seen.changeFor(owner) { it + (key to SavedFace(context.now(), found.orEmpty().map { known -> known.id }.distinct(), failed = found == null)) }) break
                 if (found != null) context.processing.publish(owner, listOf(ProcessingRecord("face", key, found.map { it.id }.distinct())))
-                faceState.update { it.copy(waiting = it.waiting - 1, checked = seen.value.size, found = seen.value.count { s -> s.value.people.isNotEmpty() }) }
+                faceState.update { it.copy(waiting = (it.waiting - 1).coerceAtLeast(0)) }
+                recount()
             }
             if (learned) {
                 if (context.owner == owner) {
@@ -153,7 +171,9 @@ class FaceWork internal constructor(
             throw e
         } catch (e: Exception) {
             context.note(e)
+            faceState.update { it.copy(why = context.reason(e)) }
         } finally {
+            recount()
             faceState.update { it.copy(running = false) }
             recognising.unlock()
         }

@@ -433,19 +433,21 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
     val choices by data.settings.flow.collectAsStateWithLifecycle()
     val faces by work.faces.state.collectAsStateWithLifecycle()
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
-    val pictures by work.pictures.state.collectAsStateWithLifecycle()
     var importing by remember { mutableStateOf(false) }
     var keying by remember { mutableStateOf(false) }
-    val active = jobs.count { it.state == JobState.DOWNLOADING || it.state == JobState.ORGANIZING || it.state == JobState.ASKING }
+    val active = jobs.count { it.state == JobState.DOWNLOADING || it.state == JobState.ORGANIZING }
+    val asking = jobs.count { it.state == JobState.ASKING }
+    val failed = jobs.count { it.state == JobState.FAILED }
     SettingsGroup(tr("整理", "Sorting", "整理", "정리", "整理")) {
         LibraryScanRow(data, choices.libraryScanHours)
         PeopleIndexRow(data, work, choices.autoPeopleIndex)
         LibraryOrganizationRow(work) { onOpenPane(Screen.Duplicates) }
+        ProcessingRow(work)
         SettingsNavigationRow(
             icon = Icons.Outlined.CloudDownload,
             title = tr("导入整理", "Import", "取り込み", "가져오기", "匯入整理"),
-            supporting = if (active > 0) {
-                tr("$active 个没做完", "$active in progress", "$active 件進行中", "$active 개 진행 중", "$active 個沒做完")
+            supporting = if (active + asking + failed > 0) {
+                tr("进行中 $active，待确认 $asking，失败 $failed", "$active active, $asking need review, $failed failed", "進行中 $active、要確認 $asking、失敗 $failed", "진행 $active, 확인 $asking, 실패 $failed", "進行中 $active，待確認 $asking，失敗 $failed")
             } else {
                 tr("磁力、ED2K 和种子，下载完成后自动整理", "Magnet, ED2K and torrents. Sorts completed downloads", "マグネット、ED2K、トレント。ダウンロード完了後に整理", "마그넷, ED2K, 토렌트. 다운로드 완료 후 정리", "磁力、ED2K 和種子，下載完成後自動整理")
             },
@@ -475,17 +477,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             trailingIcon = null,
         )
         if (work.pictures.canMake) {
-            SettingsNavigationRow(
-                icon = Icons.Outlined.Image,
-                title = tr("海报和大头照", "Posters and portraits", "ポスターと顔写真", "포스터와 인물 사진", "海報和大頭照"),
-                supporting = if (pictures.running || pictures.waiting > 0 || pictures.made > 0) {
-                    tr("做好 ${pictures.made}，还有 ${pictures.waiting}，没做成 ${pictures.failed}${if (pictures.why.isEmpty()) "" else "（${pictures.why}）"}；连 Wi-Fi 充电时做，点一下现在做", "${pictures.made} made, ${pictures.waiting} waiting, ${pictures.failed} failed; on Wi-Fi only", "作成 ${pictures.made}、残り ${pictures.waiting}、失敗 ${pictures.failed}（Wi-Fi のみ）", "완료 ${pictures.made}, 남음 ${pictures.waiting}, 실패 ${pictures.failed}(Wi-Fi 전용)", "做好 ${pictures.made}，還有 ${pictures.waiting}，沒做成 ${pictures.failed}；連 Wi-Fi 時做")
-                } else {
-                    tr("新视频、新人物的，连 Wi-Fi 充电、手机不烫时自动做；点一下现在做", "For new videos and people, on Wi-Fi while charging. Tap to make now", "新しい動画と人物。Wi-Fi と充電中。タップで今すぐ", "새 동영상과 인물. Wi-Fi와 충전 중. 눌러서 지금 만들기", "新影片、新人物的，連 Wi-Fi 充電、手機不燙時自動做；點一下現在做")
-                },
-                onClick = { work.pictures.now() },
-                trailingIcon = null,
-            )
+            PictureProcessingRow(work)
         }
         if (work.faces.canRecognise) {
             SettingsSwitchRow(
@@ -496,19 +488,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
                 onCheckedChange = { wanted -> data.settings.change { it.copy(faces = wanted) } },
             )
             if (choices.faces) {
-                SettingsNavigationRow(
-                    icon = Icons.Outlined.Face,
-                    title = when {
-                        faces.missing -> tr("电脑还没把样脸放到网盘", "The computer has not put face data in the drive", "顔データがまだありません", "아직 얼굴 데이터가 없습니다", "電腦還沒把樣臉放到網盤")
-                        faces.running && faces.model in 1..99 -> tr("正在下载模型 ${faces.model}%", "Downloading the model ${faces.model}%", "モデルをダウンロード中 ${faces.model}%", "모델 다운로드 중 ${faces.model}%", "正在下載模型 ${faces.model}%")
-                        faces.model < 100 -> tr("要下载模型，130 MB", "Model needed, 130 MB", "モデルが必要です（130 MB）", "모델이 필요합니다(130 MB)", "要下載模型，130 MB")
-                        faces.running -> tr("正在认，还有 ${faces.waiting} 个", "Working, ${faces.waiting} left", "処理中、残り ${faces.waiting}", "작업 중, ${faces.waiting}개 남음", "正在認，還有 ${faces.waiting} 個")
-                        else -> tr("看过 ${faces.checked} 个，认出 ${faces.found} 个，还有 ${faces.waiting} 个", "${faces.checked} checked, ${faces.found} recognised, ${faces.waiting} left", "確認 ${faces.checked}、判定 ${faces.found}、残り ${faces.waiting}", "확인 ${faces.checked}, 판별 ${faces.found}, 남음 ${faces.waiting}", "看過 ${faces.checked} 個，認出 ${faces.found} 個，還有 ${faces.waiting} 個")
-                    },
-                    supporting = tr("连 Wi-Fi 充电、手机不烫时自动做；点一下现在做", "Runs on Wi-Fi while charging. Tap to run now", "Wi-Fi と充電中に自動。タップで今すぐ", "Wi-Fi와 충전 중 자동. 눌러서 지금 실행", "連 Wi-Fi 充電、手機不燙時自動做；點一下現在做"),
-                    onClick = { work.faces.now() },
-                    trailingIcon = null,
-                )
+                FaceProcessingRow(work)
                 if (work.faces.canPickModels && !faces.missing && faces.model < 100) ModelRows(work.faces)
             }
         }
@@ -573,7 +553,7 @@ private fun LibraryOrganizationRow(work: ViewerWork, openDuplicates: () -> Unit)
     var open by remember { mutableStateOf(false) }
     var started by remember { mutableStateOf(false) }
     val title = tr("按索引整理网盘", "Organize drive from index", "インデックスで整理", "색인으로 드라이브 정리", "按索引整理網盤")
-    val intro = tr("归类视频与字幕，把候选版本汇到同一目录并交给查重。", "Sorts videos and subtitles and sends candidate versions in one folder to Duplicates.", "動画と字幕を整理し、候補を同じフォルダーにまとめて重複確認へ送ります。", "동영상과 자막을 분류하고 후보를 같은 폴더에 모아 중복 확인으로 보냅니다.", "歸類影片與字幕，把候選版本匯到同一資料夾並交給查重。")
+    val intro = tr("番号归厂牌，人物只通过索引显示。保留已有文件名，同名冲突交给查重。", "Code videos go to label folders; people are indexed. Existing names stay; collisions require review.", "品番はメーカー別、人物は索引のみ。既存名は保持し、競合は確認へ。", "번호 영상은 제작사 폴더, 인물은 색인으로 표시합니다. 기존 이름을 유지하고 충돌은 확인합니다.", "番號歸廠牌，人物只透過索引顯示。保留已有檔名，同名衝突交給查重。")
     val status = if (state.total > 0) tr(
         "已处理 ${state.finished}/${state.total}，变更 ${state.changed}，待查重 ${state.groups} 组，失败 ${state.failed}。",
         "${state.finished}/${state.total} processed, ${state.changed} changed, ${state.groups} to review, ${state.failed} failed.",

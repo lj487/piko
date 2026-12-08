@@ -28,7 +28,11 @@ import kotlinx.serialization.Serializable
 import kotlin.io.encoding.Base64
 
 /** 海报、大头照做到哪了。 */
-data class PictureProgress(val waiting: Int = 0, val made: Int = 0, val failed: Int = 0, val running: Boolean = false, val why: String = "")
+data class PictureProgress(
+    val waiting: Int = 0, val made: Int = 0, val failed: Int = 0, val running: Boolean = false, val why: String = "",
+    val savedPosters: Int = 0, val savedHeads: Int = 0, val pendingUpload: Int = 0, val pendingIndex: Int = 0,
+    val retryLater: Int = 0,
+)
 
 @Serializable
 private data class SavedPictures(
@@ -87,6 +91,7 @@ class PictureWork internal constructor(
             if (old) migrated.copy(later = emptyMap(), version = SAVED_VERSION) else migrated
         }
         pictureState.value = PictureProgress()
+        recount()
         localState.value = saved.value.chosen.values.mapNotNull { hash -> context.kept.pathOf(headKey(hash))?.let { hash to it } }.toMap()
         return old
     }
@@ -102,6 +107,7 @@ class PictureWork internal constructor(
             // 索引的海报也写进处理记录；原文件改名、换 ID 或移出目录后仍可直接调用。
             saved.changeFor(owner) { record -> record.copy(posters = indexed + record.posters) }
         }
+        recount()
         val now = saved.value
         val byHash = view.videos.mapNotNull { (row, _) ->
             processedVideoKey(row.hash)?.let { key -> now.posters[key] ?: context.processing.get("poster", key)?.values?.singleOrNull() }?.let { row.id to it }
@@ -109,6 +115,22 @@ class PictureWork internal constructor(
         val heads = index.people.mapNotNull { person -> context.processing.get("head", person.id)?.values?.singleOrNull()?.let { person.id to it } }.toMap() + now.heads
         return { plain -> plain.decorated(byHash, heads, now.chosen) }
     }
+
+    private fun recount() {
+        val records = saved.value
+        val now = context.now() / 1000
+        pictureState.update { it.copy(
+            savedPosters = records.posters.size,
+            savedHeads = records.heads.size,
+            pendingUpload = records.staged.size,
+            pendingIndex = records.unsent.size,
+            retryLater = records.later.count { (_, until) -> until > now },
+        ) }
+    }
+
+    internal fun processingRecords(): List<ProcessingRecord> =
+        saved.value.posters.map { (key, hash) -> ProcessingRecord("poster", key, listOf(hash)) } +
+            saved.value.heads.map { (key, hash) -> ProcessingRecord("head", key, listOf(hash)) }
 
     private class PictureTask(val key: String, val make: suspend () -> ByteArray?)
 
@@ -126,10 +148,10 @@ class PictureWork internal constructor(
         pictureState.update { it.copy(running = true, why = "") }
         try {
             if (!context.processing.refresh(owner)) return
-            context.processing.publish(owner, saved.value.posters.map { (key, hash) -> ProcessingRecord("poster", key, listOf(hash)) } +
-                saved.value.heads.map { (key, hash) -> ProcessingRecord("head", key, listOf(hash)) })
+            context.processing.publish(owner, processingRecords())
             // 先补发已上传的记录，再续传已生成的图片；成功的任务不再读视频。
             madeThisRound = resumePictures(owner)
+            recount()
             val todo = wanted(tools)
             pictureState.update { it.copy(waiting = todo.size) }
             if (context.owner != owner || !tools.onWifi) return
@@ -166,6 +188,7 @@ class PictureWork internal constructor(
                     saved.changeFor(owner) { it.copy(later = it.later + (task.key to context.now() / 1000 + PICTURE_RETRY)) }
                 }
                 done++
+                recount()
                 pictureState.update { it.copy(waiting = todo.size - done, made = it.made + if (ok) 1 else 0, failed = it.failed + if (ok) 0 else 1, why = why.ifEmpty { it.why }) }
             }
         } catch (e: CancellationException) {
@@ -175,6 +198,7 @@ class PictureWork internal constructor(
         } finally {
             reader = null
             readerAsked = false
+            recount()
             pictureState.update { it.copy(running = false) }
             making.unlock()
         }

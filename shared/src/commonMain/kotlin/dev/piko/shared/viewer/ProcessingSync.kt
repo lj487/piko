@@ -3,6 +3,10 @@ package dev.piko.shared.viewer
 import dev.piko.shared.viewer.imports.PikPakImportCloud
 import io.github.nihildigit.pikpak.listFiles
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -51,34 +55,94 @@ internal fun parseProcessing(text: String): List<ProcessingRecord>? {
     return batch.records.map { it.checked() ?: return null }
 }
 
+/** Account-scoped UI projection. Counts are distinct processing keys, not physical video files. */
+data class ProcessingOverview(
+    val facesMatched: Int = 0,
+    val facesUnmatched: Int = 0,
+    val posters: Int = 0,
+    val heads: Int = 0,
+    val fingerprints: Int = 0,
+    val batches: Int = 0,
+    val reading: Boolean = false,
+    val writing: Boolean = false,
+    val folderPresent: Boolean? = null,
+    val lastRead: Long? = null,
+    val lastWrite: Long? = null,
+    val invalidBatches: Int = 0,
+    val readError: String = "",
+    val writeError: String = "",
+) {
+    val busy: Boolean get() = reading || writing
+}
+
+internal fun ProcessingLedger.overview(previous: ProcessingOverview = ProcessingOverview()): ProcessingOverview {
+    val all = records.values
+    return previous.copy(
+        facesMatched = all.count { it.kind == "face" && it.values.isNotEmpty() },
+        facesUnmatched = all.count { it.kind == "face" && it.values.isEmpty() },
+        posters = all.count { it.kind == "poster" },
+        heads = all.count { it.kind == "head" },
+        fingerprints = all.count { it.kind == "oshash" },
+        batches = received.size,
+    )
+}
+
 /** Immutable batches, shared by phone and computer. No overwrites, deletes, vectors or URLs. */
 internal class ProcessingSync(private val context: WorkContext) {
     private val lock = Mutex()
     private val ledger = KeptState(context.kept, ProcessingLedger.serializer(), ProcessingLedger(), "processing-cloud")
     private var lastRead = 0L
+    private val progress = MutableStateFlow(ProcessingOverview())
+    val state: StateFlow<ProcessingOverview> = progress.asStateFlow()
 
-    suspend fun open(owner: String) = lock.withLock { ledger.open(owner); lastRead = 0L }
+    suspend fun open(owner: String) = lock.withLock {
+        ledger.open(owner)
+        lastRead = 0L
+        progress.value = ledger.value.overview()
+    }
 
     fun get(kind: String, key: String): ProcessingRecord? = ledger.value.records["$kind:$key"]
 
-    suspend fun refresh(owner: String): Boolean = lock.withLock {
+    suspend fun refresh(owner: String, force: Boolean = false): Boolean = lock.withLock {
         if (context.owner != owner) return@withLock false
-        if (lastRead != 0L && context.now() - lastRead < 60_000L) return@withLock true
+        if (!force && lastRead != 0L && context.now() - lastRead < 60_000L) return@withLock true
+        progress.update { it.copy(reading = true, readError = "") }
+        var invalid = 0
         try {
-            val files = context.shelf.files(PROCESSING_FOLDER).orEmpty()
+            // Distinguish an uninitialized folder from a duplicate folder or a network failure.
+            val drive = context.drive()
+            val roots = drive.listFiles("").filter { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER }
+            require(roots.size <= 1) { "duplicate library directory" }
+            val folders = roots.singleOrNull()?.let { root -> drive.listFiles(root.id).filter { it.isFolder && !it.trashed && it.name == PROCESSING_FOLDER } }.orEmpty()
+            require(folders.size <= 1) { "duplicate processing directory" }
+            val folder = folders.singleOrNull()
+            progress.update { it.copy(folderPresent = folder != null) }
+            val files = folder?.let { drive.listFiles(it.id) }.orEmpty()
             for (file in files) {
                 if (context.owner != owner) return@withLock false
                 val mark = recordName.matchEntire(file.name)?.groupValues?.get(1) ?: continue
-                if (file.isFolder || file.trashed || file.sizeBytes !in 1..PROCESSING_MAX.toLong() || file.hash.uppercase() != mark || mark in ledger.value.received) continue
+                if (file.isFolder || file.trashed) continue
+                if (file.sizeBytes !in 1..PROCESSING_MAX.toLong() || file.hash.uppercase() != mark) { invalid++; continue }
+                if (mark in ledger.value.received) continue
                 val text = context.shelf.read(file)
                 val bytes = text.encodeToByteArray()
-                if (bytes.size != file.sizeBytes.toInt() || gcidOf(bytes) != mark) continue
-                val records = parseProcessing(text) ?: continue
+                if (bytes.size != file.sizeBytes.toInt() || gcidOf(bytes) != mark) { invalid++; continue }
+                val records = parseProcessing(text)
+                if (records == null) { invalid++; continue }
                 if (!keep(owner, mark, records)) return@withLock false
             }
             lastRead = context.now()
+            progress.update { ledger.value.overview(it.copy(lastRead = lastRead, invalidBatches = invalid)) }
             true
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e); false }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            context.note(e)
+            progress.update { it.copy(readError = context.reason(e)) }
+            false
+        } finally {
+            progress.update { ledger.value.overview(it.copy(reading = false)) }
+        }
     }
 
     private suspend fun keep(owner: String, mark: String, records: List<ProcessingRecord>): Boolean =
@@ -97,11 +161,12 @@ internal class ProcessingSync(private val context: WorkContext) {
                 mergeProcessing(old, candidate) != old
             }.sortedBy { it.id }
             if (pending.isEmpty()) return@withLock
+            progress.update { it.copy(writing = true, writeError = "") }
             val drive = context.drive()
             val gate = context.gate()
-            val root = context.shelf.folder() ?: return@withLock
+            val root = context.shelf.folder() ?: throw IllegalStateException("library directory unavailable")
             val existing = drive.listFiles(root).filter { it.isFolder && !it.trashed && it.name == PROCESSING_FOLDER }
-            if (existing.size > 1) return@withLock
+            require(existing.size <= 1) { "duplicate processing directory" }
             val folder = existing.singleOrNull()?.id ?: PikPakImportCloud(drive, gate).mkdir(root, PROCESSING_FOLDER)
             for (batch in pending.chunked(256)) {
                 if (context.owner != owner) return@withLock
@@ -113,7 +178,15 @@ internal class ProcessingSync(private val context: WorkContext) {
                     gate.permittingProcessing(folder, name, data.size.toLong(), mark) { context.repository().uploadBytes(folder, name, data).getOrThrow() }
                 }
                 if (!keep(owner, mark, batch)) return@withLock
+                progress.update { ledger.value.overview(it.copy(folderPresent = true, lastWrite = context.now())) }
             }
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            context.note(e)
+            progress.update { it.copy(writeError = context.reason(e)) }
+        } finally {
+            progress.update { ledger.value.overview(it.copy(writing = false)) }
+        }
     }
 }

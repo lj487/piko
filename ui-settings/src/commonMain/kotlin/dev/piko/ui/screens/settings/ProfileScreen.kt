@@ -105,6 +105,8 @@ import dev.piko.ui.screens.drive.icon
 import dev.piko.ui.screens.drive.selectedIcon
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.adaptive.FormFactor
+import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.adaptive.readableSidePadding
 import dev.piko.ui.adaptive.readableWidth
 import dev.piko.ui.components.toReadableSize
@@ -152,12 +154,15 @@ fun ProfileScreen(
     // 东西。展开时用 headline 字号立起全应用唯一的标题锚点，滚上去收成一行，让出的高度归下面的
     // 内容。副标题在收起态也在（flexible 顶栏的 subtitle 同时用作收起态的小副标题），只放一行短字，
     // 头像与会员期留在下面的账号卡里
+    val platform = LocalPikoPlatform.current
+    val desktop = platform.formFactor == FormFactor.Desktop
     val topBarScrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val accountLabel = saved?.maskedContact?.ifBlank { null } ?: saved?.publicAccountHandle?.takeIf { it != saved.displayName }
     PikoScaffold(
         modifier = modifier
             .fillMaxSize()
-            .nestedScroll(topBarScrollBehavior.nestedScrollConnection),
+            // 桌面岛页眉不参与滚动；不要让不可见的折叠顶栏消费滚轮事件。
+            .then(if (desktop) Modifier else Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         // 有外框时（恢复旧版存下的返回栈才会在宽窗口里打开这一页）与别的页同一副骨架，页名是账号名
         island = IslandPage(header = {
@@ -194,117 +199,123 @@ fun ProfileScreen(
                         }
                     },
                     windowInsets = TopAppBarDefaults.windowInsets.add(WindowInsets(left = sideInset, right = sideInset)),
-                    scrollBehavior = topBarScrollBehavior,
+                    scrollBehavior = if (desktop) null else topBarScrollBehavior,
                 )
             }
         },
     ) { innerPadding ->
         val scroll = rememberScrollState()
         ToTopOnTap(scroll)
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(scroll)
-                .padding(horizontal = 16.dp)
-                .padding(top = 8.dp, bottom = 24.dp)
-                .readableWidth(),
-        ) {
-            AccountCard(account, onOpenSpaceMap = { onOpenPane(Screen.SpaceMap()) })
+        // 外层固定为可视区域，内部内容独立纵向滚动；滚动条与内容共用一个 ScrollState。
+        Box(Modifier.fillMaxSize().padding(innerPadding)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+                    .padding(end = if (desktop) 12.dp else 0.dp)
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp, bottom = 24.dp)
+                    .readableWidth(),
+            ) {
+                AccountCard(account, onOpenSpaceMap = { onOpenPane(Screen.SpaceMap()) })
 
-            AccountSwitcher()
+                AccountSwitcher()
 
-            viewerRows?.invoke()
-            // 最近添加、星标与播放历史是看内容的入口，排在前面；分享、回收站与设置是管理，排在后面
-            if (viewerRows == null) SettingsGroup(null) {
-                SettingsNavigationRow(
-                    icon = DriveLibrary.RECENT.icon,
-                    selectedIcon = DriveLibrary.RECENT.selectedIcon,
-                    title = DriveLibrary.RECENT.title,
-                    supporting = tr("最近上传与离线、秒传的文件", "Recent uploads, cloud downloads and instant saves", "最近アップロード、クラウドダウンロード、インスタント保存したファイル", "최근 업로드, 클라우드 다운로드 및 즉시 저장 파일", "最近上傳與離線、秒傳的檔案"),
-                    onClick = { onOpenLibrary(DriveLibrary.RECENT) },
-                )
-                SettingsNavigationRow(
-                    icon = DriveLibrary.STARRED.icon,
-                    selectedIcon = DriveLibrary.STARRED.selectedIcon,
-                    title = DriveLibrary.STARRED.title,
-                    supporting = tr("已加星标的文件与文件夹", "Starred files and folders", "スター付きのファイルとフォルダー", "별표를 추가한 파일 및 폴더", "已加星號的檔案與資料夾"),
-                    onClick = { onOpenLibrary(DriveLibrary.STARRED) },
-                )
-                SettingsNavigationRow(
-                    icon = DriveLibrary.HISTORY.icon,
-                    selectedIcon = DriveLibrary.HISTORY.selectedIcon,
-                    title = DriveLibrary.HISTORY.title,
-                    supporting = tr("与 PikPak 官方客户端同步", "Synced with official PikPak apps", "PikPak公式アプリと同期", "PikPak 공식 앱과 동기화", "與 PikPak 官方用戶端同步"),
-                    onClick = { onOpenLibrary(DriveLibrary.HISTORY) },
-                )
+                viewerRows?.invoke()
+                // 最近添加、星标与播放历史是看内容的入口，排在前面；分享、回收站与设置是管理，排在后面
+                if (viewerRows == null) SettingsGroup(null) {
+                    SettingsNavigationRow(
+                        icon = DriveLibrary.RECENT.icon,
+                        selectedIcon = DriveLibrary.RECENT.selectedIcon,
+                        title = DriveLibrary.RECENT.title,
+                        supporting = tr("最近上传与离线、秒传的文件", "Recent uploads, cloud downloads and instant saves", "最近アップロード、クラウドダウンロード、インスタント保存したファイル", "최근 업로드, 클라우드 다운로드 및 즉시 저장 파일", "最近上傳與離線、秒傳的檔案"),
+                        onClick = { onOpenLibrary(DriveLibrary.RECENT) },
+                    )
+                    SettingsNavigationRow(
+                        icon = DriveLibrary.STARRED.icon,
+                        selectedIcon = DriveLibrary.STARRED.selectedIcon,
+                        title = DriveLibrary.STARRED.title,
+                        supporting = tr("已加星标的文件与文件夹", "Starred files and folders", "スター付きのファイルとフォルダー", "별표를 추가한 파일 및 폴더", "已加星號的檔案與資料夾"),
+                        onClick = { onOpenLibrary(DriveLibrary.STARRED) },
+                    )
+                    SettingsNavigationRow(
+                        icon = DriveLibrary.HISTORY.icon,
+                        selectedIcon = DriveLibrary.HISTORY.selectedIcon,
+                        title = DriveLibrary.HISTORY.title,
+                        supporting = tr("与 PikPak 官方客户端同步", "Synced with official PikPak apps", "PikPak公式アプリと同期", "PikPak 공식 앱과 동기화", "與 PikPak 官方用戶端同步"),
+                        onClick = { onOpenLibrary(DriveLibrary.HISTORY) },
+                    )
+                }
+
+                if (viewerRows == null) SettingsGroup(null) {
+                    SettingsNavigationRow(
+                        icon = Icons.Outlined.FolderShared,
+                        selectedIcon = Icons.Filled.FolderShared,
+                        title = tr("我的分享", "My shares", "自分の共有", "내 공유", "我的分享"),
+                        supporting = tr("复制或取消已创建的分享链接", "Copy or revoke your share links", "作成した共有リンクをコピーまたは解除", "만든 공유 링크 복사 또는 취소", "複製或取消已建立的分享連結"),
+                        onClick = { onOpenPane(Screen.MyShares) },
+                        selected = selectedPane == Screen.MyShares,
+                    )
+                    SettingsNavigationRow(
+                        icon = Icons.Outlined.PieChart,
+                        selectedIcon = Icons.Filled.PieChart,
+                        title = tr("空间分布", "Space usage", "ストレージ内訳", "공간 분포", "空間分佈"),
+                        supporting = tr("按文件夹与文件大小查看空间占用", "View space usage by folders and files", "フォルダーとファイル別の容量内訳を確認", "폴더 및 파일별 공간 사용량 확인", "依資料夾與檔案大小檢視空間佔用"),
+                        onClick = { onOpenPane(Screen.SpaceMap()) },
+                        selected = selectedPane is Screen.SpaceMap,
+                    )
+                    val journalState by LocalPikoServices.current.driveRepository.changes.state.collectAsStateWithLifecycle()
+                    val undoableCount = journalState.available.size
+                    SettingsNavigationRow(
+                        icon = Icons.Outlined.History,
+                        selectedIcon = Icons.Filled.History,
+                        title = tr("操作记录", "Operation history", "操作履歴", "작업 기록", "操作記錄"),
+                        supporting = if (undoableCount > 0) {
+                            tr(
+                                "本次会话有 $undoableCount 项可撤销操作",
+                                "$undoableCount undoable actions in this session",
+                                "このセッションで $undoableCount 件を元に戻せます",
+                                "이번 세션에서 ${undoableCount}개 작업을 실행 취소할 수 있습니다",
+                                "本次工作階段有 $undoableCount 項可復原操作",
+                            )
+                        } else {
+                            tr(
+                                "查看并撤销本次会话的文件更改",
+                                "Review and undo file changes from this session",
+                                "このセッションのファイル変更を確認して元に戻す",
+                                "이번 세션의 파일 변경 기록 확인 및 실행 취소",
+                                "檢視並復原本次工作階段的檔案變更",
+                            )
+                        },
+                        onClick = { onOpenPane(Screen.OperationHistory) },
+                        selected = selectedPane == Screen.OperationHistory,
+                    )
+                    SettingsNavigationRow(
+                        icon = DriveLibrary.TRASH.icon,
+                        selectedIcon = DriveLibrary.TRASH.selectedIcon,
+                        title = DriveLibrary.TRASH.title,
+                        supporting = tr("恢复或彻底删除已移入回收站的文件", "Restore or permanently delete trashed files", "ゴミ箱内のファイルを復元または完全に削除", "휴지통 파일 복원 또는 영구 삭제", "還原或永久刪除已移至資源回收筒的檔案"),
+                        onClick = { onOpenLibrary(DriveLibrary.TRASH) },
+                    )
+                    SettingsNavigationRow(
+                        icon = Icons.Outlined.Settings,
+                        selectedIcon = Icons.Filled.Settings,
+                        title = tr("设置", "Settings", "設定", "설정", "設定"),
+                        supporting = tr("外观、网盘、传输与同步", "Appearance, drive, transfers and sync", "外観、ドライブ、転送、同期", "모양, 드라이브, 전송 및 동기화", "外觀、雲端硬碟、傳輸與同步"),
+                        onClick = { onOpenPane(Screen.Settings) },
+                        selected = selectedPane == Screen.Settings,
+                    )
+                }
+
+                AboutSection(snackbarHostState)
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                LogoutButton(onLoggedOut = onLogout)
             }
-
-            if (viewerRows == null) SettingsGroup(null) {
-                SettingsNavigationRow(
-                    icon = Icons.Outlined.FolderShared,
-                    selectedIcon = Icons.Filled.FolderShared,
-                    title = tr("我的分享", "My shares", "自分の共有", "내 공유", "我的分享"),
-                    supporting = tr("复制或取消已创建的分享链接", "Copy or revoke your share links", "作成した共有リンクをコピーまたは解除", "만든 공유 링크 복사 또는 취소", "複製或取消已建立的分享連結"),
-                    onClick = { onOpenPane(Screen.MyShares) },
-                    selected = selectedPane == Screen.MyShares,
-                )
-                SettingsNavigationRow(
-                    icon = Icons.Outlined.PieChart,
-                    selectedIcon = Icons.Filled.PieChart,
-                    title = tr("空间分布", "Space usage", "ストレージ内訳", "공간 분포", "空間分佈"),
-                    supporting = tr("按文件夹与文件大小查看空间占用", "View space usage by folders and files", "フォルダーとファイル別の容量内訳を確認", "폴더 및 파일별 공간 사용량 확인", "依資料夾與檔案大小檢視空間佔用"),
-                    onClick = { onOpenPane(Screen.SpaceMap()) },
-                    selected = selectedPane is Screen.SpaceMap,
-                )
-                val journalState by LocalPikoServices.current.driveRepository.changes.state.collectAsStateWithLifecycle()
-                val undoableCount = journalState.available.size
-                SettingsNavigationRow(
-                    icon = Icons.Outlined.History,
-                    selectedIcon = Icons.Filled.History,
-                    title = tr("操作记录", "Operation history", "操作履歴", "작업 기록", "操作記錄"),
-                    supporting = if (undoableCount > 0) {
-                        tr(
-                            "本次会话有 $undoableCount 项可撤销操作",
-                            "$undoableCount undoable actions in this session",
-                            "このセッションで $undoableCount 件を元に戻せます",
-                            "이번 세션에서 ${undoableCount}개 작업을 실행 취소할 수 있습니다",
-                            "本次工作階段有 $undoableCount 項可復原操作",
-                        )
-                    } else {
-                        tr(
-                            "查看并撤销本次会话的文件更改",
-                            "Review and undo file changes from this session",
-                            "このセッションのファイル変更を確認して元に戻す",
-                            "이번 세션의 파일 변경 기록 확인 및 실행 취소",
-                            "檢視並復原本次工作階段的檔案變更",
-                        )
-                    },
-                    onClick = { onOpenPane(Screen.OperationHistory) },
-                    selected = selectedPane == Screen.OperationHistory,
-                )
-                SettingsNavigationRow(
-                    icon = DriveLibrary.TRASH.icon,
-                    selectedIcon = DriveLibrary.TRASH.selectedIcon,
-                    title = DriveLibrary.TRASH.title,
-                    supporting = tr("恢复或彻底删除已移入回收站的文件", "Restore or permanently delete trashed files", "ゴミ箱内のファイルを復元または完全に削除", "휴지통 파일 복원 또는 영구 삭제", "還原或永久刪除已移至資源回收筒的檔案"),
-                    onClick = { onOpenLibrary(DriveLibrary.TRASH) },
-                )
-                SettingsNavigationRow(
-                    icon = Icons.Outlined.Settings,
-                    selectedIcon = Icons.Filled.Settings,
-                    title = tr("设置", "Settings", "設定", "설정", "設定"),
-                    supporting = tr("外观、网盘、传输与同步", "Appearance, drive, transfers and sync", "外観、ドライブ、転送、同期", "모양, 드라이브, 전송 및 동기화", "外觀、雲端硬碟、傳輸與同步"),
-                    onClick = { onOpenPane(Screen.Settings) },
-                    selected = selectedPane == Screen.Settings,
-                )
+            if (desktop && (scroll.canScrollForward || scroll.canScrollBackward)) {
+                platform.ListScrollbar(scroll, Modifier.align(Alignment.CenterEnd))
             }
-
-            AboutSection(snackbarHostState)
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            LogoutButton(onLoggedOut = onLogout)
         }
     }
 }

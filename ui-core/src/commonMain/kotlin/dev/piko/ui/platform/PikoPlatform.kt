@@ -1,5 +1,6 @@
 package dev.piko.ui.platform
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material3.ColorScheme
@@ -194,6 +195,10 @@ interface PikoPlatform {
 
     @Composable
     fun ListScrollbar(state: LazyGridState, modifier: Modifier)
+
+    /** 普通 Column 的滚动条；触屏平台不需要额外实现。 */
+    @Composable
+    fun ListScrollbar(state: ScrollState, modifier: Modifier) = Unit
 
     /**
      * 将当前有效语言同步注入平台的资源环境（Android 的 LocalConfiguration、JVM 的 Locale.getDefault），

@@ -1,6 +1,7 @@
 package dev.piko.desktop
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -40,6 +41,14 @@ internal fun ListScrollbar(state: LazyGridState, modifier: Modifier) {
     }
 }
 
+@Composable
+internal fun ListScrollbar(state: ScrollState, modifier: Modifier) {
+    val adapter = rememberScrollbarAdapter(state)
+    ThemedScrollbar(scrolling = state.isScrollInProgress, modifier = modifier, alwaysVisible = true) { barModifier, style, interactions ->
+        VerticalScrollbar(adapter, barModifier, style = style, interactionSource = interactions)
+    }
+}
+
 /**
  * 细、圆头、不用时淡出。默认样式是一根常驻的直角灰条，立在内容区边上，比列表本身还显眼；
  * 颜色也是固定的灰，深色主题下几乎看不见。
@@ -50,6 +59,7 @@ internal fun ListScrollbar(state: LazyGridState, modifier: Modifier) {
 private fun ThemedScrollbar(
     scrolling: Boolean,
     modifier: Modifier,
+    alwaysVisible: Boolean = false,
     bar: @Composable (Modifier, ScrollbarStyle, MutableInteractionSource) -> Unit,
 ) {
     val interactions = remember { MutableInteractionSource() }
@@ -66,7 +76,7 @@ private fun ThemedScrollbar(
             recentlyScrolled = false
         }
     }
-    val visible = scrolling || recentlyScrolled || hovered || dragged
+    val visible = alwaysVisible || scrolling || recentlyScrolled || hovered || dragged
     val alpha by animateFloatAsState(if (visible) 1f else 0f, label = "scrollbarAlpha")
     val colors = MaterialTheme.colorScheme
     bar(

@@ -9,6 +9,7 @@ import dev.piko.ui.platform.LaunchAtStartup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material3.ColorScheme
@@ -521,6 +522,10 @@ class DesktopPikoPlatform(
 
     @Composable
     override fun ListScrollbar(state: LazyGridState, modifier: Modifier) =
+        dev.piko.desktop.ListScrollbar(state, modifier)
+
+    @Composable
+    override fun ListScrollbar(state: ScrollState, modifier: Modifier) =
         dev.piko.desktop.ListScrollbar(state, modifier)
 
     private class MediampPreviewBackend(val inner: MediampPlaybackBackend, private val dispose: () -> Unit) : PreviewBackend, PlaybackBackend by inner {

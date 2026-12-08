@@ -155,7 +155,7 @@ class ImportOrganizerTest {
 
     @Test
     fun `the same file is put with the things to delete， without asking`() = runBlocking {
-        for (cloud in listOf(coded(size = 2_000_000_000, hash = "B".repeat(40)), coded(size = 2_000_000_000, hash = ""))) {
+        for (cloud in listOf(coded(size = 2_000_000_000, hash = "B".repeat(40)))) {
             val job = job()
             ImportOrganizer(cloud, rules).run(job)
             assertEquals(1, job.report.dups.size)
@@ -210,20 +210,51 @@ class ImportOrganizerTest {
     }
 
     @Test
-    fun `another file of the same code asks`() = runBlocking {
-        for (cloud in listOf(coded(), coded(size = 2_000_000_000))) {
-            val before = cloud.all()
-            val ask = assertFailsWith<AskUser> { ImportOrganizer(cloud, rules).run(job()) }
-            assertEquals("QXZA-557", ask.question.code)
-            assertEquals(listOf("/日本番号/QXZA"), ask.question.existing.map { it.path })
-            assertEquals(before, cloud.all())
+    fun `unknown or different duration keeps both versions without asking`() = runBlocking {
+        for (cloud in listOf(coded(), coded(size = 2_000_000_000, hash = ""), coded(duration = 5000.0))) {
+            val job = job()
+            ImportOrganizer(cloud, rules).run(job)
+            assertTrue("/日本番号/QXZA/QXZA-557 [多版本-1].mp4" in cloud.files())
+            assertTrue("/日本番号/QXZA/QXZA-557.mp4" in cloud.files())
+            assertTrue(job.report.dups.isEmpty())
         }
+    }
+
+    @Test
+    fun `comparable versions automatically keep the higher quality one`() = runBlocking {
+        val better = coded(duration = 7200.0)
+        val newJob = job()
+        ImportOrganizer(better, rules).run(newJob)
+        assertEquals(1, newJob.report.replaced.size)
+        assertTrue("/日本番号/QXZA/字幕/QXZA-557.zh.srt" in better.files())
+        val worse = coded(size = 1_000_000_000, duration = 7200.0)
+        val oldJob = job()
+        ImportOrganizer(worse, rules).run(oldJob)
+        assertEquals(1, oldJob.report.kept.size)
+        assertTrue("/日本番号/QXZA/QXZA-557.mp4" in worse.files())
+    }
+
+    @Test
+    fun `same size alone is not an exact duplicate`() {
+        val a = CloudItem("a", "a.mp4", size = 100)
+        val b = CloudItem("b", "b.mp4", size = 100)
+        assertFalse(ImportOrganizer.sameContent(a, b))
+        assertTrue(ImportOrganizer.sameContent(a.copy(hash = "abc"), b.copy(hash = "ABC")))
+        assertFalse(ImportOrganizer.sameContent(a.copy(hash = "abc"), b.copy(hash = "def")))
+    }
+
+    @Test
+    fun `duration thresholds require known positive durations`() {
+        assertTrue(ImportOrganizer.sameLength(100.0, 115.0))
+        assertTrue(ImportOrganizer.sameLength(7200.0, 7300.0))
+        assertFalse(ImportOrganizer.sameLength(100.0, 116.0))
+        assertFalse(ImportOrganizer.sameLength(0.0, 100.0))
     }
 
     private suspend fun answered(answer: Answer, cloud: FakeCloud): ImportJob {
         val job = job()
-        val ask = assertFailsWith<AskUser> { ImportOrganizer(cloud, rules).run(job) }
-        job.answers[ask.question.videoId] = answer
+        val video = cloud.nodes.entries.single { !it.value.item.isFolder && cloud.pathOf(it.key).startsWith("/_导入中/") }
+        job.answers[video.key] = answer
         ImportOrganizer(cloud, rules).run(job)
         return job
     }

@@ -43,7 +43,8 @@ jobs:
              length == 4 and all(.conclusion == "success"))
           ' validation.json
   ipa:
-    needs: validate
+    # Build concurrently with validation; only publish after both succeed.
+    if: github.repository == 'lj487/piko'
     uses: ./.github/workflows/ios-ipa.yml
     with:
       version: '1.8.3'

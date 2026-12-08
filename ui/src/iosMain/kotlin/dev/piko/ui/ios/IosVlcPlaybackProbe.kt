@@ -52,7 +52,7 @@ object IosVlcPlaybackProbe {
             backend.open(target, 1_000L, true, emptyList())
             expect("$label: VLC selected") { backend.usingVlc }
             surface = checkNotNull(backend.vlcSurface)
-            surface.frame = host.bounds
+            surface.setFrame(host.bounds)
             host.addSubview(surface)
             expect("$label: decoded video, duration, initial resume") {
                 backend.usingVlc && !backend.isBuffering && backend.videoAspect != null &&

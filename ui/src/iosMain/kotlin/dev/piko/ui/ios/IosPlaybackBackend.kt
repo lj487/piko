@@ -1016,12 +1016,12 @@ private class IosVideoSurfaceHostView(
             hostedVlcSurface = surface
             surface?.let { addSubview(it) }
         }
-        surface?.frame = bounds
+        surface?.setFrame(bounds)
     }
 
     override fun layoutSubviews() {
         super.layoutSubviews()
-        hostedVlcSurface?.frame = bounds
+        hostedVlcSurface?.setFrame(bounds)
         applyLayerGeometry()
     }
 

@@ -25,9 +25,14 @@ import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 import kotlin.time.TimeSource
 import kotlinx.serialization.Serializable
+import kotlin.io.encoding.Base64
 
 /** 海报、大头照做到哪了。 */
-data class PictureProgress(val waiting: Int = 0, val made: Int = 0, val failed: Int = 0, val running: Boolean = false, val why: String = "")
+data class PictureProgress(
+    val waiting: Int = 0, val made: Int = 0, val failed: Int = 0, val running: Boolean = false, val why: String = "",
+    val savedPosters: Int = 0, val savedHeads: Int = 0, val pendingUpload: Int = 0, val pendingIndex: Int = 0,
+    val retryLater: Int = 0,
+)
 
 @Serializable
 private data class SavedPictures(
@@ -41,6 +46,10 @@ private data class SavedPictures(
     val later: Map<String, Long> = emptyMap(),
     /** 2：1.2 起换了打开视频的办法，以前没做成的都再试。 */
     val version: Int = 1,
+    /** 已生成、尚未完成上传的图片指纹。图片字节另存，避免每次重试重新抽帧。 */
+    val staged: Map<String, String> = emptyMap(),
+    /** 已上传、尚未同步索引的图片；重试只提交索引。 */
+    val unsent: Map<String, String> = emptyMap(),
 )
 
 /** 海报和大头照：电脑还没做的手机做，传到 `/_片库/封面`；自己挑大头照也在这里。 */
@@ -58,6 +67,7 @@ class PictureWork internal constructor(
     private val onMade: suspend () -> Unit,
 ) {
     private val pictureState = MutableStateFlow(PictureProgress())
+    private val making = Mutex()
     val state: StateFlow<PictureProgress> = pictureState.asStateFlow()
     val canMake: Boolean get() = context.tools != null
     /** 这一轮做大头照用的认脸模型（130 MB）：要用时读一次，这一轮做完放掉。 */
@@ -77,9 +87,11 @@ class PictureWork internal constructor(
         var old = false
         saved.open(account) {
             old = it.version < SAVED_VERSION
-            if (old) it.copy(later = emptyMap(), version = SAVED_VERSION) else it
+            val migrated = it.copy(posters = normalizeProcessedKeys(it.posters) { a, _ -> a })
+            if (old) migrated.copy(later = emptyMap(), version = SAVED_VERSION) else migrated
         }
         pictureState.value = PictureProgress()
+        recount()
         localState.value = saved.value.chosen.values.mapNotNull { hash -> context.kept.pathOf(headKey(hash))?.let { hash to it } }.toMap()
         return old
     }
@@ -89,10 +101,36 @@ class PictureWork internal constructor(
         if (saved.value.chosen.any { (id, hash) -> index.person(id)?.avatarHash == hash }) {
             saved.change { it.copy(chosen = it.chosen.filter { (id, hash) -> index.person(id)?.avatarHash != hash }) }
         }
+        val owner = context.owner
+        val indexed = indexedPostersByHash(index, view)
+        if (owner != null && indexed.any { (key, hash) -> key !in saved.value.posters && hash.isNotBlank() }) {
+            // 索引的海报也写进处理记录；原文件改名、换 ID 或移出目录后仍可直接调用。
+            saved.changeFor(owner) { record -> record.copy(posters = indexed + record.posters) }
+        }
+        recount()
         val now = saved.value
-        val byHash = view.videos.filter { it.first.hash in now.posters }.associate { it.first.id to now.posters.getValue(it.first.hash) }
-        return { plain -> plain.decorated(byHash, now.heads, now.chosen) }
+        val byHash = view.videos.mapNotNull { (row, _) ->
+            processedVideoKey(row.hash)?.let { key -> now.posters[key] ?: context.processing.get("poster", key)?.values?.singleOrNull() }?.let { row.id to it }
+        }.toMap() + reuseIndexedPosters(index, view)
+        val heads = index.people.mapNotNull { person -> context.processing.get("head", person.id)?.values?.singleOrNull()?.let { person.id to it } }.toMap() + now.heads
+        return { plain -> plain.decorated(byHash, heads, now.chosen) }
     }
+
+    private fun recount() {
+        val records = saved.value
+        val now = context.now() / 1000
+        pictureState.update { it.copy(
+            savedPosters = records.posters.size,
+            savedHeads = records.heads.size,
+            pendingUpload = records.staged.size,
+            pendingIndex = records.unsent.size,
+            retryLater = records.later.count { (_, until) -> until > now },
+        ) }
+    }
+
+    internal fun processingRecords(): List<ProcessingRecord> =
+        saved.value.posters.map { (key, hash) -> ProcessingRecord("poster", key, listOf(hash)) } +
+            saved.value.heads.map { (key, hash) -> ProcessingRecord("head", key, listOf(hash)) }
 
     private class PictureTask(val key: String, val make: suspend () -> ByteArray?)
 
@@ -104,21 +142,34 @@ class PictureWork internal constructor(
     /** 连着 Wi-Fi、在充电、手机不烫时做几张。[most] 是这次最多几张；[asked] 是人点的，不等充电。 */
     suspend fun make(most: Int = 20, asked: Boolean = false) {
         val tools = context.tools ?: return
-        if (pictureState.value.running) return
-        if (!asked && !(tools.onWifi && tools.resting)) return
+        val owner = context.owner ?: return
+        if (!tools.onWifi || (!asked && !tools.resting) || !making.tryLock()) return
+        var madeThisRound = false
+        pictureState.update { it.copy(running = true, why = "") }
         try {
+            if (!context.processing.refresh(owner)) return
+            context.processing.publish(owner, processingRecords())
+            // 先补发已上传的记录，再续传已生成的图片；成功的任务不再读视频。
+            madeThisRound = resumePictures(owner)
+            recount()
             val todo = wanted(tools)
             pictureState.update { it.copy(waiting = todo.size) }
-            if (!tools.onWifi || todo.isEmpty()) return
-            pictureState.update { it.copy(running = true) }
+            if (context.owner != owner || !tools.onWifi) return
             var done = 0
             for (task in todo.take(most)) {
-                if (!tools.onWifi || !(asked || tools.resting)) break
+                if (context.owner != owner || !tools.onWifi || !(asked || tools.resting)) break
                 // 没做成的原因：取不到画面，还是传不上去。日志里也记，没有片名
                 var why = ""
                 try {
                     val bytes = task.make()
-                    if (bytes != null && bytes.size in HEAD_BYTES) upload(task.key, bytes) else why = if (bytes == null) "取不到画面" else "图的大小不对"
+                    if (context.owner != owner) break
+                    if (bytes != null && bytes.size in HEAD_BYTES) {
+                        stageAndUpload(owner, task.key, bytes, uploadNow = tools.onWifi && (asked || tools.resting))
+                        if (!tools.onWifi || (!asked && !tools.resting)) break
+                    } else {
+                        if (!tools.onWifi || (!asked && !tools.resting)) break
+                        why = if (bytes == null) "取不到画面" else "图的大小不对"
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: ViewOnlyException) {
@@ -130,9 +181,14 @@ class PictureWork internal constructor(
                     why = problemOf(e).label
                     PikoLog.w(TAG, "Picture not made: ${e::class.simpleName}")
                 }
+                if (context.owner != owner) break
                 val ok = why.isEmpty()
-                if (!ok) saved.change { it.copy(later = it.later + (task.key to context.now() / 1000 + PICTURE_RETRY)) }
+                madeThisRound = madeThisRound || ok || task.key in saved.value.unsent
+                if (!ok && task.key !in saved.value.staged && task.key !in saved.value.unsent) {
+                    saved.changeFor(owner) { it.copy(later = it.later + (task.key to context.now() / 1000 + PICTURE_RETRY)) }
+                }
                 done++
+                recount()
                 pictureState.update { it.copy(waiting = todo.size - done, made = it.made + if (ok) 1 else 0, failed = it.failed + if (ok) 0 else 1, why = why.ifEmpty { it.why }) }
             }
         } catch (e: CancellationException) {
@@ -142,9 +198,11 @@ class PictureWork internal constructor(
         } finally {
             reader = null
             readerAsked = false
+            recount()
             pictureState.update { it.copy(running = false) }
+            making.unlock()
         }
-        if (pictureState.value.made > 0) onMade()
+        if (madeThisRound && context.owner == owner) onMade()
     }
 
     /** 还没有海报的新视频、还没有大头照的新人物。做不成的过几天再试。 */
@@ -154,18 +212,23 @@ class PictureWork internal constructor(
         val rules = context.bookOf(context.rules() ?: return emptyList())
         val time = context.now() / 1000
         val known = saved.value
-        fun due(key: String) = (known.later[key] ?: 0) < time
+        fun due(key: String) = key !in known.staged && key !in known.unsent && (known.later[key] ?: 0) < time
         val view = context.catalog.view(owner)
         val from = dayBefore(index.updated) ?: return emptyList()
+        val reused = reuseIndexedPosters(index, view)
         val posters = view.videos
-            .filter { (row, _) -> row.hash.length == 40 && row.id !in index.posters && row.hash !in known.posters && due(row.hash) && row.created.take(10) >= from && !isTall(row.width, row.height) }
-            .distinctBy { it.first.hash }.sortedByDescending { it.first.created }
-            .map { (row, path) -> PictureTask(row.hash) { posterFor(tools, rules, row, path) } }
+            .filter { (row, _) ->
+                val key = processedVideoKey(row.hash) ?: return@filter false
+                row.id !in index.posters && row.id !in reused && key !in known.posters && context.processing.get("poster", key) == null && due(key) &&
+                    row.created.take(10) >= from && !isTall(row.width, row.height)
+            }
+            .sortedByDescending { it.first.created }.distinctBy { processedVideoKey(it.first.hash) }
+            .mapNotNull { (row, path) -> processedVideoKey(row.hash)?.let { key -> PictureTask(key) { posterFor(tools, rules, row, path) } } }
         val named = fresh().flatMap { video ->
             video.people.map { Triple(personIdOf(it), it, false) to video } +
                 video.identifiedPeople.map { Triple(it.id, it.name, true) to video }
         }.groupBy { it.first.first }
-        val heads = named.filterKeys { id -> index.person(id) == null && id !in known.heads && due(id) }
+        val heads = named.filterKeys { id -> index.person(id) == null && id !in known.heads && context.processing.get("head", id) == null && due(id) }
             .map { (id, entries) ->
                 val name = entries.first().first.second
                 val identified = entries.any { it.first.third }
@@ -177,15 +240,12 @@ class PictureWork internal constructor(
     private suspend fun posterFor(tools: PictureTools, rules: ImportRules, row: CatalogRow, path: String): ByteArray? {
         val code = if (path.startsWith("/日本番号/")) rules.javName(stemOf(row.name))?.code else null
         val cover = code?.let { avbase.work(it) }?.cover.orEmpty()
-        if (cover.isNotEmpty()) {
-            val picture = tools.open(context.web.picture(cover)) ?: return null
-            try {
-                return picture.front()
-            } finally {
-                picture.close()
-            }
-        }
-        return tools.opened(row.id, { context.link(row.id) }) { url -> tools.posterOf(url) }
+        return coverOrFrame(
+            cover = {
+                if (cover.isEmpty()) null else tools.open(context.web.picture(cover))?.using { it.front() }
+            },
+            frame = { tools.opened(row.id, { context.link(row.id) }) { url -> tools.posterOf(url) } },
+        )
     }
 
     /**
@@ -366,12 +426,58 @@ class PictureWork internal constructor(
         }
     }
 
-    /** 传到 `/_片库/封面`，再告诉电脑一声。 */
-    private suspend fun upload(key: String, bytes: ByteArray) {
+    private fun stagedKey(owner: String, key: String) = "picture-stage-${accountKey(owner)}-$key.b64"
+
+    /** 先落盘，后上传；即使应用退出或上传失败，下次也直接读取同一张图片。 */
+    private suspend fun stageAndUpload(owner: String, key: String, bytes: ByteArray, uploadNow: Boolean = true) {
+        if (context.owner != owner) return
         val hash = gcidOf(bytes)
+        context.kept.write(stagedKey(owner, key), Base64.encode(bytes))
+        if (!saved.changeFor(owner) { it.copy(staged = it.staged + (key to hash)) }) return
+        if (uploadNow) uploadStaged(owner, key, hash, bytes)
+    }
+
+    private suspend fun uploadStaged(owner: String, key: String, hash: String, bytes: ByteArray) {
+        if (context.owner != owner) return
         put(if (key.startsWith("p")) HEADS_FOLDER else key.take(2), "$key.jpg", bytes, hash)
-        saved.change { if (key.startsWith("p")) it.copy(heads = it.heads + (key to hash)) else it.copy(posters = it.posters + (key to hash)) }
+        if (!saved.changeFor(owner) {
+            val updated = if (key.startsWith("p")) it.copy(heads = it.heads + (key to hash)) else it.copy(posters = it.posters + (key to hash))
+            updated.copy(staged = updated.staged - key, unsent = updated.unsent + (key to hash), later = updated.later - key)
+        }) return
+        context.kept.delete(stagedKey(owner, key))
+        context.processing.publish(owner, listOf(ProcessingRecord(if (key.startsWith("p")) "head" else "poster", key, listOf(hash))))
+        syncPicture(owner, key, hash)
+    }
+
+    private suspend fun syncPicture(owner: String, key: String, hash: String) {
+        if (context.owner != owner) return
         context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.PICTURE, person = key, video = hash))
+        saved.changeFor(owner) { it.copy(unsent = it.unsent - key) }
+    }
+
+    private suspend fun resumePictures(owner: String): Boolean {
+        var changed = false
+        suspend fun attempt(block: suspend () -> Unit) {
+            try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
+        }
+        for ((key, hash) in saved.value.unsent.entries.take(20)) {
+            if (context.owner != owner || context.tools?.onWifi != true) return changed
+            attempt { syncPicture(owner, key, hash); changed = true }
+        }
+        for ((key, hash) in saved.value.staged.entries.take(20)) {
+            if (context.owner != owner || context.tools?.onWifi != true) return changed
+            attempt {
+                val bytes = context.kept.read(stagedKey(owner, key))?.let { runCatching { Base64.decode(it) }.getOrNull() }
+                if (bytes == null || bytes.size !in HEAD_BYTES || gcidOf(bytes) != hash) {
+                    // 缓存被系统清掉或损坏才允许重新生成。
+                    saved.changeFor(owner) { it.copy(staged = it.staged - key) }
+                } else {
+                    uploadStaged(owner, key, hash, bytes)
+                    changed = true
+                }
+            }
+        }
+        return changed
     }
 
     /** 传到 `/_片库/封面/<[folder]>`；已经有一样的就不传。 */
@@ -400,6 +506,23 @@ class PictureWork internal constructor(
         /** 认脸的时候先取好几张图。 */
         const val AHEAD = 2
     }
+}
+
+/** 相同视频指纹可以复用索引中已有海报；没有指纹或已有独立海报的不改。 */
+internal fun indexedPostersByHash(index: PeopleIndex, view: CatalogView): Map<String, String> =
+    view.videos.mapNotNull { (row, _) ->
+        val key = processedVideoKey(row.hash) ?: return@mapNotNull null
+        index.posters[row.id]?.takeIf { it.isNotBlank() }?.let { key to it }
+    }.groupBy({ it.first }, { it.second }).mapNotNull { (hash, covers) ->
+        covers.distinct().singleOrNull()?.let { hash to it }
+    }.toMap()
+
+internal fun reuseIndexedPosters(index: PeopleIndex, view: CatalogView): Map<String, String> {
+    val byHash = indexedPostersByHash(index, view)
+    return view.videos.mapNotNull { (row, _) ->
+        if (row.id in index.posters) null
+        else processedVideoKey(row.hash)?.let { byHash[it] }?.let { row.id to it }
+    }.toMap()
 }
 
 const val COVERS_FOLDER = "封面"

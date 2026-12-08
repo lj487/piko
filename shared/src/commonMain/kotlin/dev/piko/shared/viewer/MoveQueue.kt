@@ -180,7 +180,7 @@ internal class MoveQueue(
         val inherited = HashSet<String>()
         for (plan in plans) {
             val keep = plan.keeper?.takeIf { it.subtitles.isEmpty() } ?: continue
-            val donor = plan.going.firstOrNull { it.subtitles.isNotEmpty() } ?: continue
+            val donor = plan.going.firstOrNull { it.subtitles.isNotEmpty() && subtitleTransferSafe(it.row, keep.row) } ?: continue
             val why = guarded({ it }) {
                 inherited += inheritSubtitles(drive, folders, donor, keep, plan.stay)
                 null
@@ -207,6 +207,11 @@ internal class MoveQueue(
         for (plan in plans) plan.going.firstNotNullOfOrNull { failed[it.row.id] }?.let { plan.problem = it }
         return Sent(where, doubtful)
     }
+
+    private fun subtitleTransferSafe(a: CatalogRow, b: CatalogRow): Boolean =
+        (a.hash.isNotBlank() && a.hash.equals(b.hash, true) && a.size > 0 && a.size == b.size) ||
+            (a.duration.isFinite() && b.duration.isFinite() && a.duration > 0 && b.duration > 0 &&
+                kotlin.math.abs(a.duration - b.duration) <= 2.0)
 
     private suspend fun inheritSubtitles(
         drive: ImportCloud,

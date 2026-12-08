@@ -80,8 +80,6 @@ internal val AlikeKind.label: String
         AlikeKind.LIVE -> tr("录像重叠", "Overlapping recordings", "録画の重なり", "녹화 겹침", "錄影重疊")
     }
 
-private val SameCode.key: String get() = "code-$code-$part"
-
 private val SameCode.label: String
     get() = code + (if (part > 0) tr(" 第 $part 集", " part $part", " パート$part", " 파트 $part", " 第 $part 集") else "") + tr(" · ${copies.size} 份", " · ${copies.size} copies", " · ${copies.size} 件", " · ${copies.size}개", " · ${copies.size} 份")
 
@@ -127,7 +125,7 @@ fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist
     val code = opened?.let { key -> state.report?.unclear?.firstOrNull { it.key == key } }
     val close = { opened = null }
     BackHandler(enabled = opened != null || picking) { if (opened != null) close() else picking = false }
-    val title = group?.kind?.label ?: code?.label ?: tr("查重", "Duplicates", "重複", "중복", "查重")
+    val title = group?.kind?.label ?: code?.label ?: tr("重复文件", "Duplicates", "重複ファイル", "중복 파일", "重複檔案")
     PikoScaffold(topBar = { PikoTopBar(title = title, onBackClick = { if (group != null || code != null) close() else onBack() }) }) { padding ->
         when {
             group != null -> AlikePage(work, group, padding, onPlay, close)
@@ -200,12 +198,15 @@ private fun DuplicateHead(state: DuplicateProgress, onAgain: () -> Unit, onMove:
         report == null -> TextButton(onClick = onAgain) { Text(tr("再查一遍", "Check again", "再確認", "다시 확인", "再查一遍")) }
         report.same.isEmpty() && report.unclear.isEmpty() -> Note(tr("没有重复", "No duplicates", "重複なし", "중복 없음", "沒有重複"))
         else -> {
+            val exact = report.same.count { it.exactContent }
+            val metadata = report.same.size - exact
+            Note(tr("完全重复 $exact 组，元数据匹配 $metadata 组，待人工确认 ${report.unclear.size} 组", "$exact exact groups, $metadata metadata matches, ${report.unclear.size} to review", "完全重複 $exact 組、メタデータ一致 $metadata 組、要確認 ${report.unclear.size} 組", "완전 중복 $exact 그룹, 메타데이터 일치 $metadata 그룹, 확인 ${report.unclear.size} 그룹", "完全重複 $exact 組，元資料匹配 $metadata 組，待人工確認 ${report.unclear.size} 組"))
             val extra = report.same.sumOf { it.extra.size }
             if (extra > 0) {
                 Button(onClick = onMove, modifier = Modifier.fillMaxWidth()) {
-                    Text(tr("把一样的 $extra 个移到待删除（${ImportOrganizer.sizeText(report.extraBytes)}）", "Move $extra identical files away (${ImportOrganizer.sizeText(report.extraBytes)})", "同一の $extra 件を移動（${ImportOrganizer.sizeText(report.extraBytes)}）", "동일한 ${extra}개 이동(${ImportOrganizer.sizeText(report.extraBytes)})", "把一樣的 $extra 個移到待刪除（${ImportOrganizer.sizeText(report.extraBytes)}）"))
+                    Text(tr("把判定重复的 $extra 个移到待删除（${ImportOrganizer.sizeText(report.extraBytes)}）", "Move $extra matched duplicates (${ImportOrganizer.sizeText(report.extraBytes)})", "重複と判定した $extra 件を移動（${ImportOrganizer.sizeText(report.extraBytes)}）", "중복으로 판정한 ${extra}개 이동(${ImportOrganizer.sizeText(report.extraBytes)})", "把判定重複的 $extra 個移到待刪除（${ImportOrganizer.sizeText(report.extraBytes)}）"))
                 }
-                Note(tr("指纹和大小都一样；留字幕全的、早存的，移到 /_待删除/重复。", "Same fingerprint and size. The one with more subtitles, then the older one, stays.", "指紋とサイズが同じ。字幕の多い方、古い方を残します。", "지문과 크기가 같음. 자막이 많은 것, 오래된 것을 남깁니다.", "指紋和大小都一樣；留字幕全的、早存的，移到 /_待删除/重复。"))
+                Note(tr("指纹和大小一致，或不同指纹但大小、宽高一致且时长差不超过1秒。没有逐帧比较；确认后移到 /_待删除/重复。", "Same fingerprint and size, or same size and dimensions with duration within 1 second. No frame-by-frame comparison. Review before moving.", "指紋とサイズが一致、またはサイズと解像度が一致し長さの差が1秒以内。フレーム比較は未実施。移動前に確認してください。", "지문과 크기가 같거나 크기와 해상도가 같고 길이 차이가 1초 이내입니다. 프레임 비교는 하지 않았습니다. 이동 전 확인하세요.", "指紋和大小一致，或不同指紋但大小、寬高一致且時長差不超過1秒。沒有逐幀比較；確認後移到 /_待删除/重复。"))
             }
             if (report.unclear.isNotEmpty()) Note(tr("下面 ${report.unclear.size} 组同一集、内容不一样，点开选留哪些。", "${report.unclear.size} groups below differ. Tap to choose what to keep.", "下の ${report.unclear.size} 組は内容が異なります。タップして選択。", "아래 ${report.unclear.size}개 그룹은 내용이 다릅니다. 눌러서 선택하세요.", "下面 ${report.unclear.size} 組同一集、內容不一樣，點開選留哪些。"))
         }
@@ -254,6 +255,11 @@ private fun Moving(left: Int, moved: Int, groups: Boolean = false) {
     if (moved > 0) Note(tr("已移走 $moved 个", "$moved moved", "$moved 件を移動", "$moved 개 이동", "已移走 $moved 個"))
 }
 
+private val dev.piko.shared.viewer.SameFiles.exactContent: Boolean get() =
+    keep.row.hash.isNotBlank() && keep.row.size > 0 && extra.all {
+        it.row.hash.equals(keep.row.hash, ignoreCase = true) && it.row.size == keep.row.size
+    }
+
 @Composable
 private fun CodeList(state: DuplicateProgress, list: LazyListState, onPlay: (FileStat, List<FileStat>) -> Unit, onOpen: (SameCode) -> Unit) {
     ToTopOnTap(list)
@@ -264,6 +270,8 @@ private fun CodeList(state: DuplicateProgress, list: LazyListState, onPlay: (Fil
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Shot(videos.first().thumbnailLink, Modifier.width(104.dp), onPlay = { onPlay(videos.first(), videos) })
                 Column(Modifier.weight(1f)) {
+                    Note(if (group.exactContent) tr("指纹与大小一致", "Same fingerprint and size", "指紋とサイズ一致", "지문과 크기 일치", "指紋與大小一致")
+                        else tr("元数据匹配，未逐帧验证", "Metadata match, frames not verified", "メタデータ一致、フレーム未検証", "메타데이터 일치, 프레임 미검증", "元資料匹配，未逐幀驗證"))
                     Text(tr("留 ", "Keep ", "残す ", "유지 ", "留 ") + group.keep.where, style = MaterialTheme.typography.bodyMedium)
                     group.extra.forEach { Note(tr("移 ", "Move ", "移動 ", "이동 ", "移 ") + it.where) }
                 }

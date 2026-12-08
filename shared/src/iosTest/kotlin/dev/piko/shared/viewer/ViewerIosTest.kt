@@ -28,6 +28,48 @@ import kotlin.test.assertTrue
 /** 桌面上跑过的同一套逻辑，再在 Kotlin/Native 上过一遍：正则与文件读写的实现不同。 */
 class ViewerIosTest {
     @Test
+    fun multiplePeopleReferenceOneCodeFileWithoutPersonFolders() {
+        val rules = dev.piko.shared.viewer.imports.ImportRules(organizationRules)
+        val rows = listOf(
+            CatalogRow("root", "", "日本番号", true),
+            CatalogRow("label", "root", "QXZA", true),
+            CatalogRow("video", "label", "QXZA-557.mp4", false, created = "2026-12-08T00:00:00"),
+        )
+        val view = CatalogView(rows.associateBy { it.id })
+        val base = PeopleIndex(emptyList(), updated = "20261208-000000")
+        val fresh = freshVideos(base, view, rules, { listOf("Example One", "Example Two") }, { null })
+        val index = base.growing(fresh)
+        assertEquals(2, index.people.size)
+        assertTrue(index.people.all { it.folderId == null && it.videoIds == listOf("video") })
+        assertEquals(1, view.videos.size)
+        assertEquals("/日本番号/QXZA", view.videos.single().second)
+        assertEquals("/日本番号/QXZA", planLibraryOrganization(view, index, rules).single().files.single().destination)
+    }
+
+    @Test
+    fun originalOrganizationRulesOnNative() {
+        val rules = dev.piko.shared.viewer.imports.ImportRules(organizationRules)
+        val rows = listOf(
+            CatalogRow("root", "", "日本番号", true),
+            CatalogRow("actor", "root", "Example Actor", true),
+            CatalogRow("label", "root", "QXZA", true),
+            CatalogRow("a", "actor", "QXZA-557-LTX.MP4", false, 1000, "AA", duration = 100.0, width = 1920, height = 1080),
+            CatalogRow("b", "label", "qxza557-c.mkv", false, 1000, "BB", duration = 100.5, width = 1920, height = 1080),
+            CatalogRow("c", "label", "QXZA-557-UC.mp4", false, 1000, "CC", duration = 150.0, width = 1920, height = 1080),
+            CatalogRow("d", "label", "QXZA-557.mp4", false, 1000, "DD"),
+        )
+        val view = CatalogView(rows.associateBy { it.id })
+        val index = PeopleIndex(listOf(Person("test", "Example Actor", videoIds = listOf("a", "b", "c", "d"), kinds = setOf(PersonKind.CODE))))
+        val plan = planLibraryOrganization(view, index, rules).flatMap { it.files }
+        assertTrue(plan.all { it.destination == "/日本番号/QXZA" && it.name == it.row.name })
+        val report = findDuplicates(view, rules)
+        val group = report.same.single()
+        assertEquals(setOf("a", "b"), (listOf(group.keep) + group.extra).map { it.row.id }.toSet())
+        assertFalse(group.extra.any { it.row.id == "c" || it.row.id == "d" })
+        assertFalse(dev.piko.shared.viewer.imports.ImportOrganizer.sameLength(0.0, 100.0))
+    }
+
+    @Test
     fun subtitlesParseOnNative() {
         assertEquals(
             listOf(SubtitleCue(1_000, 2_500, "第一句\n第二行"), SubtitleCue(60_500, 61_000, "A & B")),

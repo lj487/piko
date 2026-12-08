@@ -22,14 +22,28 @@ class LibraryOrganizationTest {
             CatalogRow("c", "label", "qxza557-uc.mkv", false, duration = 430.0),
         )
         val index = PeopleIndex(listOf(Person("test", "Example Actor", videoIds = listOf("a", "b", "c"), kinds = setOf(PersonKind.CODE))))
-        val batches = planLibraryOrganization(CatalogView(rows.associateBy { it.id }), index, rules)
+        val batches = planLibraryOrganization(CatalogView(rows.associateBy { it.id }), index, rules, setOf("QXZA-557"))
         val together = batches.single { it.review }
         assertEquals(setOf("a", "b"), together.files.map { it.row.id }.toSet())
-        assertTrue(together.files.all { it.destination == "/日本番号/Example Actor" })
-        assertEquals(setOf("QXZA-557-U.mp4", "QXZA-557-C.mkv"), together.files.map { it.name }.toSet())
+        assertTrue(together.files.all { it.destination == "/日本番号/QXZA" })
+        assertEquals(setOf("QXZA-557-LTX.mp4", "qxza557-c.MKV"), together.files.map { it.name }.toSet())
         val other = batches.single { !it.review }.files.single()
-        assertEquals("QXZA-557 [多版本-2]-UC.mkv", other.name)
+        assertEquals("qxza557-uc.mkv", other.name)
+        assertEquals("/日本番号/QXZA", other.destination)
         assertFalse(other.row.id in together.files.map { it.row.id })
+    }
+
+    @Test
+    fun unconfirmedCodeCannotMoveAnExistingPersonFile() {
+        val rows = listOf(
+            CatalogRow("root", "", "按人物", true),
+            CatalogRow("person", "root", "Example Actor", true),
+            CatalogRow("file", "person", "QXZA-557.mp4", false, duration = 300.0),
+        )
+        val view = CatalogView(rows.associateBy { it.id })
+        val placements = planLibraryOrganization(view, PeopleIndex(emptyList()), rules).flatMap { it.files }
+        assertEquals("/按人物/Example Actor", placements.single().destination)
+        assertEquals("QXZA-557.mp4", placements.single().name)
     }
 
     @Test

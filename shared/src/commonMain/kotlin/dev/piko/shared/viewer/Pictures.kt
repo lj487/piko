@@ -1,5 +1,6 @@
 package dev.piko.shared.viewer
 
+import kotlinx.coroutines.CancellationException
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -115,6 +116,18 @@ fun Picture.front(): ByteArray? = jpeg(frontBox(width, height), POSTER_WIDTH)
 fun Picture.head(rightHalf: Boolean = false, smallest: Double = 40.0): ByteArray? =
     faces.filter { it.pixels >= smallest && (!rightHalf || width <= height * 1.2 || it.x * width >= width - height * 0.705) }
         .maxByOrNull { it.pixels }?.let { jpeg(headBox(width, height, it), POSTER_WIDTH) }
+
+/** 封面不可读、尺寸异常或网络错误时回退抽帧；取消不是失败，必须向上传递。 */
+internal suspend fun coverOrFrame(cover: suspend () -> ByteArray?, frame: suspend () -> ByteArray?): ByteArray? {
+    val first = try {
+        cover()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+    return first?.takeIf { it.size in HEAD_BYTES } ?: frame()
+}
 
 /** 从视频里做一张海报：最多看四张画面，脸够大够正就用，不然用最好的。一张都取不到为 null。 */
 suspend fun PictureTools.posterOf(url: String): ByteArray? {

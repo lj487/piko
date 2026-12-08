@@ -439,8 +439,21 @@ class CatalogTest {
     @Test
     fun `the same part with other contents is asked about`() {
         val found = dup(file("d2", "hhd800.com@qxza-557-C.mp4", "qxza", 9_000, "ZZ"), file("d3", "QXZA-557-B.mp4", "qxza", 9_000, "ZY"))
+        assertTrue(found.same.isEmpty(), "Different parts must not be treated as metadata duplicates")
         assertEquals(listOf("QXZA-557" to 0), found.unclear.map { it.code to it.part })
         assertEquals(setOf("d1", "d2"), found.unclear.single().copies.map { it.row.id }.toSet())
+    }
+
+    @Test
+    fun `matching metadata can group the same known part but not another code`() {
+        val found = dup(
+            file("x1", "QXZB-123.mp4", "qxza", 9_000, "XX"),
+            file("x2", "QXZB-123-C.mp4", "qxza", 9_000, "XY"),
+            file("x3", "QXZC-123.mp4", "qxza", 9_000, "XZ"),
+            file("x4", "QXZB-123-B.mp4", "qxza", 9_000, "XA"),
+        )
+        val group = found.same.single()
+        assertEquals(setOf("x1", "x2"), (listOf(group.keep) + group.extra).map { it.row.id }.toSet())
     }
 
     @Test

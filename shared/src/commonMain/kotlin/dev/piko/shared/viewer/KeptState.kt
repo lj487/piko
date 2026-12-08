@@ -39,6 +39,13 @@ internal class KeptState<T>(
 
     suspend fun change(block: (T) -> T) = turn.withLock { keep(block(value)) }
 
+    /** 账号切换时，旧任务不得把处理结果写进新账号。 */
+    suspend fun changeFor(owner: String, block: (T) -> T): Boolean = turn.withLock {
+        if (account != owner || owner.isEmpty()) return@withLock false
+        keep(block(value))
+        true
+    }
+
     private suspend fun keep(next: T) {
         value = tidy(next)
         if (account.isEmpty()) return

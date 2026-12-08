@@ -254,7 +254,7 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
     var picking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val links = remember(text) { findImportLinks(text) }
-    val title = tr("导入整理", "Import", "取り込み", "가져오기", "匯入整理")
+    val title = tr("导入视频", "Import videos", "動画を取り込む", "영상 가져오기", "匯入影片")
     LaunchedEffect(work) { work.detached { work.imports.tick() } }
     PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
         val sheet = this
@@ -358,9 +358,10 @@ private val ImportJob.status: String
 private fun ImportJob.summary(): String = listOfNotNull(
     tr("放好 ${report.placed.size}", "${report.placed.size} placed", "${report.placed.size} 件配置", "${report.placed.size}개 배치", "放好 ${report.placed.size}"),
     report.replaced.size.takeIf { it > 0 }?.let { tr("换掉 $it", "$it replaced", "$it 件置換", "$it 교체", "換掉 $it") },
-    (report.dups.size + report.kept.size).takeIf { it > 0 }?.let { tr("已有 $it", "$it already there", "$it 件は既存", "$it 이미 있음", "已有 $it") },
+    report.dups.size.takeIf { it > 0 }?.let { tr("完全重复 $it", "$it exact duplicates", "完全重複 $it", "완전 중복 $it", "完全重複 $it") },
+    report.kept.size.takeIf { it > 0 }?.let { tr("保留旧版 $it", "$it existing versions kept", "既存版保持 $it", "기존 버전 유지 $it", "保留舊版 $it") },
     report.confirm.size.takeIf { it > 0 }?.let { tr("要看 $it", "$it to check", "要確認 $it", "확인 $it", "要看 $it") },
-).joinToString(" · ")
+).joinToString(", ")
 
 @Composable
 private fun JobRow(job: ImportJob, onClick: () -> Unit) {
@@ -393,8 +394,16 @@ private fun JobDialog(job: ImportJob, onDismiss: () -> Unit, onRetry: () -> Unit
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(job.title, style = MaterialTheme.typography.bodySmall)
                 val r = job.report
+                Text(job.summary(), style = MaterialTheme.typography.titleSmall)
+                if (job.state == JobState.ORGANIZING || job.state == JobState.ASKING) {
+                    Note(tr("待执行步骤 ${job.pending.size}，已记录的步骤可在重启后续做。", "${job.pending.size} pending steps; recorded steps can resume after restart.", "未実行 ${job.pending.size} 件。再起動後に再開できます。", "대기 단계 ${job.pending.size}개. 재시작 후 이어서 진행합니다.", "待執行步驟 ${job.pending.size}，已記錄的步驟可在重啟後續做。"))
+                }
+                Note(tr("番号按厂牌存放，人物只由索引显示。移出的文件进入待删除目录。", "Code videos are stored by label, people are index-only. Removed files go to the holding folder.", "品番はメーカー別、人物は索引のみ。移動先は保留フォルダー。", "번호 영상은 제작사별로 저장하고 인물은 색인만 사용합니다. 이동 파일은 보류 폴더에 둡니다.", "番號按廠牌存放，人物只由索引顯示。移出的檔案進入待刪除資料夾。"))
                 r.placed.forEach { Note("→ ${it.dest}/${it.name}") }
-                r.replaced.forEach { Note(tr("换下：${it.old.joinToString()}", "Replaced: ${it.old.joinToString()}", "置換：${it.old.joinToString()}", "교체: ${it.old.joinToString()}", "換下：${it.old.joinToString()}")) }
+                r.replaced.forEach {
+                    Note(tr("新版本：${it.new}", "New version: ${it.new}", "新バージョン：${it.new}", "새 버전: ${it.new}", "新版本：${it.new}"))
+                    Note(tr("换下：${it.old.joinToString()}", "Replaced: ${it.old.joinToString()}", "置換：${it.old.joinToString()}", "교체: ${it.old.joinToString()}", "換下：${it.old.joinToString()}"))
+                }
                 r.dups.forEach { Note(tr("已有一样的：${it.where}", "Already there: ${it.where}", "既存：${it.where}", "이미 있음: ${it.where}", "已有一樣的：${it.where}")) }
                 r.kept.forEach { Note(tr("留了旧的：${it.where}", "Kept the old one: ${it.where}", "既存を保持：${it.where}", "기존 유지: ${it.where}", "留了舊的：${it.where}")) }
                 r.extras.forEach { Note(tr("没放（太小或样片）：${it.name}", "Not placed (small or sample): ${it.name}", "未配置：${it.name}", "배치 안 함: ${it.name}", "沒放（太小或樣片）：${it.name}")) }

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.PersonPin
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.SortByAlpha
@@ -77,6 +78,7 @@ fun ViewerPersonScreen(
     var onlySubtitled by rememberSaveable(personId) { mutableStateOf(false) }
     var editing by remember(personId) { mutableStateOf<Editing?>(null) }
     var joined by remember(personId) { mutableStateOf(false) }
+    var requestJasna by remember(personId) { mutableStateOf(false) }
     // 正在选视频；null 是没在选
     var picked by remember(personId) { mutableStateOf<Set<String>?>(null) }
     val person = state.index?.person(personId)
@@ -134,6 +136,14 @@ fun ViewerPersonScreen(
     if (index != null) {
         EditPanels(data, index, editing, onChange = { editing = it }, onJoined = { joined = true }, onRemoving = { picked = null })
     }
+    if (requestJasna) JasnaRequestDialog(data, personId) { requestJasna = false }
+    val computer = iconBarItem(
+        icon = Icons.Outlined.HighQuality,
+        label = tr("交给电脑审核", "Send for PC review", "PC に確認を依頼", "PC 검토 요청", "交給電腦審核"),
+        onClick = { requestJasna = true },
+        priority = PinnedPriority,
+        key = "computer-review",
+    )
     val select = iconBarItem(
         icon = Icons.Outlined.Checklist,
         label = tr("选择", "Select", "選択", "선택", "選擇"),
@@ -170,7 +180,7 @@ fun ViewerPersonScreen(
                 key = "remove",
             ),
         )
-        else -> listOfNotNull(star, select.takeIf { !all.isNullOrEmpty() }, portrait.takeIf { editable && data.canChangePortrait(index) }, edit.takeIf { editable })
+        else -> listOfNotNull(star, select.takeIf { !all.isNullOrEmpty() }, portrait.takeIf { editable && data.canChangePortrait(index) }, edit.takeIf { editable }, computer.takeIf { person != null && !person.isDraft && person.folderId == null })
     }
     val title = if (chosen != null) tr("已选 ${chosen.size} 个", "${chosen.size} selected", "${chosen.size} 件選択", "${chosen.size}개 선택", "已選 ${chosen.size} 個") else person?.name ?: personName
     PikoScaffold(topBar = { PikoTopBar(title = title, onBackClick = { if (chosen != null) picked = null else onBack() }, actions = bar) }) { padding ->

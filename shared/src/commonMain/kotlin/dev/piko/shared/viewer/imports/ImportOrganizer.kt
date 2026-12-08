@@ -70,8 +70,8 @@ internal class TaskFile(val item: CloudItem, val folders: List<String>, val fold
 /**
  * 把一个下载完成的任务按规则整理，照电脑上 `pikpak_hub/cloudimport.py` 的 Organizer 搬的。
  *
- * 和电脑不同的只有一处（用户 2026-12-01）：库里已有同一集时，一样的（指纹一样，或没有指纹而大小一样）直接不放；
- * 不一样的不自己比高低，问人留哪个。
+ * 同一集按时长、版本标签、分辨率、大小和格式比较；缺少时长或剪辑不同时保留多版本。
+ * 不同文件名的相似视频仍由用户决定。没有充分证据时不判定内容相同。
  */
 class ImportOrganizer(
     private val cloud: ImportCloud,
@@ -80,10 +80,14 @@ class ImportOrganizer(
     private val similar: suspend (CloudItem) -> List<ExistingItem> = { emptyList() },
     /** 视频、同名字幕和换下的旧版作为同一组处理。 */
     private val beforeBatch: suspend () -> Unit = {},
+    /** A metadata hit with cast is required; callers without verification fail closed. */
+    private val verifiedCode: suspend (String) -> Boolean = { false },
     /** 记进度。每一步之前、之后都叫。 */
     private val save: suspend (ImportJob) -> Unit = {},
 ) {
     private val recent = mutableListOf<Pair<String, CloudItem>>()
+    private val verification = mutableMapOf<String, Boolean>()
+    private suspend fun confirmed(code: String): Boolean = verification[code] ?: verifiedCode(code).also { verification[code] = it }
 
     suspend fun run(job: ImportJob) {
         val folders = ImportFolders(cloud)
@@ -103,7 +107,8 @@ class ImportOrganizer(
         val dests = mutableListOf<String>()
         for (video in main) place(folders, job, video, subtitles, alone = job.mains == 1)?.let { dests += it }
         for (album in albums(files)) {
-            val dest = dests.distinct().singleOrNull()?.takeIf { it.startsWith("$PERSON_ROOT/") }
+            val containsCode = videos.any { !it.moved && it.coded && it.folders.take(album.folders.size) == album.folders }
+            val dest = if (containsCode) OTHER_DIR else dests.distinct().singleOrNull()?.takeIf { it.startsWith("$PERSON_ROOT/") }
                 ?: rules.matchPerson((listOf(job.name) + album.folders).joinToString(" "), persons)?.let { "$PERSON_ROOT/$it" }
                 ?: OTHER_DIR
             val name = album.folders.last()
@@ -168,7 +173,7 @@ class ImportOrganizer(
     private suspend fun listOf(folders: ImportFolders, job: ImportJob, path: String): List<CloudItem> {
         val items = folders.find(path)?.let { folders.children(it) }.orEmpty().filter { it.id !in job.gone }
         val names = items.mapTo(mutableSetOf()) { it.name }
-        return items + recent.filter { it.first == path && it.second.name !in names }.map { it.second }
+        return items + recent.filter { it.first == path && it.second.id !in job.gone && it.second.name !in names }.map { it.second }
     }
 
     // ---- 任务里有什么 ----
@@ -196,36 +201,40 @@ class ImportOrganizer(
         .filter { it.ext in IMAGE_EXT && it.folders.size > 1 && rules.junkReason(it.item.name, it.item.size, it.folders) == null }
         .groupBy { it.folderId }.values.filter { it.size >= ALBUM_MIN }.map { it.first() }
 
-    private fun classify(video: TaskFile, persons: Map<String, List<String>>, studios: List<String>) {
+    private suspend fun classify(video: TaskFile, persons: Map<String, List<String>>, studios: List<String>) {
         val stem = rules.cleanName(video.stem)
         val context = (listOf(stem) + video.folders.asReversed().map { rules.cleanName(it) }).joinToString(" ")
         val mine = rules.uncensoredCode(video.item.name)
         val code = mine ?: rules.uncensoredCode(context)
-        if (code != null) {
+        if (code != null && confirmed(code)) {
             video.kind = VideoKind.UNCENSORED
             video.info = CodeInfo(code, unc = true, own = mine != null)
             return
         }
-        rules.matchStudio(context, studios)?.let {
-            video.kind = VideoKind.STUDIO
-            video.key = it
+        // 番号是物理存储分类，人名仅是索引属性；任何人物/片商别名都不能抢占明确番号。
+        val own = rules.javName(video.stem)
+        val outer = video.folders.asReversed().mapNotNull { rules.javName(it) }
+        if (own != null && confirmed(own.code)) {
+            val same = outer.firstOrNull { it.code == own.code }
+            video.kind = VideoKind.JAV                      // 记号（-U、-C）只写在文件夹名里的也算
+            video.info = (if (same != null && !own.unc && !own.sub) own.copy(unc = same.unc, sub = same.sub) else own).copy(own = true)
+            return
+        } else if (own == null && code == null && outer.map { it.code }.distinct().size == 1 &&
+            (rules.barePart(stem) != null || rules.meaningless(stem)) && confirmed(outer.first().code)) {
+            val bare = rules.barePart(stem)
+            video.kind = VideoKind.JAV
+            video.info = outer.first().copy(own = false, bare = bare != null, part = bare ?: outer.first().part)
             return
         }
+        // Unverified names use the existing physical folders, never a newly inferred code directory.
         rules.matchPerson(context, persons)?.let {
             video.kind = VideoKind.PERSON
             video.key = it
             return
         }
-        val own = rules.javName(video.stem)
-        val outer = video.folders.asReversed().mapNotNull { rules.javName(it) }
-        if (own != null) {
-            val same = outer.firstOrNull { it.code == own.code }
-            video.kind = VideoKind.JAV                      // 记号（-U、-C）只写在文件夹名里的也算
-            video.info = (if (same != null && !own.unc && !own.sub) own.copy(unc = same.unc, sub = same.sub) else own).copy(own = true)
-        } else if (outer.isNotEmpty()) {
-            val bare = rules.barePart(stem)
-            video.kind = VideoKind.JAV
-            video.info = outer.first().copy(own = false, bare = bare != null, part = bare ?: outer.first().part)
+        rules.matchStudio(context, studios)?.takeIf { it in studios }?.let {
+            video.kind = VideoKind.STUDIO
+            video.key = it
         }
     }
 
@@ -274,7 +283,17 @@ class ImportOrganizer(
         existing.firstOrNull { sameContent(video.item, it) }?.let { return skip(job, video, "$dest/${it.name}", kept = false) }
         // 换过编码、画质、名字的同一个视频：先问
         val answer = job.answers[video.item.id]
-        val rivals = if (answer == Answer.BOTH) emptyList() else similar(video.item).filter { rival -> listOf(folders, job, rival.path).any { it.id == rival.item.id } }
+        val liveMatches = similar(video.item).mapNotNull { rival ->
+            val current = listOf(folders, job, rival.path).firstOrNull {
+                it.id == rival.item.id && it.name == rival.item.name && it.size == rival.item.size &&
+                    it.hash.equals(rival.item.hash, ignoreCase = true)
+            } ?: return@mapNotNull null
+            ExistingItem(rival.path, current)
+        }
+        liveMatches.firstOrNull { sameContent(video.item, it.item) }?.let {
+            return skip(job, video, "${it.path}/${it.item.name}", kept = false)
+        }
+        val rivals = if (answer == Answer.BOTH) emptyList() else liveMatches
         if (rivals.isNotEmpty() && answer == null) throw AskUser(Question(video.item.id, video.item, "", rivals))
         if (rivals.isNotEmpty() && answer == Answer.OLD) return skip(job, video, "${rivals[0].path}/${rivals[0].item.name}", kept = true)
         val outIds = rivals.mapTo(mutableSetOf()) { it.item.id }
@@ -297,10 +316,33 @@ class ImportOrganizer(
             else code + rules.partLabel(video.info.part, job.totals[code] ?: 0) + rules.nameSuffix(video.info)
         val found = listOf(dest, label).distinct().flatMap { path -> listOf(folders, job, path).filter { !it.isFolder && rules.sameCode(it.name, uncensored, code) }.map { ExistingItem(path, it) } }
         found.firstOrNull { sameContent(video.item, it.item) }?.let { return skip(job, video, "${it.path}/${it.item.name}", kept = false) }
-        val rivals = found.filter { rules.sameCode(it.item.name, uncensored, code, video.info.part) }       // 别的集不用比
-        val answer = if (rivals.isEmpty()) Answer.BOTH else job.answers[video.item.id] ?: throw AskUser(Question(video.item.id, video.item, code, rivals))
-        if (answer == Answer.OLD) return skip(job, video, "${rivals[0].path}/${rivals[0].item.name}", kept = true)
-        val out = if (answer == Answer.NEW) rivals else emptyList()
+        // 旧版可能已经把相同视频放进人物目录。只核验完全一致的指纹，避免新建第二份。
+        for (match in similar(video.item).filter { sameContent(video.item, it.item) }) {
+            val current = listOf(folders, job, match.path).firstOrNull { it.id == match.item.id &&
+                it.name == match.item.name && sameContent(video.item, it) } ?: continue
+            if (match.path != dest) say(job, "${current.name}：库里已有相同文件，位于 ${match.path}；可通过片库整理归到 $dest")
+            return skip(job, video, "${match.path}/${current.name}", kept = false)
+        }
+        val samePart = found.filter { rules.sameCode(it.item.name, uncensored, code, video.info.part) }
+        val comparable = samePart.filter { sameLength(video.item.duration, it.item.duration) }
+        // 保留旧版已经提交的用户选择；新导入只自动比较时长相近的同一集。
+        val answer = job.answers[video.item.id]
+        if (answer == Answer.OLD && samePart.isNotEmpty()) {
+            return skip(job, video, "${samePart[0].path}/${samePart[0].item.name}", kept = true)
+        }
+        if (answer == null) {
+            comparable.firstOrNull { !preferNew(video, it.item) }?.let {
+                return skip(job, video, "${it.path}/${it.item.name}", kept = true)
+            }
+        }
+        val out = when (answer) {
+            Answer.BOTH, Answer.OLD -> emptyList()
+            Answer.NEW -> samePart
+            null -> comparable
+        }
+        if (samePart.any { it !in out }) {
+            say(job, "$code：已有同集的其他版本，时长不同、未知或选择都保留，不覆盖原文件")
+        }
         val outIds = out.mapTo(mutableSetOf()) { it.item.id }
         val taken = listOf(folders, job, dest).filter { extOf(it.name) in VIDEO_EXT && it.id !in outIds }.mapTo(mutableSetOf()) { stemOf(it.name).lowercase() }
         var name = stem
@@ -309,6 +351,24 @@ class ImportOrganizer(
         val mine = ownSubs(job, video, subtitles, alone)
         put(folders, job, video, name + video.ext, dest, mine, subPlan(folders, job, out, dest, name, mine, video.item.duration), out)
         return dest
+    }
+
+    /** 原整理规则：版本标签优先，其次短边、体积、MP4；相近时保留已存在的版本。 */
+    private fun preferNew(video: TaskFile, old: CloudItem): Boolean {
+        if (video.kind == VideoKind.JAV) {
+            val oldVersion = rules.javName(stemOf(old.name))?.unc ?: false
+            if (video.info.unc != oldVersion) return video.info.unc
+        }
+        val a = minOf(video.item.width, video.item.height)
+        val b = minOf(old.width, old.height)
+        if (a > 0 && b > 0 && kotlin.math.abs(a - b) >= 32) return a > b
+        val larger = maxOf(video.item.size, old.size)
+        if (video.item.size > 0 && old.size > 0 &&
+            kotlin.math.abs(video.item.size - old.size) > larger * 0.03) return video.item.size > old.size
+        val newMp4 = video.ext == ".mp4"
+        val oldMp4 = extOf(old.name) == ".mp4"
+        if (newMp4 != oldMp4) return newMp4
+        return false
     }
 
     private suspend fun put(folders: ImportFolders, job: ImportJob, video: TaskFile, target: String, dest: String, mine: TaskFile?, subs: SubPlan, out: List<ExistingItem>) {
@@ -379,9 +439,16 @@ class ImportOrganizer(
             if (name != mine.item.name) subs += Step(listOf(mine.item.id), name = name)
             subs += Step(listOf(mine.item.id), to = "$dest/$SUB_DIR")
         }
+        val outgoing = out.mapTo(mutableSetOf()) { it.item.id }
+        val processedSubs = mutableSetOf<String>()
         for (old in out) {
             val oldStem = stemOf(old.item.name)
-            val all = paired(folders, job, old.path, oldStem)
+            // 同名但扩展名不同的保留视频仍然需要这份字幕。
+            if (listOf(folders, job, old.path).any {
+                it.id !in outgoing && !it.isFolder && extOf(it.name) in VIDEO_EXT &&
+                    stemOf(it.name).equals(oldStem, ignoreCase = true)
+            }) continue
+            val all = paired(folders, job, old.path, oldStem).filter { processedSubs.add(it.first.id) }
             val close = length > 0 && old.item.duration > 0 && kotlin.math.abs(length - old.item.duration) <= SUBTITLE_SECONDS
             val best = if (mine != null || reused || !close) null else all.filter { rules.subtitleLanguage(it.first.name, oldStem) == "zh" }
                 .minWithOrNull(compareBy({ it.first.name.lowercase() != "$oldStem.zh.srt".lowercase() }, { it.first.name }))
@@ -401,12 +468,14 @@ class ImportOrganizer(
     }
 
     companion object {
-        /** 内容一样：指纹一样；哪边没有指纹时大小一样。 */
-        fun sameContent(a: CloudItem, b: CloudItem): Boolean = when {
-            a.isFolder || b.isFolder -> false
-            a.hash.isNotEmpty() && b.hash.isNotEmpty() -> a.hash == b.hash && a.size == b.size
-            else -> a.size > 0 && a.size == b.size
-        }
+        /** 相同大小不是内容相同的充分证据。导入时要求双方有相同指纹和大小。 */
+        fun sameContent(a: CloudItem, b: CloudItem): Boolean =
+            !a.isFolder && !b.isFolder && a.hash.isNotBlank() && b.hash.isNotBlank() &&
+                a.hash.equals(b.hash, ignoreCase = true) && a.size > 0 && a.size == b.size
+
+        internal fun sameLength(a: Double, b: Double): Boolean =
+            a.isFinite() && b.isFinite() && a > 0 && b > 0 &&
+                kotlin.math.abs(a - b) <= maxOf(15.0, 0.02 * maxOf(a, b))
 
         fun sizeText(size: Long): String {
             fun fixed(value: Double, digits: Int): String {

@@ -37,7 +37,7 @@ class WorkTest {
     private val table = assertNotNull(RuleData.parse(IMPORT_RULES_FIXTURE_FOR_TESTS))
     private fun magnet(n: Int) = "magnet:?xt=urn:btih:" + n.toString().padStart(40, '0')
 
-    private class World(var table: RuleData?) {
+    private class World(var table: RuleData?, private val similar: suspend (dev.piko.shared.viewer.imports.CloudItem) -> List<dev.piko.shared.viewer.imports.ExistingItem> = { emptyList() }) {
         val cloud = FakeCloud().apply {
             folder(IMPORT_ROOT)
             folder("/按人物/张三 Zhang San")
@@ -46,7 +46,7 @@ class WorkTest {
         val memory = Memory()
         var now = 1_800_000_000_000
         var placed = 0
-        private val make = { ImportJobs(memory, { now }, { cloud }, { table }) { placed++ } }
+        private val make = { ImportJobs(memory, { now }, { cloud }, { table }, similar, verifiedCode = { true }) { placed++ } }
         var jobs = make()
         suspend fun restart() {
             jobs = make()
@@ -94,7 +94,7 @@ class WorkTest {
                 return AddedTask("t1", made.fileId, made.name)
             }
         }
-        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table })
+        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table }, verifiedCode = { true })
         jobs.open("me")
         repeat(2) { assertEquals(1, jobs.submit(listOf(magnet(1))).added) }
         assertEquals(listOf("add /_导入中", "add /_导入中"), w.cloud.calls)
@@ -113,7 +113,7 @@ class WorkTest {
                 w.cloud.move(ids, folderId)
             }
         }
-        val jobs = ImportJobs(w.memory, { w.now }, { slow }, { table }) { w.placed++ }
+        val jobs = ImportJobs(w.memory, { w.now }, { slow }, { table }, verifiedCode = { true }) { w.placed++ }
         jobs.open("me")
         jobs.submit(listOf(magnet(1)))
         w.finish("t1", "Zhang San show", "Zhang San show.mp4")
@@ -128,7 +128,7 @@ class WorkTest {
         gate.complete(Unit)
         sorting.join()
         assertEquals(setOf(JobState.DONE, JobState.DOWNLOADING), jobs.flow.value.map { it.state }.toSet())
-        val again = ImportJobs(w.memory, { w.now }, { w.cloud }, { table })
+        val again = ImportJobs(w.memory, { w.now }, { w.cloud }, { table }, verifiedCode = { true })
         again.open("me")
         assertEquals(2, again.flow.value.size)
         assertEquals(1, w.placed)
@@ -148,7 +148,7 @@ class WorkTest {
                         respond.await()
                     }
             }
-            val jobs = ImportJobs(first.memory, { first.now }, { owner -> if (owner == "A") slow else second.cloud }, { table })
+            val jobs = ImportJobs(first.memory, { first.now }, { owner -> if (owner == "A") slow else second.cloud }, { table }, verifiedCode = { true })
             jobs.open("B")
             jobs.submit(listOf(magnet(2)))
             jobs.open("A")
@@ -175,7 +175,7 @@ class WorkTest {
                 if (magnet == second && failSecond) throw ImportProblem("test upload failed")
                 else w.cloud.add(magnet, folderId)
         }
-        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table })
+        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table }, verifiedCode = { true })
         jobs.open("me")
         val batch = listOf(magnet(1), magnet(2))
         val first = jobs.submit(batch)
@@ -226,7 +226,7 @@ class WorkTest {
                     return w.cloud.tasks(ids)
                 }
             }
-            val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table })
+            val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table }, verifiedCode = { true })
             jobs.open("me")
             jobs.submit(listOf(magnet(1)))
             val id = jobs.flow.value.single().id
@@ -256,7 +256,7 @@ class WorkTest {
                     w.cloud.move(ids, folderId)
                 }
             }
-            val jobs = ImportJobs(w.memory, { w.now }, { slow }, { table })
+            val jobs = ImportJobs(w.memory, { w.now }, { slow }, { table }, verifiedCode = { true })
             jobs.open("me")
             jobs.submit(listOf(magnet(1)))
             w.finish("t1", "Zhang San show", "Zhang San show.mp4", "readme.txt")
@@ -298,11 +298,14 @@ class WorkTest {
 
     @Test
     fun `a question waits for an answer and then goes on`() = runBlocking {
-        val w = World(table)
+        var existing: dev.piko.shared.viewer.imports.ExistingItem? = null
+        val w = World(table) { listOfNotNull(existing) }
         w.restart()
-        w.cloud.put("/日本番号/QXZA/QXZA-557.mp4", 3_000_000_000, "A".repeat(40))
+        val path = "/按人物/张三 Zhang San"
+        val id = w.cloud.put("$path/old show.mp4", 3_000_000_000, "A".repeat(40))
+        existing = dev.piko.shared.viewer.imports.ExistingItem(path, w.cloud.nodes.getValue(id).item)
         w.jobs.submit(listOf(magnet(1)))
-        w.finish("t1", "t", "QXZA-557.mp4")
+        w.finish("t1", "t", "张三 new show.mp4")
         w.jobs.tick()
         assertEquals(listOf(JobState.ASKING), w.states)
         w.jobs.tick()
@@ -314,6 +317,26 @@ class WorkTest {
         w.jobs.tick()
         assertEquals(listOf(JobState.DONE), w.states)
         assertEquals(1, w.jobs.flow.value.single().report.kept.size)
+        assertTrue("$path/old show.mp4" in w.cloud.files())
+    }
+
+    @Test
+    fun `unknown length code versions complete without overwriting and survive restart`() = runBlocking {
+        val w = World(table)
+        w.restart()
+        val old = "/日本番号/QXZA/QXZA-557.mp4"
+        val id = w.cloud.put(old, 3_000_000_000, "A".repeat(40))
+        w.jobs.submit(listOf(magnet(1)))
+        w.finish("t1", "t", "QXZA-557.mp4")
+        w.jobs.tick()
+        assertEquals(listOf(JobState.DONE), w.states)
+        assertEquals(old, w.cloud.pathOf(id))
+        assertTrue("/日本番号/QXZA/QXZA-557 [多版本-1].mp4" in w.cloud.files())
+        assertTrue(w.jobs.flow.value.single().report.replaced.isEmpty())
+        w.restart()
+        w.jobs.tick()
+        assertEquals(listOf(JobState.DONE), w.states)
+        assertEquals(2, w.cloud.files().count { it.startsWith("/日本番号/QXZA/") })
     }
 
     @Test

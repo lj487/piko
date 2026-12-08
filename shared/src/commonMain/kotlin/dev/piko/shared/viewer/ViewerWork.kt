@@ -67,6 +67,8 @@ private data class SavedCast(
     val cast: List<SavedPerformer> = emptyList(),
     // 旧版把查询错误也当成未命中。旧的空记录再查一次。
     val confirmedMiss: Boolean = false,
+    /** 已经计算过的头尾指纹，后续查询直接使用。 */
+    val fingerprint: String = "",
 )
 
 private data class TpdbBatch(val checked: Int = 0, val matched: Int = 0)
@@ -109,8 +111,8 @@ class ViewerWork(
         onMoved(moved)
         tell("查重移好了", "移走了 ${moved.size} 个，在 /_待删除/重复")
     }
-    val organization = LibraryOrganization(context, copies) { refresh(atOnce = true) }
-    val imports = ImportJobs(kept, now, cloud = context::importCloud, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) })
+    val organization = LibraryOrganization(context, copies, ::verifiedOrganizationCodes) { refresh(atOnce = true) }
+    val imports = ImportJobs(kept, now, cloud = context::importCloud, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) }, verifiedCode = ::verifiedImportCode)
     val faces = FaceWork(context, faceKit, files, wantsFaces, { fresh }, { refresh() })
 
     /** 网盘 /_片库/插件 里的设置和脚本（见 plugins/Plugins.kt）。 */
@@ -123,12 +125,33 @@ class ViewerWork(
     val warm = WarmWork(kept, now, { context.owner?.let { catalog.view(it).videos.map { row -> row.first.id } } }, PikPakWarmProbe(context::drive))
     val pictures = PictureWork(context, avbase, { fresh }, ::photoOf, faces::reader, faces::book) { refresh() }
     val canKeepKey: Boolean get() = secrets != null
+    val processingStatus = context.processing.state
+    private val manualProcessingSync = Mutex()
+
+    /** Only reconcile existing receipts; do not start model inference, downloads or TPDB queries. */
+    fun syncProcessingNow() = detached {
+        if (!manualProcessingSync.tryLock()) return@detached
+        try {
+            val owner = context.owner ?: return@detached
+            if (owner != account || !context.processing.refresh(owner, force = true)) return@detached
+            context.processing.publish(owner, faces.processingRecords() + pictures.processingRecords() +
+                fingerprints.value.map { (key, value) -> ProcessingRecord("oshash", key, listOf(value)) })
+            if (context.owner == owner && account == owner) {
+                val index = indexedPeople()
+                val view = catalog.view(owner)
+                if (context.owner == owner) show(index, view, peopleRules(index))
+            }
+        } finally {
+            manualProcessingSync.unlock()
+        }
+    }
 
     @Volatile
     private var fresh: List<FreshVideo> = emptyList()
     private val castLock = Mutex()
     private val tpdbTurn = Mutex()
     private var casts: Map<String, SavedCast>? = null
+    private val fingerprints = KeptState(kept, MapSerializer(String.serializer(), String.serializer()), emptyMap(), "video-fingerprints")
 
     fun setTpdbKey(value: String): Boolean {
         val vault = secrets ?: return false
@@ -168,6 +191,7 @@ class ViewerWork(
             fresh = emptyList()
             unsortedRows.value = emptyList()
             context.open()
+            context.processing.open(account)
             copies.open(account)
             organization.open(account)
             indexProgress.value = IndexProgress()
@@ -176,6 +200,7 @@ class ViewerWork(
             warm.open(account)
             plugins.open(account)
             phoneIndex.open(account)
+            fingerprints.open(account) { normalizeProcessedKeys(it) { a, _ -> a } }
         }
     }
 
@@ -275,6 +300,7 @@ class ViewerWork(
             // 刚放好文件的要马上看到，不用刚列过的目录
             val view = if (atOnce) catalog.view(owner, fresh = 0) else catalog.view(owner)
             val rules = peopleRules(index)
+            context.processing.refresh(owner)
             show(index, view, rules)
             var learned = try {
                 askTpdb(view, index).matched > 0
@@ -307,6 +333,28 @@ class ViewerWork(
                 if (size == LOOKUPS) break
             }
         }
+    }
+
+    /** Syntax alone is not evidence. Require an exact work hit with a nonempty cast. */
+    private fun CodeWork?.hasCast(): Boolean = this?.let { it.found && it.actors.any { name -> name.isNotBlank() } } == true
+
+    private suspend fun verifiedImportCode(code: String): Boolean = avbase.work(code).hasCast()
+
+    /** Bound new network lookups during whole-library organization; unverified files stay put. */
+    private suspend fun verifiedOrganizationCodes(codes: List<String>): Set<String> {
+        val verified = mutableSetOf<String>()
+        var requested = 0
+        val owner = context.owner ?: return emptySet()
+        for (code in codes.distinct()) {
+            if (context.owner != owner) return emptySet()
+            val cached = avbase.known(code)
+            val result = cached ?: if (requested < 20) {
+                requested++
+                avbase.work(code)
+            } else null
+            if (result.hasCast()) verified += code
+        }
+        return verified
     }
 
     private suspend fun lookUpAvbase(codes: List<String>): Boolean {
@@ -356,7 +404,7 @@ class ViewerWork(
         unsortedPaths = loose.associate { it.id to view.pathOf(it.parent).orEmpty() }
         unsortedRows.value = loose
         val known = loadCasts()
-        val performers = { row: CatalogRow -> known[row.hash]?.cast?.map { it.name }?.ifEmpty { null } }
+        val performers = { row: CatalogRow -> processedVideoKey(row.hash)?.let { known[it] }?.cast?.map { it.name }?.ifEmpty { null } }
         if (index == null) {
             fresh = emptyList()
             context.people.grow(local = { it.growingWestern(view, performers) }) { it }
@@ -467,12 +515,17 @@ class ViewerWork(
     }
 
     private suspend fun loadCasts(): Map<String, SavedCast> = castLock.withLock {
-        casts ?: (cacheStore.read(CASTS)?.let { runCatching { JSON.decodeFromString(CAST_TABLE, it) }.getOrNull() }.orEmpty()).also { casts = it }
+        casts ?: normalizeProcessedKeys(cacheStore.read(CASTS)?.let { runCatching { JSON.decodeFromString(CAST_TABLE, it) }.getOrNull() }.orEmpty()) { a, b ->
+            if (a.cast.isNotEmpty() && b.cast.isEmpty()) a else if (b.cast.isNotEmpty() && a.cast.isEmpty()) b else if (a.at >= b.at) a else b
+        }.also { casts = it }
     }
 
     /** 不依赖人物索引和整理规则。手动查时把新文件排在重试的文件前面。 */
     private suspend fun askTpdb(view: CatalogView, index: PeopleIndex?, retryMisses: Boolean = false): TpdbBatch = tpdbTurn.withLock {
+        val owner = context.owner ?: return@withLock TpdbBatch()
         if (!tpdb.ready) return@withLock TpdbBatch()
+        if (!context.processing.refresh(owner)) return@withLock TpdbBatch()
+        context.processing.publish(owner, fingerprints.value.map { (key, value) -> ProcessingRecord("oshash", key, listOf(value)) })
         val known = loadCasts()
         val from = if (retryMisses) null else index?.let { dayBefore(it.updated) }
         val now = context.now()
@@ -480,18 +533,26 @@ class ViewerWork(
             .map { it.first }
             .filter { from == null || it.created.take(10) >= from }
             .filter { row ->
-                val prior = known[row.hash]
+                val key = processedVideoKey(row.hash) ?: return@filter false
+                val prior = known[key]
                 prior == null || (prior.cast.isEmpty() && (retryMisses || !prior.confirmedMiss || now - prior.at > TPDB_RETRY))
             }
-            .sortedWith(compareBy<CatalogRow> { known[it.hash]?.at ?: Long.MIN_VALUE }.thenByDescending { it.created })
-            .distinctBy { it.hash }
+            .sortedWith(compareBy<CatalogRow> { processedVideoKey(it.hash)?.let { key -> known[key]?.at } ?: Long.MIN_VALUE }.thenByDescending { it.created })
+            .distinctBy { processedVideoKey(it.hash) }
             .take(LOOKUPS)
             .toList()
         if (todo.isEmpty()) return@withLock TpdbBatch()
         val prints = mutableMapOf<String, String>()
         for (row in todo) {
             try {
-                fingerprint(row)?.let { prints[row.hash] = it }
+                if (context.owner != owner) return@withLock TpdbBatch()
+                val key = processedVideoKey(row.hash) ?: continue
+                val print = fingerprints.value[key] ?: context.processing.get("oshash", key)?.values?.singleOrNull()
+                    ?: known[key]?.fingerprint?.takeIf { it.isNotBlank() } ?: fingerprint(row)
+                if (print != null) {
+                    if (!fingerprints.changeFor(owner) { it + (key to print) }) return@withLock TpdbBatch()
+                    prints[key] = print
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -499,12 +560,15 @@ class ViewerWork(
             }
         }
         if (prints.isEmpty()) throw TpdbFailure("没能读取待查视频的文件指纹")
-        val found = tpdb.byHash(prints.values.toList())
+        context.processing.publish(owner, prints.map { (key, value) -> ProcessingRecord("oshash", key, listOf(value)) })
+        if (context.owner != owner) return@withLock TpdbBatch()
+        val found = tpdb.byHash(prints.values.distinct())
+        if (context.owner != owner) return@withLock TpdbBatch()
         castLock.withLock {
             val at = context.now()
             val next = casts.orEmpty() + prints.mapValues { (_, print) ->
                 val cast = found[print].orEmpty().map { SavedPerformer(it.name, it.gender, it.image) }
-                SavedCast(at, cast, confirmedMiss = cast.isEmpty())
+                SavedCast(at, cast, confirmedMiss = cast.isEmpty(), fingerprint = print)
             }
             casts = next
             cacheStore.write(CASTS, JSON.encodeToString(CAST_TABLE, next))

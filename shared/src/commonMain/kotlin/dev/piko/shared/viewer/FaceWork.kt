@@ -30,6 +30,9 @@ data class FaceProgress(
     val running: Boolean = false,
     /** 网盘里还没有样脸和模型。 */
     val missing: Boolean = false,
+    val unmatched: Int = 0,
+    val failed: Int = 0,
+    val why: String = "",
 )
 
 /** 手机上选定的样脸。 */
@@ -45,6 +48,8 @@ internal data class SavedFace(
     val sent: Boolean = false,
     /** 没看成：取不到画面。 */
     val failed: Boolean = false,
+    /** 文件 ID → 已提交的人物 ID；旧版 sent 仅表示曾提交过一份，不能代表新的文件 ID。 */
+    val delivered: Map<String, Set<String>> = emptyMap(),
 )
 
 /** 认脸：电脑没认过的新视频在手机上看几张画面，和已知人物的样脸比。 */
@@ -64,6 +69,7 @@ class FaceWork internal constructor(
     val canPickModels: Boolean get() = canRecognise && picker != null
     private val seen = KeptState(context.kept, MapSerializer(String.serializer(), SavedFace.serializer()), emptyMap(), "faces")
     private val looking = Mutex()
+    private val recognising = Mutex()
     private var there: FaceFiles? = null
     private var book: FaceBook? = null
     private var bookName = ""
@@ -82,12 +88,35 @@ class FaceWork internal constructor(
 
     internal suspend fun open(account: String, again: Boolean) {
         samples.open(account)
-        seen.open(account) { known -> if (again) known.filterValues { !it.failed } else known }
+        seen.open(account) { known ->
+            val normalized = normalizeProcessedKeys(known) { a, b ->
+                when {
+                    a.failed != b.failed -> if (a.failed) b else a
+                    else -> if (a.at >= b.at) a else b
+                }
+            }
+            if (again) normalized.filterValues { !it.failed } else normalized
+        }
         faceState.value = FaceProgress()
+        recount()
         there = null
         book = null
         bookName = ""
         lookedAt = 0
+    }
+
+    private fun recount() {
+        val records = seen.value.values
+        faceState.update { it.copy(
+            checked = records.count { r -> !r.failed },
+            found = records.count { r -> !r.failed && r.people.isNotEmpty() },
+            unmatched = records.count { r -> !r.failed && r.people.isEmpty() },
+            failed = records.count { r -> r.failed },
+        ) }
+    }
+
+    internal fun processingRecords(): List<ProcessingRecord> = seen.value.filterValues { !it.failed }.map { (key, result) ->
+        ProcessingRecord("face", key, result.people)
     }
 
     /** 现在就做，不等充电。 */
@@ -99,39 +128,54 @@ class FaceWork internal constructor(
     suspend fun recognise(asked: Boolean = false, most: Int = 5) {
         val kit = kit ?: return
         val tools = context.tools ?: return
-        if (!wantsFaces() || faceState.value.running) return
-        fun go() = wantsFaces() && tools.onWifi && (asked || tools.resting)
-        faceState.update { it.copy(running = true) }
+        val owner = context.owner ?: return
+        if (!wantsFaces() || !recognising.tryLock()) return
+        fun go() = context.owner == owner && wantsFaces() && tools.onWifi && (asked || tools.resting)
+        faceState.update { it.copy(running = true, why = "") }
         try {
-            val owner = context.owner ?: return
+            val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
+            val view = context.catalog.view(owner)
+            if (!context.processing.refresh(owner)) return
+            context.processing.publish(owner, processingRecords())
+            // 已有处理结果的同步不依赖模型或样脸文件。
+            if (go()) tell(index, view, owner)
             val files = files(asked) ?: return
             val book = (book ?: return).withSamples(extraSamples())
-            val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
-            val todo = strangers(index, context.catalog.view(owner), book)
-            faceState.update { it.copy(known = book.people.size, waiting = todo.size, checked = seen.value.size, found = seen.value.count { s -> s.value.people.isNotEmpty() }, missing = false) }
-            if (kit.has(files)) faceState.update { it.copy(model = 100) } else if (go()) if (!fetch(kit, files, ::go)) return
-            if (todo.isEmpty() || !kit.has(files) || !go()) return
+            val todo = strangers(index, view, book)
+            faceState.update { it.copy(known = book.people.size, waiting = todo.size, missing = false) }
+            recount()
+            if (todo.isEmpty() || !go()) return
+            if (kit.has(files)) faceState.update { it.copy(model = 100) } else if (!fetch(kit, files, ::go)) return
+            if (!kit.has(files) || !go()) return
             var reader: FaceReader? = null
             var learned = false
             for (row in todo.take(most)) {
                 if (!go()) break
                 val read = reader ?: kit.open(files).also { reader = it }
                 val found = tools.opened(row.id, { context.link(row.id) }) { url -> tools.peopleIn(url, read, book, ::go) }
-                if (found == null && !go()) break
+                if (!go()) break
                 learned = learned || !found.isNullOrEmpty()
-                seen.change { it + (row.hash to SavedFace(context.now(), found.orEmpty().map { known -> known.id }, failed = found == null)) }
-                faceState.update { it.copy(waiting = it.waiting - 1, checked = seen.value.size, found = seen.value.count { s -> s.value.people.isNotEmpty() }) }
+                val key = processedVideoKey(row.hash) ?: continue
+                if (!seen.changeFor(owner) { it + (key to SavedFace(context.now(), found.orEmpty().map { known -> known.id }.distinct(), failed = found == null)) }) break
+                if (found != null) context.processing.publish(owner, listOf(ProcessingRecord("face", key, found.map { it.id }.distinct())))
+                faceState.update { it.copy(waiting = (it.waiting - 1).coerceAtLeast(0)) }
+                recount()
             }
             if (learned) {
-                tell(index, context.catalog.view(owner))
-                onFound()
+                if (context.owner == owner) {
+                    tell(index, context.catalog.view(owner), owner)
+                    onFound()
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             context.note(e)
+            faceState.update { it.copy(why = context.reason(e)) }
         } finally {
+            recount()
             faceState.update { it.copy(running = false) }
+            recognising.unlock()
         }
     }
 
@@ -187,9 +231,10 @@ class FaceWork internal constructor(
             faceState.update { it.copy(missing = true) }
             return@withLock null
         }
-        if (files.book.name != bookName || book == null) {
+        val revision = "${files.book.id}:${files.book.name}:${files.book.hash}:${files.book.sizeBytes}"
+        if (revision != bookName || book == null) {
             book = FaceBook.parse(context.shelf.read(files.book))
-            bookName = files.book.name
+            bookName = revision
         }
         there = files
         lookedAt = context.now()
@@ -206,24 +251,38 @@ class FaceWork internal constructor(
     internal suspend fun book(): FaceBook? = files(asked = false)?.let { book }?.withSamples(extraSamples())
 
     /** 认出来的：视频指纹 → 人物 id。 */
-    internal fun recognised(hash: String): List<String> = seen.value[hash]?.people.orEmpty()
+    internal fun recognised(hash: String): List<String> {
+        val key = processedVideoKey(hash) ?: return emptyList()
+        return seen.value[key]?.people?.takeIf { it.isNotEmpty() } ?: context.processing.get("face", key)?.values.orEmpty()
+    }
 
     /** 电脑没认过、也不知道是谁的视频，新的在前。看过的不再看，没看成的过几天再试。 */
     private fun strangers(index: PeopleIndex, view: CatalogView, book: FaceBook): List<CatalogRow> {
         val known = fresh().filter { it.people.isNotEmpty() || it.identifiedPeople.isNotEmpty() }.mapTo(HashSet()) { it.row.id }
         return view.videos.filter { (row, path) ->
-            row.hash.length == 40 && row.created.take(10) >= book.since && row.id !in known && index.withVideo(row.id) == null && personOfFolder(path) == null &&
-                seen.value[row.hash].let { it == null || (it.failed && context.now() - it.at > FACE_RETRY) }
-        }.map { it.first }.distinctBy { it.hash }.sortedByDescending { it.created }
+            val key = processedVideoKey(row.hash) ?: return@filter false
+            row.created.take(10) >= book.since && row.id !in known && index.withVideo(row.id) == null && personOfFolder(path) == null &&
+                context.processing.get("face", key) == null && shouldProcessFace(seen.value[key], context.now(), FACE_RETRY)
+        }.map { it.first }.sortedByDescending { it.created }.distinctBy { processedVideoKey(it.hash) }
     }
 
     /** 认出来的告诉电脑，电脑写进索引以后别的设备也看得到。电脑上的程序还不会读就先只在手机上显示。 */
-    private suspend fun tell(index: PeopleIndex, view: CatalogView) {
+    private suspend fun tell(index: PeopleIndex, view: CatalogView, owner: String) {
         if (!index.can(EditKind.FACE)) return
-        for ((row, _) in view.videos.distinctBy { it.first.hash }) {
-            val mine = seen.value[row.hash]?.takeIf { !it.sent && it.people.isNotEmpty() } ?: continue
-            for (person in mine.people) context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.FACE, person = person, video = row.id))
-            seen.change { it + (row.hash to mine.copy(sent = true)) }
+        for ((row, _) in view.videos) {
+            if (context.owner != owner) return
+            val key = processedVideoKey(row.hash) ?: continue
+            val mine = seen.value[key]?.takeIf { !it.failed && it.people.isNotEmpty() } ?: continue
+            // 不覆盖电脑索引里已有的人工或元数据分类。
+            if (index.withVideo(row.id) != null) continue
+            for (person in pendingFacePeople(mine, row.id)) {
+                if (context.owner != owner) return
+                context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.FACE, person = person, video = row.id))
+                if (!seen.changeFor(owner) { records ->
+                    val current = records[key] ?: mine
+                    records + (key to current.copy(sent = true, delivered = current.delivered + (row.id to (current.delivered[row.id].orEmpty() + person))))
+                }) return
+            }
         }
     }
 

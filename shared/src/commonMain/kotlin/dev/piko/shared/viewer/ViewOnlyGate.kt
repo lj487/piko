@@ -184,6 +184,12 @@ class ViewOnlyGate {
         return uploadPermit("index", parentId, name, size, hash, block)
     }
 
+    /** 共享处理记录：只放行内容寻址的小型 JSON 文件。目录由 ProcessingSync 核实。 */
+    internal suspend fun <T> permittingProcessing(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && processingFileName(hash) == name && processedVideoKey(hash) == hash && size in 1..PROCESSING_MAX.toLong())
+        return uploadPermit("processing", parentId, name, size, hash, block)
+    }
+
     /** [block] 里只许往 [parentId] 传指定的插件文件或替换用的临时文件。 */
     suspend fun <T> permittingPlugin(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
         require(parentId.isNotBlank() && (PLUGIN_NAME.matches(name) || PLUGIN_STAGED_NAME.matches(name)) && size in 1..PLUGIN_MAX)

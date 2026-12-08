@@ -15,8 +15,10 @@ class Copy(val row: CatalogRow, val path: String, val subtitles: List<Pair<Catal
 /** 内容一样的几份：留 [keep]，其余移走。 */
 class SameFiles(val keep: Copy, val extra: List<Copy>)
 
-/** 同一集、内容不一样的几份，分不出留哪个。 */
-class SameCode(val code: String, val part: Int, val copies: List<Copy>)
+/** 同一集或整理后待确认的几份，分不出留哪个。 */
+class SameCode(val code: String, val part: Int, val copies: List<Copy>, val organizationGroupId: String? = null) {
+    val key: String get() = organizationGroupId?.let { "organized-$it" } ?: "code-$code-$part"
+}
 
 class DuplicateReport(val same: List<SameFiles>, val unclear: List<SameCode>) {
     val extraBytes: Long get() = same.sumOf { group -> group.extra.sumOf { it.row.size } }
@@ -66,8 +68,34 @@ fun findDuplicates(catalog: CatalogView, rules: ImportRules, infoOf: (String) ->
         }
         0
     }
-    val groups = catalog.videos.filter { it.first.hash.isNotEmpty() && it.first.size > 0 }.groupBy { it.first.hash to it.first.size }.values
-    val same = groups.filter { it.size > 1 }.map { rows -> rows.map { copyOf(it.first, it.second) }.sortedWith(byRank) }.map { SameFiles(it.first(), it.drop(1)) }
+    val groups = catalog.videos.filter { it.first.hash.isNotBlank() && it.first.size > 0 }
+        .groupBy { it.first.hash.uppercase() to it.first.size }.values
+    val exact = groups.filter { it.size > 1 }.map { rows -> rows.map { copyOf(it.first, it.second) }.sortedWith(byRank) }
+        .map { SameFiles(it.first(), it.drop(1)) }
+    val exactIds = exact.flatMapTo(HashSet()) { group -> (listOf(group.keep) + group.extra).map { it.row.id } }
+    // 不把只凭大小的文件算作重复。不同指纹必须有完整且相同的尺寸、大小及至多一秒时长差。
+    // 已有精确重复组独立保留，避免一个文件同时被两个组当作保留项。
+    val metadata = catalog.videos.filter { (row, _) ->
+        row.id !in exactIds && row.hash.isNotBlank() && row.size > 0 &&
+            row.width > 0 && row.height > 0 && row.duration.isFinite() && row.duration > 0
+    }.groupBy { (row, _) ->
+        // Matching technical metadata does not establish that distinct known episodes
+        // are the same content. Keep code/part boundaries even when byte counts match.
+        val code = infoOf(row.name)
+        Triple(row.size, row.width, row.height) to code?.let { it.code to it.part }
+    }.values.flatMap { rows ->
+        val buckets = mutableListOf<MutableList<Pair<CatalogRow, String>>>()
+        for (row in rows.sortedBy { it.first.duration }) {
+            val last = buckets.lastOrNull()
+            if (last == null || row.first.duration - last.first().first.duration > 1.0) buckets += mutableListOf(row)
+            else last += row
+        }
+        buckets.filter { it.size > 1 && it.map { row -> row.first.hash.uppercase() }.distinct().size > 1 }.map { bucket ->
+            val sorted = bucket.map { copyOf(it.first, it.second) }.sortedWith(byRank)
+            SameFiles(sorted.first(), sorted.drop(1))
+        }
+    }
+    val same = exact + metadata
     val gone = same.flatMapTo(HashSet()) { group -> group.extra.map { it.row.id } }
     val coded = catalog.videos.filter { it.first.id !in gone && it.second.startsWith("$JAV_ROOT/") && !it.second.startsWith("$JAV_ROOT/$NO_CENSOR") }
         .mapNotNull { (row, path) -> infoOf(row.name)?.let { Triple(it.code, it.part, row to path) } }

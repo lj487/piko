@@ -2,6 +2,9 @@
 
 package dev.piko.ui.ios
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cast
+import dev.piko.ui.components.SheetAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -357,6 +360,31 @@ internal fun IosVideoPlayerScreen(
                     isLocalPlayback = state.isLocalPlayback,
                     onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                 )
+                val castActions = if (IosDlnaCastBridge.isAvailable && !state.isLocalPlayback &&
+                    state.title.endsWith(".mp4", ignoreCase = true) &&
+                    !dev.piko.shared.data.LocalLocation.isLocal(state.fileId) &&
+                    !dev.piko.shared.data.LeasedFile.isLeased(state.fileId)
+                ) listOf(SheetAction(Icons.Outlined.Cast, tr("DLNA 投屏", "DLNA cast", "DLNA キャスト", "DLNA 전송", "DLNA 投放"), {
+                    val id = state.fileId
+                    val title = state.title
+                    val account = services.driveRepository.currentAccount
+                    val startSeconds = (state.positionMillis / 1000L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                    scope.launch {
+                        val url = services.mediaRepository.fetchDownloadUrl(id).getOrNull()
+                        if (url.isNullOrBlank() || state.fileId != id || services.driveRepository.currentAccount != account) {
+                            snackbarHostState.showSnackbar(tr("无法获取投屏链接", "Cast source unavailable", "キャスト元を取得できません", "전송 소스 없음", "無法取得投放連結"))
+                            return@launch
+                        }
+                        IosDlnaCastBridge.open(url, title, startSeconds, object : IosDlnaCastResult {
+                            override fun started() {
+                                if (state.fileId == id && services.driveRepository.currentAccount == account) state.pause()
+                            }
+                            override fun failed() {
+                                scope.launch { snackbarHostState.showSnackbar(tr("无法打开投屏", "Unable to open casting", "キャストを開始できません", "전송을 열 수 없습니다", "無法開啟投放")) }
+                            }
+                        })
+                    }
+                })) else emptyList()
                 Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
                     // 保持 IosVideoSurface 在视频分支中始终稳定存在，避免进出 PiP 重建导致 AVPlayerLayer 失效
                     IosVideoSurface(
@@ -442,7 +470,7 @@ internal fun IosVideoPlayerScreen(
                         longPressSpeed = longPressSpeed,
                         onLongPressSpeedChange = { spd -> scope.launch { preferences.setPlayerBoostSpeed(spd) } },
                         scrubFrameCache = scrubFrameCache,
-                        fileActions = fileActions,
+                        fileActions = fileActions + castActions,
                         onSwitchToListen = {
                             if (isFullscreen) exitFullscreen()
                             listenMode = true

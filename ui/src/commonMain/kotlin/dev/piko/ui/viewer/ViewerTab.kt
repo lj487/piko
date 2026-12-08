@@ -50,6 +50,7 @@ import dev.piko.shared.i18n.tr
 import dev.piko.shared.viewer.FaceWork
 import dev.piko.shared.viewer.LIBRARY_SCAN_HOURS
 import dev.piko.shared.viewer.LibraryScanPhase
+import dev.piko.shared.viewer.LibraryScanStage
 import dev.piko.shared.viewer.Person
 import dev.piko.shared.viewer.QUALITIES
 import dev.piko.shared.viewer.ViewerData
@@ -263,15 +264,6 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
             ) { advancedOpen = !advancedOpen }
             if (advancedOpen) {
                 WritesRow(choices.writes) { wanted -> data.settings.change { it.copy(writes = wanted) } }
-                if (data.canKeepAlive) {
-                    SettingsSwitchRow(
-                        icon = Icons.Outlined.Bolt,
-                        title = tr("后台继续处理", "Continue in background", "バックグラウンド処理", "백그라운드 처리", "後台繼續處理"),
-                        supporting = tr("离开应用、锁屏以后不让系统挂起，导入、查重、海报接着做：后台一直放没有声音的音频。比较耗电，系统内存紧时照样会关；正在放片子时不用开", "Keeps working after you leave or lock the phone by playing silence. Uses more battery; the system may still close it", "無音を再生して離れても動き続けます。電池を多く使います", "무음을 재생해 앱을 나가도 계속 작동합니다. 배터리를 더 씁니다", "離開應用、鎖定以後不讓系統掛起，匯入、查重、海報接著做：後台一直放沒有聲音的音訊。比較耗電，系統記憶體緊時照樣會關"),
-                        checked = choices.keepAlive,
-                        onCheckedChange = { wanted -> data.settings.change { it.copy(keepAlive = wanted) } },
-                    )
-                }
                 SettingsNavigationRow(
                     icon = Icons.Outlined.DeleteSweep,
                     title = tr("清空观看记录", "Clear watch history", "視聴履歴を消去", "시청 기록 지우기", "清空觀看記錄"),
@@ -513,6 +505,15 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             onClick = { onOpenPane(Screen.Duplicates) },
             trailingIcon = null,
         )
+        if (data.canKeepAlive) {
+            SettingsSwitchRow(
+                icon = Icons.Outlined.Bolt,
+                title = tr("App 后台保持", "Keep app running in background", "バックグラウンドで維持", "앱 백그라운드 유지", "App 後台保持"),
+                supporting = tr("锁屏或切换 App 后尽量继续任务。使用静音音频，较耗电，系统仍可能停止。", "Attempts to continue after locking or switching apps using silent audio. Uses battery; the system may stop it.", "無音再生でロック後も処理を継続します。電池を消費し、OSが停止する場合があります。", "무음 재생으로 잠금 후에도 작업을 계속합니다. 배터리를 사용하며 시스템이 중지할 수 있습니다.", "鎖定或切換 App 後盡量繼續任務。使用靜音音訊，較耗電，系統仍可能停止。"),
+                checked = choices.keepAlive,
+                onCheckedChange = { wanted -> data.settings.change { it.copy(keepAlive = wanted) } },
+            )
+        }
         LibraryScanRow(data, choices.libraryScanHours)
         PeopleIndexRow(data, work, choices.autoPeopleIndex)
     }
@@ -678,15 +679,28 @@ private fun LibraryScanRow(data: ViewerData, hours: Int) {
     } else {
         tr("每 $value 小时", "Every $value hours", "$value 時間ごと", "$value 시간마다", "每 $value 小時")
     }
+    val stage = when (state.stage) {
+        LibraryScanStage.READ_INDEX -> tr("读取人物索引", "Reading people index", "人物索引を読込中", "인물 색인 읽는 중", "讀取人物索引")
+        LibraryScanStage.SYNC_DIRECTORY -> tr("同步网盘目录", "Syncing drive directory", "ドライブ一覧を同期中", "드라이브 목록 동기화", "同步網盤目錄")
+        LibraryScanStage.CLASSIFY -> tr("分析片库", "Analyzing library", "ライブラリを分析中", "라이브러리 분석 중", "分析片庫")
+        LibraryScanStage.LOOKUP -> tr("核对分类信息", "Checking categories", "分類情報を確認中", "분류 정보 확인 중", "核對分類資訊")
+        LibraryScanStage.WRITE_INDEX -> tr("保存人物索引", "Saving people index", "人物索引を保存中", "인물 색인 저장 중", "儲存人物索引")
+    }
     val status = when (state.phase) {
         LibraryScanPhase.IDLE -> interval(hours)
-        LibraryScanPhase.RUNNING -> tr("正在扫描…", "Scanning…", "スキャン中…", "스캔 중…", "正在掃描…")
+        LibraryScanPhase.RUNNING -> "$stage (${state.stage.ordinal + 1}/${state.stageTotal})"
         LibraryScanPhase.WAITING_DIRECTORY -> tr("等待网盘目录同步完成", "Waiting for the drive index", "フォルダー一覧の同期を待機中", "드라이브 목록 동기화 대기 중", "等待網盤目錄同步完成")
         LibraryScanPhase.WAITING_INDEX -> tr("等待人物索引", "Waiting for the people index", "人物インデックスを待機中", "인물 인덱스 대기 중", "等待人物索引")
         LibraryScanPhase.COMPLETED -> tr("扫描完成", "Scan complete", "スキャン完了", "스캔 완료", "掃描完成")
         LibraryScanPhase.FAILED -> tr("扫描未完成", "Scan did not complete", "スキャン未完了", "스캔 미완료", "掃描未完成")
     }
     SettingsNavigationRow(icon = Icons.Outlined.FolderOpen, title = title, supporting = status, onClick = { open = true })
+    if (state.phase == LibraryScanPhase.RUNNING && !open) {
+        LinearProgressIndicator(
+            progress = { state.completedStages.toFloat() / state.stageTotal },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
     if (open) {
         val last = state.lastSuccess?.let { millis ->
             val time = kotlin.time.Instant.fromEpochMilliseconds(millis).toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
@@ -698,6 +712,16 @@ private fun LibraryScanRow(data: ViewerData, hours: Int) {
             text = {
                 Column {
                     if (state.phase != LibraryScanPhase.IDLE) Text(status)
+                    if (state.phase == LibraryScanPhase.RUNNING) {
+                        LinearProgressIndicator(
+                            progress = { state.completedStages.toFloat() / state.stageTotal },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(tr("进度按已完成阶段计算", "Progress counts completed stages", "完了した段階の進捗", "완료된 단계 기준 진행률", "進度按已完成階段計算"), style = MaterialTheme.typography.bodySmall)
+                    }
+                    state.videoCount?.let { count ->
+                        Text(tr("扫描范围：$count 个视频", "Scan scope: $count videos", "対象：$count 本の動画", "스캔 범위: $count개 영상", "掃描範圍：$count 個影片"))
+                    }
                     if (last != null) Text(tr("上次成功 $last", "Last successful scan $last", "前回の成功 $last", "최근 성공 $last", "上次成功 $last"))
                     Text(tr("后台扫描由 iOS 在到期后安排", "iOS schedules background scans after they are due", "予定時刻以降に iOS が実行します", "예정 시간 이후 iOS가 실행합니다", "到期後由 iOS 安排後台掃描"))
                     LIBRARY_SCAN_HOURS.forEach { each ->

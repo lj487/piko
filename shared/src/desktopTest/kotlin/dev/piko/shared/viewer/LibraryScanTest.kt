@@ -104,6 +104,34 @@ class LibraryScanTest {
     }
 
     @Test
+    fun `scan reports completed stages and resets counters for the next run`() = runBlocking {
+        val scan = LibraryScan(store) { time }
+        scan.open("A")
+        scan.run("A", 0, manual = true, writeIndex = true) {
+            assertEquals(0, scan.flow.value.completedStages)
+            scan.report("A", LibraryScanStage.SYNC_DIRECTORY)
+            scan.report("A", LibraryScanStage.CLASSIFY, 42)
+            assertEquals(2, scan.flow.value.completedStages)
+            assertEquals(42, scan.flow.value.videoCount)
+            scan.report("B", LibraryScanStage.WRITE_INDEX)
+            scan.report("A", LibraryScanStage.READ_INDEX)
+            assertEquals(LibraryScanStage.CLASSIFY, scan.flow.value.stage)
+            scan.report("A", LibraryScanStage.WRITE_INDEX)
+            assertEquals(4, scan.flow.value.completedStages)
+            LibraryScanPhase.COMPLETED
+        }
+        assertEquals(5, scan.flow.value.completedStages)
+        scan.run("A", 0, manual = true) {
+            assertNull(scan.flow.value.videoCount)
+            assertEquals(4, scan.flow.value.stageTotal)
+            scan.report("A", LibraryScanStage.WRITE_INDEX)
+            assertEquals(LibraryScanStage.READ_INDEX, scan.flow.value.stage)
+            LibraryScanPhase.WAITING_DIRECTORY
+        }
+        assertEquals(LibraryScanPhase.WAITING_DIRECTORY, scan.flow.value.phase)
+    }
+
+    @Test
     fun `a second scan cannot overlap or update a different account status`() = runBlocking {
         withTimeout(5_000) {
             val scan = LibraryScan(store) { time }

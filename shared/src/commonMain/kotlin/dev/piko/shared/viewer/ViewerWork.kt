@@ -252,22 +252,26 @@ class ViewerWork(
 
     // ---- 新视频进人物 ----
 
-    internal suspend fun scanCompleteTree(owner: String, generateIndex: Boolean = false, forceIndex: Boolean = false): LibraryScanPhase = turn.withLock {
+    internal suspend fun scanCompleteTree(owner: String, generateIndex: Boolean = false, forceIndex: Boolean = false, report: (LibraryScanStage, Int?) -> Unit = { _, _ -> }): LibraryScanPhase = turn.withLock {
         if (context.owner != owner || account != owner) return@withLock LibraryScanPhase.FAILED
         val formal = indexedPeople()
         val index = formal ?: if (generateIndex) PeopleIndex(emptyList(), updated = "19700102-000000")
             else return@withLock LibraryScanPhase.WAITING_INDEX
+        report(LibraryScanStage.SYNC_DIRECTORY, null)
         val view = catalog.completeTreeView(owner) ?: return@withLock LibraryScanPhase.WAITING_DIRECTORY
         if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
+        report(LibraryScanStage.CLASSIFY, view.videos.size)
         val rules = peopleRules(index) ?: if (generateIndex) context.bookOf(organizationRules) else null
         if (generateIndex) indexProgress.value = IndexProgress("正在汇总扫描结果", 1, running = true)
         try {
             var generated = show(index, view, rules)
+            report(LibraryScanStage.LOOKUP, null)
             if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules) + unknownCodes(fresh, rules))) {
                 if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
                 generated = show(index, view, rules)
             }
             if (generateIndex && generated != null && context.owner == owner) {
+                report(LibraryScanStage.WRITE_INDEX, null)
                 val subtitleCopies = Copies(view)
                 val current = if (view.videos.isEmpty()) generated else generated.changed(
                     files = view.videos.associate { (row, _) -> row.id to IndexedVideo(row.name, row.size, row.created, row.hash) },

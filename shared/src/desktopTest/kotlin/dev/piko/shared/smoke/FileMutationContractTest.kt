@@ -180,7 +180,11 @@ class FileMutationContractTest {
         assertEquals(2, f1.server.count("POST /drive/v1/files:batchTrash"))
         assertEquals(1, f1.repo.changes.state.value.available.size)
         assertFalse(f1.drive.isSelectionMode)
-        assertTrue(f1.drive.undoLast())
+        val f1Inverse = assertIs<DriveChangeJournal.Change.Trash>(f1.repo.changes.state.value.available.single())
+        assertEquals(1000, f1Inverse.ids.size)
+        assertTrue(f1.drive.fileActions.session.mutations.active.value.isEmpty(), "undo published before mutation settled")
+        assertEquals(ActionAvailability.Available, f1.drive.fileActions.undoAvailability(f1Inverse))
+        assertIs<FileCommandResult.Accepted>(f1.drive.fileActions.undo(f1Inverse.id))
         awaitUntil("single undo restores the selection") { f1.nodes.none { it.trashed } && f1.drive.displayedFiles.size == 1001 }
 
         val calls = AtomicInteger()
@@ -191,7 +195,11 @@ class FileMutationContractTest {
         awaitUntil("successful subset has an inverse") { (f2.repo.changes.latest.value as? DriveChangeJournal.Change.Trash)?.ids?.size == 500 }
         awaitUntil("rejected subset is visible again") { f2.drive.displayedFiles.size == 501 }
         assertEquals(500, f2.nodes.count { it.trashed })
-        assertTrue(f2.drive.undoLast())
+        val f2Inverse = assertIs<DriveChangeJournal.Change.Trash>(f2.repo.changes.state.value.available.single())
+        assertEquals(500, f2Inverse.ids.size)
+        assertTrue(f2.drive.fileActions.session.mutations.active.value.isEmpty(), "undo published before mutation settled")
+        assertEquals(ActionAvailability.Available, f2.drive.fileActions.undoAvailability(f2Inverse))
+        assertIs<FileCommandResult.Accepted>(f2.drive.fileActions.undo(f2Inverse.id))
         awaitUntil("undo affects only committed files") { f2.nodes.none { it.trashed } && f2.drive.displayedFiles.size == 1001 }
     }
 

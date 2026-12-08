@@ -159,7 +159,8 @@ class ViewerData(
         val owner = drive.account
         open(owner)
         if (client()?.account != owner) return
-        scan.run(owner, settings.flow.value.libraryScanHours, manual) {
+        val buildIndex = generate || settings.flow.value.autoPeopleIndex
+        scan.run(owner, settings.flow.value.libraryScanHours, manual, writeIndex = buildIndex) {
             val driveRepository = repository()
             people.open(owner, force = true) { known ->
                 if (driveRepository.currentAccount != owner) error("Scan account changed")
@@ -168,12 +169,11 @@ class ViewerData(
                 loaded
             }
             val problem = people.state.value.problem
-            val buildIndex = generate || settings.flow.value.autoPeopleIndex
             when {
                 problem == LoadProblem.NEWER_INDEX -> LibraryScanPhase.WAITING_INDEX
                 !buildIndex && (problem == LoadProblem.NO_INDEX || problem == LoadProblem.BAD_INDEX) -> LibraryScanPhase.WAITING_INDEX
                 problem != null && problem != LoadProblem.NO_INDEX && problem != LoadProblem.BAD_INDEX -> LibraryScanPhase.FAILED
-                else -> work.scanCompleteTree(owner, buildIndex, forceIndex = generate)
+                else -> work.scanCompleteTree(owner, buildIndex, forceIndex = generate) { stage, count -> scan.report(owner, stage, count) }
             }
         }
     }

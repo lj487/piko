@@ -41,6 +41,7 @@ import dev.piko.shared.data.LocalLocation
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.data.isImportPreview
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.plugins.ReadOnlyPlugin
 import dev.piko.shared.presentation.localizedName
 import dev.piko.shared.state.DriveListItem
 import dev.piko.shared.state.DuplicateKeepRule
@@ -101,6 +102,7 @@ internal fun DriveScreenContent(
     val activeFolder = snapshot.activeFolder
     val activeFolderId = activeFolder.id
     val displayedFiles = snapshot.displayedFiles
+    var pluginEntries by remember(state, activeFolderId, driveRepo.currentAccount) { mutableStateOf<List<ReadOnlyPlugin.Entry>?>(null) }
     val libraryView = state.libraryView
     val inTrash = libraryView == DriveLibrary.TRASH
     val inDuplicates = libraryView == DriveLibrary.DUPLICATES
@@ -826,11 +828,19 @@ internal fun DriveScreenContent(
         selectionActionsOf = { files ->
             buildSelectionSheetActions(state, files, actionIntents) {
                 showProperties(files, PanelAnchor.Centered)
-            }
+            } + if (!inTrash && !inDuplicates && files.isNotEmpty() &&
+                files.size <= ReadOnlyPlugin.MAX_FILES && files.none { it.isFolder }
+            ) listOf(SheetAction(Icons.Outlined.Checklist, tr("只读插件预览", "Read-only plugin preview", "読み取り専用プラグイン", "읽기 전용 플러그인", "唯讀外掛預覽"), {
+                pluginEntries = files.map { ReadOnlyPlugin.Entry(it.name, it.size.toLongOrNull() ?: 0L) }
+                events.onDismissSheet()
+            })) else emptyList()
         },
         onCopySource = events.onCopySource,
         onUpdateFolderStack = navigation::updateFolderStack,
         onOpenFromMap = ::openFromMap,
         onDismissSheet = events.onDismissSheet,
     )
+    pluginEntries?.let { entries ->
+        ReadOnlyPluginPreviewDialog(entries) { pluginEntries = null }
+    }
 }

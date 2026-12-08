@@ -15,8 +15,10 @@ class Copy(val row: CatalogRow, val path: String, val subtitles: List<Pair<Catal
 /** 内容一样的几份：留 [keep]，其余移走。 */
 class SameFiles(val keep: Copy, val extra: List<Copy>)
 
-/** 同一集、内容不一样的几份，分不出留哪个。 */
-class SameCode(val code: String, val part: Int, val copies: List<Copy>)
+/** 同一集或整理后待确认的几份，分不出留哪个。 */
+class SameCode(val code: String, val part: Int, val copies: List<Copy>, val organizationGroupId: String? = null) {
+    val key: String get() = organizationGroupId?.let { "organized-$it" } ?: "code-$code-$part"
+}
 
 class DuplicateReport(val same: List<SameFiles>, val unclear: List<SameCode>) {
     val extraBytes: Long get() = same.sumOf { group -> group.extra.sumOf { it.row.size } }

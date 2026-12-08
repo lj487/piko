@@ -20,13 +20,15 @@ final class PikoVlcFactory: NSObject, IosVlcFactory {
 
 @MainActor
 private final class PikoVlcEngine: NSObject, IosVlcEngine {
-    let surface = UIView()
+    let surface: UIView
     private let engine: VlcPlayback
 
     init(url: URL) {
-        surface.backgroundColor = .black
-        surface.isUserInteractionEnabled = false
-        engine = VlcPlayback(url: url, surface: surface, options: ["--network-caching=1500"])
+        let drawable = UIView()
+        drawable.backgroundColor = .black
+        drawable.isUserInteractionEnabled = false
+        surface = drawable
+        engine = VlcPlayback(url: url, surface: drawable, options: ["--network-caching=1500"])
         super.init()
     }
 

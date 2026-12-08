@@ -602,6 +602,7 @@ internal class IosPlaybackBackend(
                     if (vlcDeadline != null) {
                         vlcDeadline = null
                         isSeeking = false
+                        feedback.restarted(feedback.generation)
                         engine.speed(currentSpeed)
                         engine.volume(currentVolume)
                         if (!desiredPlaying) engine.pause()
@@ -633,7 +634,7 @@ internal class IosPlaybackBackend(
 
     private fun handleItemFailure(error: NSError?) {
         if (!failureEmitted && error != null && isIosVlcFallbackError(error.domain, error.code) &&
-            startVlc(openTicket, if (readyEmitted) positionMillis else pendingStartMillis)) return
+            startVlc(openTicket, positionMillis.coerceAtLeast(0L))) return
         failureEmitted = true
         isLoadingItem = false
         isBuffering = false

@@ -45,6 +45,8 @@ internal data class SavedFace(
     val sent: Boolean = false,
     /** 没看成：取不到画面。 */
     val failed: Boolean = false,
+    /** 文件 ID → 已提交的人物 ID；旧版 sent 仅表示曾提交过一份，不能代表新的文件 ID。 */
+    val delivered: Map<String, Set<String>> = emptyMap(),
 )
 
 /** 认脸：电脑没认过的新视频在手机上看几张画面，和已知人物的样脸比。 */
@@ -83,7 +85,15 @@ class FaceWork internal constructor(
 
     internal suspend fun open(account: String, again: Boolean) {
         samples.open(account)
-        seen.open(account) { known -> if (again) known.filterValues { !it.failed } else known }
+        seen.open(account) { known ->
+            val normalized = normalizeProcessedKeys(known) { a, b ->
+                when {
+                    a.failed != b.failed -> if (a.failed) b else a
+                    else -> if (a.at >= b.at) a else b
+                }
+            }
+            if (again) normalized.filterValues { !it.failed } else normalized
+        }
         faceState.value = FaceProgress()
         there = null
         book = null
@@ -105,15 +115,17 @@ class FaceWork internal constructor(
         fun go() = context.owner == owner && wantsFaces() && tools.onWifi && (asked || tools.resting)
         faceState.update { it.copy(running = true) }
         try {
+            val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
+            val view = context.catalog.view(owner)
+            // 已有处理结果的同步不依赖模型或样脸文件。
+            if (go()) tell(index, view, owner)
             val files = files(asked) ?: return
             val book = (book ?: return).withSamples(extraSamples())
-            val index = context.people.state.value.plain?.takeIf { !it.fromFolders } ?: return
-            val todo = strangers(index, context.catalog.view(owner), book)
+            val todo = strangers(index, view, book)
             faceState.update { it.copy(known = book.people.size, waiting = todo.size, checked = seen.value.size, found = seen.value.count { s -> s.value.people.isNotEmpty() }, missing = false) }
-            if (kit.has(files)) faceState.update { it.copy(model = 100) } else if (go()) if (!fetch(kit, files, ::go)) return
-            // 重发上次未同步的结果，不必为此再次抽帧或加载模型。
-            if (go()) tell(index, context.catalog.view(owner), owner)
-            if (todo.isEmpty() || !kit.has(files) || !go()) return
+            if (todo.isEmpty() || !go()) return
+            if (kit.has(files)) faceState.update { it.copy(model = 100) } else if (!fetch(kit, files, ::go)) return
+            if (!kit.has(files) || !go()) return
             var reader: FaceReader? = null
             var learned = false
             for (row in todo.take(most)) {
@@ -122,7 +134,8 @@ class FaceWork internal constructor(
                 val found = tools.opened(row.id, { context.link(row.id) }) { url -> tools.peopleIn(url, read, book, ::go) }
                 if (!go()) break
                 learned = learned || !found.isNullOrEmpty()
-                seen.change { it + (row.hash to SavedFace(context.now(), found.orEmpty().map { known -> known.id }, failed = found == null)) }
+                val key = processedVideoKey(row.hash) ?: continue
+                if (!seen.changeFor(owner) { it + (key to SavedFace(context.now(), found.orEmpty().map { known -> known.id }.distinct(), failed = found == null)) }) break
                 faceState.update { it.copy(waiting = it.waiting - 1, checked = seen.value.size, found = seen.value.count { s -> s.value.people.isNotEmpty() }) }
             }
             if (learned) {
@@ -213,29 +226,35 @@ class FaceWork internal constructor(
     internal suspend fun book(): FaceBook? = files(asked = false)?.let { book }?.withSamples(extraSamples())
 
     /** 认出来的：视频指纹 → 人物 id。 */
-    internal fun recognised(hash: String): List<String> = seen.value[hash]?.people.orEmpty()
+    internal fun recognised(hash: String): List<String> = processedVideoKey(hash)?.let { seen.value[it] }?.people.orEmpty()
 
     /** 电脑没认过、也不知道是谁的视频，新的在前。看过的不再看，没看成的过几天再试。 */
     private fun strangers(index: PeopleIndex, view: CatalogView, book: FaceBook): List<CatalogRow> {
         val known = fresh().filter { it.people.isNotEmpty() || it.identifiedPeople.isNotEmpty() }.mapTo(HashSet()) { it.row.id }
         return view.videos.filter { (row, path) ->
-            row.hash.length == 40 && row.created.take(10) >= book.since && row.id !in known && index.withVideo(row.id) == null && personOfFolder(path) == null &&
-                seen.value[row.hash].let { it == null || (it.failed && context.now() - it.at > FACE_RETRY) }
-        }.map { it.first }.distinctBy { it.hash }.sortedByDescending { it.created }
+            val key = processedVideoKey(row.hash) ?: return@filter false
+            row.created.take(10) >= book.since && row.id !in known && index.withVideo(row.id) == null && personOfFolder(path) == null &&
+                shouldProcessFace(seen.value[key], context.now(), FACE_RETRY)
+        }.map { it.first }.sortedByDescending { it.created }.distinctBy { processedVideoKey(it.hash) }
     }
 
     /** 认出来的告诉电脑，电脑写进索引以后别的设备也看得到。电脑上的程序还不会读就先只在手机上显示。 */
     private suspend fun tell(index: PeopleIndex, view: CatalogView, owner: String) {
         if (!index.can(EditKind.FACE)) return
-        for ((row, _) in view.videos.distinctBy { it.first.hash }) {
+        for ((row, _) in view.videos) {
             if (context.owner != owner) return
-            val mine = seen.value[row.hash]?.takeIf { !it.sent && it.people.isNotEmpty() } ?: continue
-            for (person in mine.people) {
+            val key = processedVideoKey(row.hash) ?: continue
+            val mine = seen.value[key]?.takeIf { !it.failed && it.people.isNotEmpty() } ?: continue
+            // 不覆盖电脑索引里已有的人工或元数据分类。
+            if (index.withVideo(row.id) != null) continue
+            for (person in pendingFacePeople(mine, row.id)) {
                 if (context.owner != owner) return
                 context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.FACE, person = person, video = row.id))
+                if (!seen.changeFor(owner) { records ->
+                    val current = records[key] ?: mine
+                    records + (key to current.copy(sent = true, delivered = current.delivered + (row.id to (current.delivered[row.id].orEmpty() + person))))
+                }) return
             }
-            if (context.owner != owner) return
-            seen.change { it + (row.hash to mine.copy(sent = true)) }
         }
     }
 

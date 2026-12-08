@@ -25,6 +25,7 @@ import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 import kotlin.time.TimeSource
 import kotlinx.serialization.Serializable
+import kotlin.io.encoding.Base64
 
 /** 海报、大头照做到哪了。 */
 data class PictureProgress(val waiting: Int = 0, val made: Int = 0, val failed: Int = 0, val running: Boolean = false, val why: String = "")
@@ -41,6 +42,10 @@ private data class SavedPictures(
     val later: Map<String, Long> = emptyMap(),
     /** 2：1.2 起换了打开视频的办法，以前没做成的都再试。 */
     val version: Int = 1,
+    /** 已生成、尚未完成上传的图片指纹。图片字节另存，避免每次重试重新抽帧。 */
+    val staged: Map<String, String> = emptyMap(),
+    /** 已上传、尚未同步索引的图片；重试只提交索引。 */
+    val unsent: Map<String, String> = emptyMap(),
 )
 
 /** 海报和大头照：电脑还没做的手机做，传到 `/_片库/封面`；自己挑大头照也在这里。 */
@@ -78,7 +83,8 @@ class PictureWork internal constructor(
         var old = false
         saved.open(account) {
             old = it.version < SAVED_VERSION
-            if (old) it.copy(later = emptyMap(), version = SAVED_VERSION) else it
+            val migrated = it.copy(posters = normalizeProcessedKeys(it.posters) { a, _ -> a })
+            if (old) migrated.copy(later = emptyMap(), version = SAVED_VERSION) else migrated
         }
         pictureState.value = PictureProgress()
         localState.value = saved.value.chosen.values.mapNotNull { hash -> context.kept.pathOf(headKey(hash))?.let { hash to it } }.toMap()
@@ -91,8 +97,9 @@ class PictureWork internal constructor(
             saved.change { it.copy(chosen = it.chosen.filter { (id, hash) -> index.person(id)?.avatarHash != hash }) }
         }
         val now = saved.value
-        val byHash = view.videos.filter { it.first.hash in now.posters }.associate { it.first.id to now.posters.getValue(it.first.hash) } +
-            reuseIndexedPosters(index, view)
+        val byHash = view.videos.mapNotNull { (row, _) ->
+            processedVideoKey(row.hash)?.let { now.posters[it] }?.let { row.id to it }
+        }.toMap() + reuseIndexedPosters(index, view)
         return { plain -> plain.decorated(byHash, now.heads, now.chosen) }
     }
 
@@ -111,6 +118,8 @@ class PictureWork internal constructor(
         var madeThisRound = false
         pictureState.update { it.copy(running = true, why = "") }
         try {
+            // 先补发已上传的记录，再续传已生成的图片；成功的任务不再读视频。
+            madeThisRound = resumePictures(owner)
             val todo = wanted(tools)
             pictureState.update { it.copy(waiting = todo.size) }
             if (context.owner != owner || !tools.onWifi || todo.isEmpty()) return
@@ -123,7 +132,9 @@ class PictureWork internal constructor(
                     val bytes = task.make()
                     if (context.owner != owner) break
                     if (!tools.onWifi || (!asked && !tools.resting)) break
-                    if (bytes != null && bytes.size in HEAD_BYTES) upload(task.key, bytes) else why = if (bytes == null) "取不到画面" else "图的大小不对"
+                    if (bytes != null && bytes.size in HEAD_BYTES) {
+                        stageAndUpload(owner, task.key, bytes)
+                    } else why = if (bytes == null) "取不到画面" else "图的大小不对"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: ViewOnlyException) {
@@ -138,7 +149,9 @@ class PictureWork internal constructor(
                 if (context.owner != owner) break
                 val ok = why.isEmpty()
                 madeThisRound = madeThisRound || ok
-                if (!ok) saved.change { it.copy(later = it.later + (task.key to context.now() / 1000 + PICTURE_RETRY)) }
+                if (!ok && task.key !in saved.value.staged && task.key !in saved.value.unsent) {
+                    saved.changeFor(owner) { it.copy(later = it.later + (task.key to context.now() / 1000 + PICTURE_RETRY)) }
+                }
                 done++
                 pictureState.update { it.copy(waiting = todo.size - done, made = it.made + if (ok) 1 else 0, failed = it.failed + if (ok) 0 else 1, why = why.ifEmpty { it.why }) }
             }
@@ -162,14 +175,18 @@ class PictureWork internal constructor(
         val rules = context.bookOf(context.rules() ?: return emptyList())
         val time = context.now() / 1000
         val known = saved.value
-        fun due(key: String) = (known.later[key] ?: 0) < time
+        fun due(key: String) = key !in known.staged && key !in known.unsent && (known.later[key] ?: 0) < time
         val view = context.catalog.view(owner)
         val from = dayBefore(index.updated) ?: return emptyList()
         val reused = reuseIndexedPosters(index, view)
         val posters = view.videos
-            .filter { (row, _) -> row.hash.length == 40 && row.id !in index.posters && row.id !in reused && row.hash !in known.posters && due(row.hash) && row.created.take(10) >= from && !isTall(row.width, row.height) }
-            .distinctBy { it.first.hash }.sortedByDescending { it.first.created }
-            .map { (row, path) -> PictureTask(row.hash) { posterFor(tools, rules, row, path) } }
+            .filter { (row, _) ->
+                val key = processedVideoKey(row.hash) ?: return@filter false
+                row.id !in index.posters && row.id !in reused && key !in known.posters && due(key) &&
+                    row.created.take(10) >= from && !isTall(row.width, row.height)
+            }
+            .sortedByDescending { it.first.created }.distinctBy { processedVideoKey(it.first.hash) }
+            .mapNotNull { (row, path) -> processedVideoKey(row.hash)?.let { key -> PictureTask(key) { posterFor(tools, rules, row, path) } } }
         val named = fresh().flatMap { video ->
             video.people.map { Triple(personIdOf(it), it, false) to video } +
                 video.identifiedPeople.map { Triple(it.id, it.name, true) to video }
@@ -372,12 +389,57 @@ class PictureWork internal constructor(
         }
     }
 
-    /** 传到 `/_片库/封面`，再告诉电脑一声。 */
-    private suspend fun upload(key: String, bytes: ByteArray) {
+    private fun stagedKey(owner: String, key: String) = "picture-stage-${accountKey(owner)}-$key.b64"
+
+    /** 先落盘，后上传；即使应用退出或上传失败，下次也直接读取同一张图片。 */
+    private suspend fun stageAndUpload(owner: String, key: String, bytes: ByteArray) {
+        if (context.owner != owner) return
         val hash = gcidOf(bytes)
+        context.kept.write(stagedKey(owner, key), Base64.encode(bytes))
+        if (!saved.changeFor(owner) { it.copy(staged = it.staged + (key to hash)) }) return
+        uploadStaged(owner, key, hash, bytes)
+    }
+
+    private suspend fun uploadStaged(owner: String, key: String, hash: String, bytes: ByteArray) {
+        if (context.owner != owner) return
         put(if (key.startsWith("p")) HEADS_FOLDER else key.take(2), "$key.jpg", bytes, hash)
-        saved.change { if (key.startsWith("p")) it.copy(heads = it.heads + (key to hash)) else it.copy(posters = it.posters + (key to hash)) }
+        if (!saved.changeFor(owner) {
+            val updated = if (key.startsWith("p")) it.copy(heads = it.heads + (key to hash)) else it.copy(posters = it.posters + (key to hash))
+            updated.copy(staged = updated.staged - key, unsent = updated.unsent + (key to hash), later = updated.later - key)
+        }) return
+        context.kept.delete(stagedKey(owner, key))
+        syncPicture(owner, key, hash)
+    }
+
+    private suspend fun syncPicture(owner: String, key: String, hash: String) {
+        if (context.owner != owner) return
         context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.PICTURE, person = key, video = hash))
+        saved.changeFor(owner) { it.copy(unsent = it.unsent - key) }
+    }
+
+    private suspend fun resumePictures(owner: String): Boolean {
+        var changed = false
+        suspend fun attempt(block: suspend () -> Unit) {
+            try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
+        }
+        for ((key, hash) in saved.value.unsent.entries.take(20)) {
+            if (context.owner != owner || context.tools?.onWifi != true) return changed
+            attempt { syncPicture(owner, key, hash); changed = true }
+        }
+        for ((key, hash) in saved.value.staged.entries.take(20)) {
+            if (context.owner != owner || context.tools?.onWifi != true) return changed
+            attempt {
+                val bytes = context.kept.read(stagedKey(owner, key))?.let { runCatching { Base64.decode(it) }.getOrNull() }
+                if (bytes == null || bytes.size !in HEAD_BYTES || gcidOf(bytes) != hash) {
+                    // 缓存被系统清掉或损坏才允许重新生成。
+                    saved.changeFor(owner) { it.copy(staged = it.staged - key) }
+                } else {
+                    uploadStaged(owner, key, hash, bytes)
+                    changed = true
+                }
+            }
+        }
+        return changed
     }
 
     /** 传到 `/_片库/封面/<[folder]>`；已经有一样的就不传。 */

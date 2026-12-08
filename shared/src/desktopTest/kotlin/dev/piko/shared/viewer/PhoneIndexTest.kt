@@ -99,6 +99,67 @@ class PhoneIndexTest {
     }
 
     @Test
+    fun `same name review blocks upload and persists keep separate decisions`() {
+        val first = Person("one", "樱泽", videoIds = listOf("v1"), also = listOf("桜沢"), sourceIds = setOf("avbase:71"))
+        val second = Person("two", "樱泽", videoIds = listOf("v2"), also = listOf("桜澤"), sourceIds = setOf("avbase:72"))
+        val index = PeopleIndex(listOf(first, second), files = mapOf(
+            "v1" to IndexedVideo("a.mp4", 10, "", "H1"), "v2" to IndexedVideo("b.mp4", 20, "", "H2")))
+        val source = PhoneIndexBase(null, null, null, null)
+        val draft = makePhoneIndexDraft(1, "owner", source, index, "dir")
+        val conflict = draft.preview.conflicts.single()
+        assertTrue(conflict.differentSources)
+        assertFalse(conflict.sameSource)
+        assertFailsWith<ImportProblem> { requireCurrentIndexDraft(draft, "owner", source, "dir") }
+        val separate = reviewPhoneIndexDraft(draft, 2, conflict.id, null)
+        assertTrue(separate.preview.conflicts.isEmpty())
+        requireCurrentIndexDraft(separate, "owner", source, "dir")
+        val nextSource = PhoneIndexBase("folder", "file", "people-20261201-100000-phone.json", separate.text)
+        val next = makePhoneIndexDraft(3, "owner", nextSource, index, "dir")
+        assertTrue(next.preview.conflicts.isEmpty())
+        val changed = index.changed(people = listOf(first, second.changed(sourceIds = setOf("avbase:73"))))
+        assertEquals(1, makePhoneIndexDraft(4, "owner", nextSource, changed, "dir").preview.conflicts.size)
+    }
+
+    @Test
+    fun `review shows shared alias and historical ownership without merging on a shared video`() {
+        val first = Person("one", "甲", videoIds = listOf("v1"), also = listOf("原名"))
+        val second = Person("two", "乙", videoIds = listOf("v1", "v2"), also = listOf("原名"))
+        val files = mapOf("v1" to IndexedVideo("a.mp4", 10, "", "H1"), "v2" to IndexedVideo("b.mp4", 20, "", "H2"))
+        val old = PeopleIndex(listOf(first), files = files)
+        val base = PhoneIndexBase("folder", "file", "people-20261201-100000.json",
+            phoneIndexText(old, "{}", "20261201-100000"))
+        val current = PeopleIndex(listOf(first, second), files = files)
+        val draft = makePhoneIndexDraft(1, "owner", base, current, "dir")
+        val conflict = draft.preview.conflicts.single()
+        assertEquals(listOf("原名"), conflict.sharedSpellings)
+        assertEquals(1, conflict.sharedVideos)
+        assertEquals(1, conflict.historicalOverlap)
+        assertEquals(2, assertNotNull(parsePeopleIndex(draft.text)).people.size)
+        assertFailsWith<ImportProblem> { requireCurrentIndexDraft(draft, "owner", base, "dir") }
+    }
+
+    @Test
+    fun `manual merge keeps the selected ID and combines video and source records`() {
+        val first = Person("one", "樱泽", avatarHash = "A1", videoIds = listOf("v1"), also = listOf("桜沢"), sourceIds = setOf("avbase:71"))
+        val second = Person("two", "樱泽", videoIds = listOf("v2"), also = listOf("桜澤"), sourceIds = setOf("avbase:72"))
+        val index = PeopleIndex(listOf(first, second), files = mapOf(
+            "v1" to IndexedVideo("a.mp4", 10, "", "H1"), "v2" to IndexedVideo("b.mp4", 20, "", "H2")))
+        val source = PhoneIndexBase(null, null, null, null)
+        val draft = makePhoneIndexDraft(1, "owner", source, index, "dir")
+        val conflict = draft.preview.conflicts.single()
+        assertFailsWith<ImportProblem> { reviewPhoneIndexDraft(draft, 2, conflict.id, "not-a-member") }
+        val merged = reviewPhoneIndexDraft(draft, 2, conflict.id, "one")
+        assertTrue(merged.preview.conflicts.isEmpty())
+        val person = assertNotNull(parsePeopleIndex(merged.text)).people.single()
+        assertEquals(first.id, person.id)
+        assertEquals("A1", person.avatarHash)
+        assertEquals(setOf("v1", "v2"), person.videoIds.toSet())
+        assertEquals(setOf("avbase:71", "avbase:72"), person.sourceIds)
+        assertEquals(setOf("桜沢", "桜澤"), person.also.toSet())
+        assertFailsWith<ImportProblem> { reviewPhoneIndexDraft(merged, 3, conflict.id, null) }
+    }
+
+    @Test
     fun `draft directory fingerprint notices video and subtitle changes`() {
         val root = CatalogRow("folder", "", "按人物", true)
         val child = CatalogRow("person", "folder", "Example", true)

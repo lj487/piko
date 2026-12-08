@@ -110,8 +110,11 @@ internal fun scanFreshPeople(
             STUDIO_ROOT -> PersonKind.WESTERN
             else -> PersonKind.PERSON
         }
-        val automaticNames = if (actors.isEmpty()) emptyMap() else people.mapNotNull { name ->
-            personNames.automaticDisplay(name, actors)?.let { name to it }
+        // Translate Japanese directory names even when the metadata lookup is unavailable.
+        // Plugin-supplied names are explicit classifications and must not be reinterpreted.
+        val japaneseSources = if (plugin == null && root == JAV_ROOT) listOfNotNull(folderOwner) + actors else actors
+        val automaticNames = people.mapNotNull { name ->
+            personNames.automaticDisplay(name, japaneseSources)?.let { name to it }
         }.toMap()
         FreshVideo(row, path, people, kind, hasSubtitles(row, path, subs), sources, automaticNames, identified)
     }

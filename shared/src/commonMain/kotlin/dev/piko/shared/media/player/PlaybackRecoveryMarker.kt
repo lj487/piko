@@ -1,7 +1,7 @@
 package dev.piko.shared.media.player
 
 /** Local, durable marker storage. Keys must not be synchronized between devices. */
-internal interface PlaybackRecoveryStore {
+interface PlaybackRecoveryStore {
     fun read(key: String): String?
     fun write(key: String, value: String?)
 }
@@ -10,7 +10,7 @@ internal interface PlaybackRecoveryStore {
  * Persist only an enumerated backend and stage; never persist a file name or URL.
  * Invoke from a single serialized lifecycle owner.
  */
-internal class PlaybackRecoveryMarker(private val store: PlaybackRecoveryStore) {
+class PlaybackRecoveryMarker(private val store: PlaybackRecoveryStore) {
     enum class Backend { NATIVE, COMPATIBILITY }
     enum class Stage { PREPARING, READY, PLAYING }
 

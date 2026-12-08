@@ -48,6 +48,7 @@ import dev.piko.ui.screens.player.rememberScrubFrameCache
 import dev.piko.ui.screens.player.siblingMedia
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSUserDefaults

@@ -141,6 +141,7 @@ fun ViewerPersonScreen(
         icon = Icons.Outlined.HighQuality,
         label = tr("交给电脑审核", "Send for PC review", "PC に確認を依頼", "PC 검토 요청", "交給電腦審核"),
         onClick = { requestJasna = true },
+        priority = PinnedPriority,
         key = "computer-review",
     )
     val select = iconBarItem(

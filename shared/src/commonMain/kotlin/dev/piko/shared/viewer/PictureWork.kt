@@ -94,9 +94,9 @@ class PictureWork internal constructor(
     internal suspend fun open(account: String): Boolean {
         var old = false
         saved.open(account) {
-            old = it.version < SAVED_VERSION
+            old = it.version < 2 // only the original v2 migration upgrades FaceWork
             val migrated = it.copy(posters = normalizeProcessedKeys(it.posters) { a, _ -> a })
-            if (old) migrated.copy(later = emptyMap(), version = SAVED_VERSION) else migrated
+            if (it.version < SAVED_VERSION) migrated.copy(later = emptyMap(), version = SAVED_VERSION) else migrated
         }
         pictureState.value = PictureProgress()
         recount()
@@ -152,7 +152,11 @@ class PictureWork internal constructor(
     suspend fun make(most: Int = 20, asked: Boolean = false, retryOnly: Boolean = false) {
         val tools = context.tools ?: return
         val owner = context.owner ?: return
-        if (!tools.onWifi || (!asked && !tools.resting) || !making.tryLock()) return
+        if (!tools.onWifi || (!asked && !tools.resting)) {
+            if (asked) pictureState.update { it.copy(why = "需要连接 Wi-Fi 才能处理图片") }
+            return
+        }
+        if (!making.tryLock()) return
         var madeThisRound = false
         pictureState.update { it.copy(running = true, why = "", made = 0, failed = 0, reused = 0, generated = 0, waiting = 0, stage = "核对云端记录") }
         try {
@@ -545,9 +549,15 @@ class PictureWork internal constructor(
         val existing = drive.listFiles(folder).filter { !it.trashed && it.name == name }
         if (existing.size > 1 || existing.any { !it.isFolder }) throw ImportProblem("图片索引记录重名")
         requireOwner(owner)
-        if (existing.isEmpty()) context.send(edit)
+        if (existing.isEmpty()) {
+            context.send(edit)
+            requireOwner(owner)
+            val confirmed = drive.listFiles(folder).filter { !it.trashed && it.name == name }
+            if (confirmed.singleOrNull()?.isFolder != true) throw ImportProblem("图片索引记录尚未核验，请重试")
+        }
         requireOwner(owner)
-        saved.changeForDurably(owner) { it.copy(unsent = it.unsent - key, receipts = it.receipts - key) }
+        if (!saved.changeForDurably(owner) { it.copy(unsent = it.unsent - key, receipts = it.receipts - key) })
+            throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
     }
 
     private suspend fun resumePictures(owner: String, asked: Boolean): Boolean {

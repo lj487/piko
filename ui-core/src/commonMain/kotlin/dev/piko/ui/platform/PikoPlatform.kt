@@ -487,8 +487,11 @@ interface AppSecurityController {
     val lockOnScreenOffOnly: StateFlow<Boolean>
     val hideInRecents: StateFlow<Boolean>
 
+    val supportsScreenOffOnly: Boolean get() = true
+    val supportsHideInRecents: Boolean get() = true
     fun canUseDeviceLock(): Boolean
     fun setAppLockEnabled(enabled: Boolean): Boolean
+    suspend fun changeAppLockEnabled(enabled: Boolean): Boolean = setAppLockEnabled(enabled)
     fun setLockOnScreenOffOnly(enabled: Boolean)
     fun setHideInRecents(enabled: Boolean)
 }

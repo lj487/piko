@@ -82,10 +82,9 @@ class RecoverableFolderMoves(private val repository: PikoDriveRepository) {
                 check(repository.currentAccount == account)
                 val source = access.listFolder(entry.from).getOrThrow()
                 val target = access.listFolder(entry.to).getOrThrow()
-                val atSource = source.any { it.id == entry.id && it.name == entry.name && !it.trashed }
-                if (!atSource) {
-                    if (source.any { it.name.equals(entry.name, ignoreCase = true) } ||
-                        target.none { it.id == entry.id && it.name == entry.name && !it.trashed }) continue
+                val decision = recoveryDecision(entry, source, target)
+                if (decision == RecoveryDecision.CONFLICT) continue
+                if (decision == RecoveryDecision.MOVE_BACK) {
                     access.move(listOf(entry.id), entry.from).getOrThrow()
                     check(access.listFolder(entry.from).getOrThrow().any { it.id == entry.id && it.name == entry.name && !it.trashed })
                     access.publish(DriveChange.Moved(listOf(entry.id), setOf(entry.to), entry.from))
@@ -104,4 +103,18 @@ class RecoverableFolderMoves(private val repository: PikoDriveRepository) {
             check(repository.workJournal?.deleteJob(account, KEY) == true)
         }
     }
+}
+
+internal enum class RecoveryDecision { ALREADY_RESTORED, MOVE_BACK, CONFLICT }
+
+internal fun recoveryDecision(
+    entry: RecoverableMove,
+    source: List<io.github.nihildigit.pikpak.FileStat>,
+    target: List<io.github.nihildigit.pikpak.FileStat>,
+): RecoveryDecision {
+    val atSource = source.any { it.id == entry.id && it.name == entry.name && !it.trashed }
+    val atTarget = target.any { it.id == entry.id && it.name == entry.name && !it.trashed }
+    if (atSource && !atTarget) return RecoveryDecision.ALREADY_RESTORED
+    if (atSource || !atTarget || source.any { it.name.equals(entry.name, ignoreCase = true) }) return RecoveryDecision.CONFLICT
+    return RecoveryDecision.MOVE_BACK
 }

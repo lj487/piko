@@ -26,17 +26,16 @@ import kotlinx.serialization.json.putJsonObject
 /*
  * 手机写的人物索引（用户 2026-12-03：电脑长期不开时手机也要能用，整理好的写回网盘，下次读它）。
  *
- * 完成片库扫描后，按用户选的自动模式或手动操作写入 /_片库/people-<时间>-phone.json。
+ * 完成片库扫描后生成草稿；手动模式须确认，自动模式显式开启后才上传到 /_片库/people-<时间>-phone.json。
  * 格式和电脑写的一样。内容与已发布的手机索引相同就继续使用那一份。
  * 还没交给电脑的手动改动不写进去：它们在手机上照样生效，撤回也不会被写死；电脑记的改动（edits、ops）原样带上。
  * 电脑写了比手机新的，就以电脑的为准：电脑重新整理时照样读得到手机的改动、头像和网盘里的变化。
- * 手机写过的旧文件移到 /_待删除/片库，只动自己写的。
+ * 每次发布新版本文件，旧索引保留；上传前检查云端版本，上传后读回核验。
  */
 
 internal const val PHONE_INDEX_SUFFIX = "-phone.json"
 internal val PHONE_INDEX_NAME = Regex("people-[0-9]{8}-[0-9]{6}-phone\\.json")
 internal const val PHONE_INDEX_MAX = 8L * 1024 * 1024
-private const val OLD_PHONE_INDEX = "/$PENDING_DELETE_FOLDER/$LIBRARY_FOLDER"
 
 /** 手机写过的：最后一次什么时候、哪些文件、写的内容的指纹。 */
 @Serializable
@@ -65,22 +64,20 @@ internal fun stampOf(millis: Long, zone: TimeZone = TimeZone.currentSystemDefaul
 }
 
 /** 人物、视频、头像、海报、最近这些看得见的内容的指纹：一样就不用再写。 */
-internal fun indexDigest(index: PeopleIndex): String {
-    val text = buildString {
-        for (person in index.people.sortedBy { it.id }) {
-            append(person.id).append('|').append(person.name).append('|').append(person.avatarHash).append('|').append(person.videoIds.joinToString(","))
-            if (person.sourceIds.isNotEmpty()) append('|').append(person.sourceIds.sorted().joinToString(","))
-            append('\n')
-        }
-        for ((video, poster) in index.posters.entries.sortedBy { it.key }) append(video).append('=').append(poster).append('\n')
-        append(index.recent.joinToString(","))
-        for ((id, file) in index.files.entries.sortedBy { it.key }) {
-            append('\n').append(id).append('|').append(file.name).append('|').append(file.size).append('|').append(file.hash)
-        }
-        append('\n').append(index.subtitled.orEmpty().sorted().joinToString(","))
+internal fun indexDigest(index: PeopleIndex): String =
+    textDigest(phoneIndexText(index, "", "19700102-000000"))
+
+internal fun textDigest(text: String): String =
+    sha1(text.encodeToByteArray()).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+
+/** The actual indexed videos/subtitles and their paths, not unrelated cache revisions. */
+internal fun indexCatalogDigest(view: CatalogView): String = textDigest(buildString {
+    for ((row, path) in (view.videos + view.subtitles).sortedBy { it.first.id }) {
+        append(kotlinx.serialization.json.buildJsonArray {
+            listOf(row.id, row.parent, path, row.name, row.size.toString(), row.hash, row.created).forEach { add(it) }
+        }.toString()).append('\n')
     }
-    return sha1(text.encodeToByteArray()).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-}
+})
 
 /** 写成和电脑一样的格式；[base] 里电脑写的别的项（改动记录、会读哪些改动、以后加的）原样带上。 */
 internal fun phoneIndexText(index: PeopleIndex, base: String, stamp: String): String {
@@ -120,50 +117,115 @@ internal fun phoneIndexText(index: PeopleIndex, base: String, stamp: String): St
     }.toString()
 }
 
-/** 把手机整理好的人物索引写回网盘（见文件头）。 */
+/** Read the latest cloud generation by identity, even if a previous desktop index exists. */
+internal data class PhoneIndexBase(val folder: String?, val file: String?, val name: String?, val raw: String?) {
+    val index: PeopleIndex? get() = raw?.let(::parsePeopleIndex)
+    val signature: String get() = textDigest(listOf(folder, file, name, raw?.let(::textDigest)).joinToString("\n"))
+}
+
+data class PhoneIndexPreview(
+    val id: Long,
+    val people: Int,
+    val videos: Int,
+    val assigned: Int,
+    val subtitles: Int,
+    val posters: Int,
+    val bytes: Int,
+    val baseName: String?,
+    val unchanged: Boolean,
+)
+
+internal data class PhoneIndexDraft(
+    val preview: PhoneIndexPreview,
+    val owner: String,
+    val base: PhoneIndexBase,
+    val catalogDigest: String,
+    val text: String,
+)
+
+internal fun makePhoneIndexDraft(id: Long, owner: String, base: PhoneIndexBase, index: PeopleIndex, catalogDigest: String): PhoneIndexDraft {
+    if (index.people.isEmpty() || index.files.isEmpty()) throw dev.piko.shared.viewer.imports.ImportProblem("没有可发布的完整人物索引，请核对片库范围和分类结果")
+    val text = phoneIndexText(index, base.raw.orEmpty(), "19700102-000000")
+    val bytes = text.encodeToByteArray().size
+    if (bytes.toLong() > PHONE_INDEX_MAX) throw dev.piko.shared.viewer.imports.ImportProblem("人物索引超过 8 MiB，无法上传")
+    val unchanged = base.index?.let { indexDigest(it) == indexDigest(index) } == true
+    val assigned = index.people.flatMap { it.videoIds }.distinct().count { it in index.files }
+    return PhoneIndexDraft(PhoneIndexPreview(id, index.people.size, index.files.size, assigned,
+        index.subtitled.orEmpty().size, index.posters.size, bytes, base.name, unchanged),
+        owner, base, catalogDigest, text)
+}
+
+internal fun requireCurrentIndexDraft(draft: PhoneIndexDraft, owner: String, base: PhoneIndexBase, catalogDigest: String) {
+    if (draft.owner != owner || draft.base.signature != base.signature || draft.catalogDigest != catalogDigest)
+        throw dev.piko.shared.viewer.imports.ImportProblem("生成后网盘目录或云端索引已变化，请重新生成预览")
+}
+
+/** Upload only the confirmed immutable draft; never remove a previous cloud index. */
 internal class PhoneIndexWriter(private val context: WorkContext) {
-    private val saved = KeptState(context.kept, PhonePublished.serializer(), PhonePublished(), "phone-index")
     private val turn = Mutex()
+    private val saved = KeptState(context.kept, PhonePublished.serializer(), PhonePublished(), "phone-index")
 
     suspend fun open(account: String) = saved.open(account)
 
-    suspend fun write(owner: String, plain: PeopleIndex?, grown: PeopleIndex, base: String?, force: Boolean) = turn.withLock {
+    suspend fun readBase(owner: String): PhoneIndexBase {
         val drive = context.drive().takeIf { it.account == owner } ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
-        val now = context.now()
-        val ours = base?.let(::isPhoneIndex) == true
-        val last = saved.value
-        val digest = indexDigest(grown)
-        if (ours && plain != null && digest == indexDigest(plain)) return@withLock
-        if (!force && plain != null && digest == indexDigest(plain)) return@withLock
-        val cloud = PikPakImportCloud(drive, context.gate())
-        val library = ImportFolders(cloud).ensure("/$LIBRARY_FOLDER")
-        if (last.digest == digest && drive.listFiles(library).any { !it.trashed && it.id in last.ids }) return@withLock
-        val stamp = stampOf(maxOf(now, last.at + 1_000, (plain?.updated?.let { stampMillis(it) } ?: 0L) + 1_000))
-        val name = "people-$stamp$PHONE_INDEX_SUFFIX"
-        val bytes = phoneIndexText(grown, base.orEmpty(), stamp).encodeToByteArray()
-        if (bytes.size > PHONE_INDEX_MAX) throw dev.piko.shared.viewer.imports.ImportProblem("人物索引过大，无法写入网盘")
-        val hash = gcidOf(bytes)
+        val root = drive.listFiles("").filter { !it.trashed && it.name == LIBRARY_FOLDER }
+        if (root.size > 1 || root.any { !it.isFolder }) throw dev.piko.shared.viewer.imports.ImportProblem("片库目录重名或类型冲突")
+        val library = root.singleOrNull()?.id ?: return PhoneIndexBase(null, null, null, null)
+        val files = drive.listFiles(library).filter { !it.trashed && !it.isFolder && it.name.startsWith("people-") && it.name.endsWith(".json") }
+        val newest = files.maxByOrNull { it.name } ?: return PhoneIndexBase(library, null, null, null)
+        if (!INDEX_NAME.matches(newest.name) || files.count { it.name == newest.name } != 1 || newest.sizeBytes !in 1..PHONE_INDEX_MAX)
+            throw dev.piko.shared.viewer.imports.ImportProblem("最新云端索引重名或大小异常，禁止覆盖")
         val repository = context.repository()
         if (repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
-        val id = context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }
-        saved.change { it.copy(at = now, ids = (last.ids + id).distinct(), digest = digest) }
-        PikoLog.i(TAG, "Phone index written: ${grown.people.size} people, ${bytes.size} bytes")
-        tidy(drive, library, last.ids - id)
+        val raw = repository.readBytes(newest.id).getOrThrow().decodeToString()
+        if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        if (parsePeopleIndex(raw) == null) throw dev.piko.shared.viewer.imports.ImportProblem("最新云端索引无法读取或版本过高，禁止覆盖")
+        return PhoneIndexBase(library, newest.id, newest.name, raw)
     }
 
-    /** 手机写过的这些移到 /_待删除/片库；只动还在 /_片库 里、名字对得上的。 */
-    private suspend fun tidy(drive: io.github.nihildigit.pikpak.PikPakClient, library: String, ids: List<String>) {
-        if (ids.isEmpty()) return
-        val mine = drive.listFiles(library).filter { !it.trashed && it.id in ids && PHONE_INDEX_NAME.matches(it.name) }.map { it.id }
-        if (mine.isNotEmpty()) {
-            val cloud = PikPakImportCloud(drive, context.gate())
-            cloud.move(mine, ImportFolders(cloud).ensure(OLD_PHONE_INDEX))
+    suspend fun publish(owner: String, draft: PhoneIndexDraft, catalogDigest: String): String = turn.withLock {
+        val base = readBase(owner)
+        requireCurrentIndexDraft(draft, owner, base, catalogDigest)
+        if (draft.preview.unchanged) return@withLock "内容未变化，沿用云端索引"
+        val drive = context.drive().takeIf { it.account == owner } ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        val cloud = PikPakImportCloud(drive, context.gate())
+        val library = base.folder ?: ImportFolders(cloud).ensure("/$LIBRARY_FOLDER")
+        // Recheck after folder creation, before choosing a new version name.
+        val checked = readBase(owner)
+        if (checked.folder != library || checked.file != base.file || checked.name != base.name || checked.raw != base.raw)
+            throw dev.piko.shared.viewer.imports.ImportProblem("云端索引已更新，请重新生成")
+        val last = saved.value
+        val prior = base.name?.removePrefix("people-")?.removeSuffix(PHONE_INDEX_SUFFIX)?.removeSuffix(".json")?.let { stampMillis(it) } ?: 0L
+        var millis = maxOf(context.now(), last.at + 1_000, prior + 1_000, (base.index?.updated?.let { stampMillis(it) } ?: 0L) + 1_000)
+        val names = drive.listFiles(library).filter { !it.trashed }.mapTo(HashSet()) { it.name }
+        var stamp = stampOf(millis)
+        while ("people-$stamp$PHONE_INDEX_SUFFIX" in names) {
+            millis += 1_000
+            stamp = stampOf(millis)
         }
-        val dropped = ids.toSet()
-        saved.change { it.copy(ids = it.ids - dropped) }
+        val name = "people-$stamp$PHONE_INDEX_SUFFIX"
+        val prepared = parsePeopleIndex(draft.text) ?: throw dev.piko.shared.viewer.imports.ImportProblem("预览文件无法读取")
+        val root = Json.parseToJsonElement(draft.text) as JsonObject
+        val bytes = JsonObject(root + ("updated" to JsonPrimitive(stamp))).toString().encodeToByteArray()
+        if (bytes.size.toLong() > PHONE_INDEX_MAX) throw dev.piko.shared.viewer.imports.ImportProblem("人物索引过大，无法上传")
+        val repository = context.repository()
+        if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        val finalBase = readBase(owner)
+        if (finalBase.signature != checked.signature) throw dev.piko.shared.viewer.imports.ImportProblem("云端索引刚刚更新，请重新生成")
+        val hash = gcidOf(bytes)
+        val id = context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }
+        if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        val listed = drive.listFiles(library).filter { !it.trashed && it.name == name }
+        if (listed.singleOrNull()?.id != id) throw dev.piko.shared.viewer.imports.ImportProblem("上传后文件名或 ID 核验失败，旧索引已保留")
+        val actual = repository.readBytes(id).getOrThrow()
+        if (!actual.contentEquals(bytes)) throw dev.piko.shared.viewer.imports.ImportProblem("上传后内容核验失败，旧索引已保留，请重新扫描")
+        saved.changeFor(owner) { it.copy(at = millis, ids = (it.ids + id).takeLast(20), digest = indexDigest(prepared)) }
+        PikoLog.i("ViewerWork", "Phone index uploaded and verified: ${draft.preview.people} people, ${bytes.size} bytes")
+        name
     }
 
     private companion object {
-        const val TAG = "ViewerWork"
+        val INDEX_NAME = Regex("people-[0-9]{8}-[0-9]{6}(-phone)?\\.json")
     }
 }

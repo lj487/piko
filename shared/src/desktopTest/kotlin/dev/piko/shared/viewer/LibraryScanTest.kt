@@ -63,7 +63,7 @@ class LibraryScanTest {
     }
 
     @Test
-    fun `manual scan applies a drive delta and consumes the formal index`() = smoke { scope ->
+    fun `manual scan applies a drive delta and consumes the newest phone index`() = smoke { scope ->
         val directory = Files.createTempDirectory("piko-library-scan").toFile()
         val server = FakePikPakServer()
         val library = server.addFolder("_片库")
@@ -93,9 +93,21 @@ class LibraryScanTest {
             }
             assertEquals(LibraryScanPhase.COMPLETED, result.phase)
             assertEquals(time, result.lastSuccess)
-            assertEquals(formalName, data.people.state.value.fileName)
-            assertEquals("Formal", data.people.state.value.index?.people?.single()?.name)
+            assertEquals("people-20261206-120000-phone.json", data.people.state.value.fileName)
+            assertEquals("Phone", data.people.state.value.index?.people?.single()?.name)
             assertEquals("new.mp4", repository.driveTreeIndex.file(added.id)?.name)
+            // Explicit generation must not upload even if a newer phone index exists.
+            val writes = server.count("POST /drive/v1/files")
+            data.generatePeopleIndexNow()
+            val draft = withTimeout(10_000) {
+                data.work!!.peopleIndexProgress.first { it.preview != null }.preview!!
+            }
+            assertEquals(writes, server.count("POST /drive/v1/files"))
+            assertEquals(2, draft.videos)
+            data.discardPeopleIndexNow(draft.id)
+            withTimeout(5_000) { data.work!!.peopleIndexProgress.first { it.preview == null } }
+            assertEquals(writes, server.count("POST /drive/v1/files"))
+
         } finally {
             repository.enterAccount(null)
             http.close()

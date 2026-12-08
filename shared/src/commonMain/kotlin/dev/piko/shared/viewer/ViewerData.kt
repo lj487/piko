@@ -82,7 +82,7 @@ class ViewerData(
     val people = PeopleStore(
         cache = cache,
         now = now,
-        load = { known -> loadPeople(signedIn(), repository(), known, preferFormal = settings.flow.value.libraryScanHours > 0) },
+        load = { known -> loadPeople(signedIn(), repository(), known, preferFormal = false) },
         videos = { loadVideos(signedIn(), it) },
         files = { loadVideosById(signedIn(), it) },
         onProblem = { problems.note(it.code) },
@@ -153,6 +153,23 @@ class ViewerData(
         scope.launch(Dispatchers.Default) { ViewerBusy.holding { scanLibrary(manual = true, generate = true) } }
     }
 
+    fun uploadPeopleIndexNow(draftId: Long) {
+        scope.launch(Dispatchers.Default) {
+            ViewerBusy.holding {
+                val owner = client()?.account ?: return@holding
+                open(owner)
+                if (client()?.account == owner) work?.publishPeopleIndex(owner, draftId)
+            }
+        }
+    }
+
+    fun discardPeopleIndexNow(draftId: Long) {
+        scope.launch(Dispatchers.Default) {
+            val owner = client()?.account ?: return@launch
+            work?.discardPeopleIndex(owner, draftId)
+        }
+    }
+
     private suspend fun scanLibrary(manual: Boolean, generate: Boolean = false) {
         val drive = client() ?: return
         val work = work ?: return
@@ -164,7 +181,7 @@ class ViewerData(
             val driveRepository = repository()
             people.open(owner, force = true) { known ->
                 if (driveRepository.currentAccount != owner) error("Scan account changed")
-                val loaded = loadPeople(drive, driveRepository, known, preferFormal = true)
+                val loaded = loadPeople(drive, driveRepository, known, preferFormal = false)
                 if (driveRepository.currentAccount != owner) error("Scan account changed")
                 loaded
             }

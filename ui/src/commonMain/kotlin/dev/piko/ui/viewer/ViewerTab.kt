@@ -10,6 +10,11 @@ import dev.piko.shared.viewer.PluginPlan
 import dev.piko.shared.viewer.plugins.PluginKind
 import kotlinx.datetime.toLocalDateTime
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatterySaver
@@ -651,43 +656,94 @@ private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
 private fun LibraryOrganizationRow(work: ViewerWork, openDuplicates: () -> Unit) {
     val state by work.organization.progress.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
-    var started by remember { mutableStateOf(false) }
-    val title = tr("整理网盘", "Organize drive", "ドライブ整理", "드라이브 정리", "整理網盤")
-    val intro = tr("自动归类视频和字幕", "Sort videos and subtitles", "動画と字幕を整理", "영상과 자막 정리", "自動歸類影片和字幕")
-    val status = if (state.total > 0) tr(
-        "已处理 ${state.finished}/${state.total}，变更 ${state.changed}，待查重 ${state.groups} 组，失败 ${state.failed}。",
-        "${state.finished}/${state.total} processed, ${state.changed} changed, ${state.groups} to review, ${state.failed} failed.",
-        "${state.finished}/${state.total} 件処理、${state.changed} 件変更、${state.groups} 組要確認、${state.failed} 件失敗。",
-        "${state.finished}/${state.total} 처리, ${state.changed} 변경, ${state.groups} 그룹 확인, ${state.failed} 실패.",
-        "已處理 ${state.finished}/${state.total}，變更 ${state.changed}，待查重 ${state.groups} 組，失敗 ${state.failed}。",
-    ) else state.message.ifBlank { intro }
-    LaunchedEffect(state.running, state.groups, started) {
-        if (started && !state.running) {
-            started = false
-            if (state.groups > 0) {
-                open = false
-                openDuplicates()
-            }
-        }
+    var restore by remember { mutableStateOf(false) }
+    var keep by remember { mutableStateOf(false) }
+    val plan = state.preview
+    var page by remember(plan?.id) { mutableStateOf(0) }
+    val title = "整理网盘"
+    val lines = remember(plan) {
+        if (plan == null) emptyList() else plan.changes.map { change ->
+            (if (change.subtitle) "字幕" else "视频") + "  " + change.before + "\n→ " + change.after
+        } + plan.skipped.map { "跳过：$it" }
     }
-    SettingsNavigationRow(icon = Icons.Outlined.FolderOpen, title = title, supporting = status, onClick = { open = true })
+    val pages = ((lines.size + 7) / 8).coerceAtLeast(1)
+    val summary = when {
+        state.running -> state.message
+        state.recoveryBlocked -> "恢复记录异常，已禁止继续整理"
+        plan != null -> "待确认：${plan.changes.size} 项变更，${plan.skipped.size} 项跳过"
+        state.hasRecovery -> "已保留恢复记录，可恢复 ${state.recoverable} 个文件"
+        else -> state.message.ifBlank { "完整扫描后确认，未确认不移动或改名" }
+    }
+    SettingsNavigationRow(icon = Icons.Outlined.FolderOpen, title = title, supporting = summary, onClick = { open = true })
+    SettingsNavigationRow(
+        icon = Icons.Outlined.History,
+        title = "一键恢复整理前位置",
+        supporting = if (state.hasRecovery) "恢复本批已尝试的 ${state.recoverable} 个文件（含字幕）" else "没有可恢复的本批记录",
+        onClick = { if (state.hasRecovery && !state.running && !state.recoveryBlocked) restore = true },
+    )
     if (open) PikoDialog(
         onDismissRequest = { open = false },
         title = { Text(title) },
         text = {
-            Column {
-                Text(status)
-                Text(tr("番号归厂牌，人物只通过索引显示。保留已有文件名，同名冲突需确认。", "Code videos go to label folders; people are indexed. Existing names stay; collisions require review.", "品番はメーカー別、人物は索引のみ。既存名は保持し、競合は確認へ。", "번호 영상은 제작사 폴더, 인물은 색인으로 표시합니다. 기존 이름을 유지하고 충돌은 확인합니다.", "番號歸廠牌，人物只透過索引顯示。保留已有檔名，同名衝突需確認。"))
-                if (state.message.isNotBlank() && state.message != status) Text(state.message)
-                if (state.running && state.total > 0) LinearProgressIndicator(progress = { state.finished.toFloat() / state.total })
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                Text(summary)
+                Text("完整扫描仅生成计划。确认后才移动、改名；重名和不明确的文件跳过，不永久删除。")
+                if (state.message.isNotBlank() && state.message != summary) Text(state.message)
+                if (state.total > 0) {
+                    Text("已处理 ${state.finished}/${state.total}，变更 ${state.changed}，失败 ${state.failed}")
+                    if (state.running) LinearProgressIndicator(progress = { state.finished.toFloat() / state.total })
+                } else if (state.running) LinearProgressIndicator()
+                if (plan != null) {
+                    Text("扫描范围：${plan.scanned} 个视频；视频变更 ${plan.changes.count { !it.subtitle }}，字幕变更 ${plan.changes.count { it.subtitle }}，待查重 ${plan.reviews.size} 组，跳过 ${plan.skipped.size} 项")
+                    Text("整理清单 ${page + 1}/$pages")
+                    lines.drop(page * 8).take(8).forEach { line ->
+                        Text(line, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row {
+                        TextButton(onClick = { page-- }, enabled = page > 0) { Text("上一页") }
+                        TextButton(onClick = { page++ }, enabled = page + 1 < pages) { Text("下一页") }
+                    }
+                    Text("确认将严格执行上述计划；若文件发生变化则停止，不自动改用其他目标。")
+                    TextButton(onClick = { work.organization.start() }, enabled = !state.running && !state.hasRecovery && !state.recoveryBlocked) { Text("重新扫描") }
+                }
+                if (state.hasRecovery && !state.recoveryBlocked) {
+                    Text("恢复记录保存在本机应用私有目录；恢复完成或明确保留结果后才可开始下一批。")
+                    TextButton(onClick = { open = false; restore = true }, enabled = !state.running) { Text("一键恢复") }
+                    TextButton(onClick = { keep = true }, enabled = !state.running) { Text("保留结果并结束恢复保护") }
+                }
+                if (state.groups > 0) TextButton(onClick = { open = false; openDuplicates() }, enabled = !state.running) { Text("查看待查重分组") }
             }
         },
         confirmButton = {
-            TextButton(onClick = { work.organization.start(); started = true }, enabled = !state.running) {
-                Text(tr("开始整理", "Organize now", "今すぐ整理", "지금 정리", "開始整理"))
-            }
+            TextButton(
+                onClick = {
+                    if (plan == null) work.organization.start() else work.organization.confirm(plan.id)
+                },
+                enabled = !state.running && !state.hasRecovery && !state.recoveryBlocked &&
+                    (plan == null || plan.changes.isNotEmpty() || plan.reviews.isNotEmpty()),
+            ) { Text(if (plan == null) "扫描并预览" else "确认执行整理") }
         },
-        dismissButton = { TextButton(onClick = { open = false }) { Text(tr("关闭", "Close", "閉じる", "닫기", "關閉")) } },
+        dismissButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
+    )
+    if (restore) PikoDialog(
+        onDismissRequest = { restore = false },
+        title = { Text("一键恢复") },
+        text = { Text("将本批已尝试的 ${state.recoverable} 个文件恢复到原目录和原名称。找不到原文件或遇到冲突时保留恢复记录，不覆盖其他文件。") },
+        confirmButton = {
+            PikoDialogConfirm(onClick = { restore = false; open = true; work.organization.restore() },
+                enabled = state.hasRecovery && !state.running && !state.recoveryBlocked) { Text("确认恢复") }
+        },
+        dismissButton = { TextButton(onClick = { restore = false }) { Text("取消") } },
+    )
+    if (keep) PikoDialog(
+        onDismissRequest = { keep = false },
+        title = { Text("结束恢复保护？") },
+        text = { Text("保留本批整理后的文件位置和名称，并清除本批恢复记录。此操作不能撤销。") },
+        confirmButton = {
+            PikoDialogConfirm(onClick = { keep = false; work.organization.keepChanges() },
+                enabled = state.hasRecovery && !state.running && !state.recoveryBlocked) { Text("保留结果") }
+        },
+        dismissButton = { TextButton(onClick = { keep = false }) { Text("取消") } },
     )
 }
 

@@ -107,6 +107,19 @@ private final class PikoContainerViewController: UIViewController {
         IosHostBridge.shared.attachDelegate(delegate: delegate)
     }
 
+    // Refresh the Compose host after UIKit has applied the final window geometry.
+    // Keep the existing orientation policy and avoid creating an invisible popup.
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self else { return }
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
+            self.composeController.view.setNeedsLayout()
+            self.composeController.view.layoutIfNeeded()
+        }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle

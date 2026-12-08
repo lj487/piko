@@ -24,6 +24,7 @@ struct PikoApp: App {
     @StateObject private var hostState = PikoHostUiState()
 
     init() {
+        IosDlnaCastBridge.shared.register(delegate: PikoDlnaCastPresenter.shared)
         IosAiSubtitleBridge.shared.registerDecoder(decoder: IosNativeAiSubtitleDecoder())
     }
 

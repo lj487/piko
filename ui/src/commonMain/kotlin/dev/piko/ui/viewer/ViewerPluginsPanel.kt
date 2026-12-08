@@ -112,7 +112,7 @@ internal fun PluginsPanel(work: ViewerWork, onDismiss: () -> Unit) {
             items(state.plugins, key = { it.name }) { plugin ->
                 PluginRow(plugin, onPermissions = { reviewing = plugin }) { on ->
                     if (on) reviewing = plugin
-                    else scope.launch { work.plugins.setPermissions(plugin.name, plugin.identity, emptySet()) }
+                    else scope.launch { work.plugins.setPermissions(plugin.name, plugin.identity, emptySet(), plugin.account) }
                 }
             }
         }
@@ -120,7 +120,7 @@ internal fun PluginsPanel(work: ViewerWork, onDismiss: () -> Unit) {
     reviewing?.let { plugin ->
         PermissionDialog(plugin, onDismiss = { reviewing = null }, onSave = { permissions ->
             reviewing = null
-            work.detached { work.plugins.setPermissions(plugin.name, plugin.identity, permissions) }
+            work.detached { work.plugins.setPermissions(plugin.name, plugin.identity, permissions, plugin.account) }
         })
     }
 }

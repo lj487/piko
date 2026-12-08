@@ -109,6 +109,7 @@ data class PluginInfo(
     val actions: List<PluginAction> = emptyList(),
     val identity: String = "",
     val permissions: Set<PluginPermission> = emptySet(),
+    val account: String = "",
 )
 
 data class PluginsState(
@@ -181,7 +182,7 @@ class ViewerPlugins internal constructor(
     }
 
     /** 再去网盘看一眼插件文件夹；[force] 以外十分钟内看过的不再看。没读成照旧用存着的。 */
-    suspend fun refresh(force: Boolean = false) = turn.withLock {
+    suspend fun refresh(force: Boolean = false, verifyContent: Boolean = false) = turn.withLock {
         if (!force && checkedAt > 0 && now() - checkedAt < FRESH) return@withLock
         checkedAt = now()
         try {
@@ -192,7 +193,7 @@ class ViewerPlugins internal constructor(
             val newest = grouped.values.mapNotNull { it.singleOrNull() }
             val old = saved.value.files.associateBy { it.name }
             val files = newest.map { file ->
-                old[file.name]?.takeIf { it.id == file.id && it.hash == file.hash } ?: PluginFile(file.name, file.id, file.hash, source.read(file))
+                old[file.name]?.takeIf { !verifyContent && file.hash.isNotBlank() && it.id == file.id && it.hash == file.hash } ?: PluginFile(file.name, file.id, file.hash, source.read(file))
             }.sortedBy { it.name }
             if (files != saved.value.files) {
                 val names = files.mapTo(HashSet()) { it.name }
@@ -213,7 +214,7 @@ class ViewerPlugins internal constructor(
     /** 打开、关上一个脚本。 */
     /** Writes require a successful fresh cloud read; cached scripts may only serve offline UI hooks. */
     suspend fun refreshForAction(): Boolean {
-        refresh(force = true)
+        refresh(force = true, verifyContent = true)
         return state.value.problem == null
     }
 
@@ -221,11 +222,12 @@ class ViewerPlugins internal constructor(
     suspend fun enable(name: String, on: Boolean) {
         val file = state.value.plugins.firstOrNull { it.name == name } ?: return
         setPermissions(name, file.identity, if (on) setOf(PluginPermission.PEOPLE, PluginPermission.RECENT,
-            PluginPermission.VIDEOS, PluginPermission.CLASSIFY, PluginPermission.ACTION_READ) else emptySet())
+            PluginPermission.VIDEOS, PluginPermission.CLASSIFY, PluginPermission.ACTION_READ) else emptySet(), file.account)
     }
 
     /** The permission dialog is tied to the exact bytes/version the user reviewed. */
-    suspend fun setPermissions(name: String, identity: String, permissions: Set<PluginPermission>) = turn.withLock {
+    suspend fun setPermissions(name: String, identity: String, permissions: Set<PluginPermission>, expectedAccount: String = account) = turn.withLock {
+        if (expectedAccount != account) return@withLock
         val file = saved.value.files.singleOrNull { it.name == name && pluginKind(it.name) == PluginKind.SCRIPT } ?: return@withLock
         if (file.identity() != identity) return@withLock
         val accepted = validPluginPermissions(permissions)
@@ -293,6 +295,7 @@ class ViewerPlugins internal constructor(
                     actions = running?.actions.orEmpty(),
                     identity = identity,
                     permissions = grant?.permissions.orEmpty(),
+                    account = account,
                 )
             }
         }

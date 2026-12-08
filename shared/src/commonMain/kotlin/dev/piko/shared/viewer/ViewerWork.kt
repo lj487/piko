@@ -27,6 +27,7 @@ import dev.piko.shared.viewer.imports.JobState
 import dev.piko.shared.viewer.imports.ImportRules
 import dev.piko.shared.viewer.imports.RuleData
 import io.github.nihildigit.pikpak.PikPakClient
+import io.github.nihildigit.pikpak.listFiles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -117,8 +118,31 @@ class ViewerWork(
 
     /** 网盘 /_片库/插件 里的设置和脚本（见 plugins/Plugins.kt）。 */
     val plugins = ViewerPlugins(kept, scripts, object : PluginSource {
-        override suspend fun list() = context.shelf.files(PLUGIN_FOLDER).orEmpty()
-        override suspend fun read(file: FileStat) = context.shelf.read(file)
+        override suspend fun list(): List<FileStat> {
+            val drive = context.drive()
+            val owner = drive.account
+            fun guard() { check(context.owner == owner && account == owner) { "插件账号已变化" } }
+            suspend fun exact(parent: String, name: String): String? {
+                guard()
+                val entries = drive.listFiles(parent).filter { !it.trashed && it.name.equals(name, ignoreCase = true) }
+                guard()
+                check(entries.size <= 1 && entries.all { it.isFolder && it.name == name }) { "插件目录重名或类型冲突" }
+                return entries.singleOrNull()?.id
+            }
+            val library = exact("", LIBRARY_FOLDER) ?: return emptyList()
+            val folder = exact(library, PLUGIN_FOLDER) ?: return emptyList()
+            return drive.listFiles(folder).also { guard() }
+        }
+        override suspend fun read(file: FileStat): String {
+            val owner = context.owner
+            val repository = context.repository()
+            check(owner == account && repository.currentAccount == owner) { "插件账号已变化" }
+            val bytes = repository.readBytes(file.id).getOrThrow()
+            check(context.owner == owner && repository.currentAccount == owner && account == owner) { "插件账号已变化" }
+            check(bytes.size.toLong() == file.sizeBytes && bytes.size.toLong() in 1..dev.piko.shared.viewer.plugins.PLUGIN_MAX) { "插件文件大小不一致" }
+            if (processedVideoKey(file.hash) != null) check(gcidOf(bytes) == file.hash.uppercase()) { "插件文件指纹不一致" }
+            return bytes.decodeToString()
+        }
     }, now)
 
     /** 唤醒长期没看的视频（见 WarmWork.kt）。 */

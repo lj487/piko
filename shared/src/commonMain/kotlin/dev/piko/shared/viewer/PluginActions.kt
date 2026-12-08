@@ -39,6 +39,7 @@ class PluginPlan(
     internal val access: PluginAccess? = null,
     internal val sourceDigest: String = "",
     internal val sourceIds: Set<String> = emptySet(),
+    internal val sourceRows: Map<String, CatalogRow> = emptyMap(),
 ) {
     val total: Int get() = moves.values.sumOf { it.size } + renames.size + pending.size
 }
@@ -172,7 +173,7 @@ internal fun pluginPlan(action: PluginAction, reply: JsonElement?, view: Catalog
     }
     val ids = (moves.values.flatten() + renames.keys + pending).toSet()
     return PluginPlan(action, moves.mapValues { it.value.toList() }.toMap(), renames.toMap(), pending.toList(),
-        skipped.toList(), examples.toList(), access, pluginSourceDigest(view, ids), ids)
+        skipped.toList(), examples.toList(), access, pluginSourceDigest(view, ids), ids, view.rows.filterKeys { it in ids })
 }
 
 /** 照单子做。每一步都过只看闸门；拦下了就停，说是哪里。 */
@@ -182,6 +183,25 @@ internal suspend fun applyPluginPlan(context: WorkContext, plan: PluginPlan, own
     fun guard() {
         if (context.owner != owner || !authorized()) throw ImportProblem("插件权限已撤销或账号已变化")
     }
+    val expected = plan.sourceRows.toMutableMap()
+    fun matches(id: String, located: dev.piko.shared.viewer.imports.Located): Boolean {
+        val row = expected[id] ?: return false
+        return !located.item.isFolder && row.parent == located.parent && row.name == located.item.name &&
+            row.size == located.item.size && row.hash.equals(located.item.hash, ignoreCase = true)
+    }
+    fun updateExpected(id: String, parent: String? = null, name: String? = null) {
+        val row = expected.getValue(id)
+        expected[id] = CatalogRow(row.id, parent ?: row.parent, name ?: row.name, false, row.size, row.hash, row.created)
+    }
+    try {
+        for (ids in plan.sourceIds.toList().chunked(100)) {
+            guard()
+            val current = cloud.locate(ids) ?: throw ImportProblem("无法核验源文件")
+            if (ids.any { id -> current[id]?.let { matches(id, it) } != true }) throw ImportProblem("源文件已变化，请重新预览")
+        }
+    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+        return PluginDone(0, plan.total, context.reason(e))
+    }
     suspend fun exactFolder(path: String): String {
         var parent = ""
         for (name in path.split('/').filter { it.isNotEmpty() }) {
@@ -190,7 +210,11 @@ internal suspend fun applyPluginPlan(context: WorkContext, plan: PluginPlan, own
             if (same.size > 1 || same.any { !it.isFolder || it.name != name }) throw ImportProblem("目标目录重名或类型冲突")
             parent = same.singleOrNull()?.id ?: run {
                 guard()
-                cloud.mkdir(parent, name)
+                val id = cloud.mkdir(parent, name)
+                val confirmed = cloud.list(parent).filter { it.name.equals(name, ignoreCase = true) }
+                if (confirmed.singleOrNull()?.let { it.id == id && it.isFolder && it.name == name } != true)
+                    throw ImportProblem("目标目录创建核验失败")
+                id
             }
         }
         return parent
@@ -198,19 +222,21 @@ internal suspend fun applyPluginPlan(context: WorkContext, plan: PluginPlan, own
     suspend fun moveChecked(ids: List<String>, target: String) {
         guard()
         val located = cloud.locate(ids) ?: throw ImportProblem("无法核验源文件")
-        if (located.size != ids.size) throw ImportProblem("源文件已变化")
+        if (ids.any { id -> located[id]?.let { matches(id, it) } != true }) throw ImportProblem("源文件已变化")
         val existing = cloud.list(target).map { it.name.lowercase() }.toSet()
         val names = ids.map { located.getValue(it).item.name.lowercase() }
         if (names.distinct().size != names.size || names.any { it in existing }) throw ImportProblem("目标文件重名，未覆盖")
         guard()
         cloud.move(ids, target)
+        ids.forEach { updateExpected(it, parent = target) }
     }
     suspend fun renameChecked(id: String, name: String) {
         guard()
-        val from = cloud.locate(listOf(id))?.get(id) ?: throw ImportProblem("源文件已变化")
+        val from = cloud.locate(listOf(id))?.get(id)?.takeIf { matches(id, it) } ?: throw ImportProblem("源文件已变化")
         if (cloud.list(from.parent).any { it.id != id && it.name.equals(name, ignoreCase = true) }) throw ImportProblem("目标名称冲突，未覆盖")
         guard()
         cloud.rename(id, name)
+        updateExpected(id, name = name)
     }
     var done = 0
     var failed = 0

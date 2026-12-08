@@ -51,6 +51,7 @@ import dev.piko.shared.notice.PikoErrorMapper
 import dev.piko.shared.state.CollisionStrategy
 import dev.piko.shared.state.FolderStructureMode
 import dev.piko.shared.state.FolderStructureOps
+import dev.piko.shared.state.RecoverableFolderMoves
 import dev.piko.shared.state.FolderStructureOptions
 import dev.piko.shared.state.FolderStructureOutcome
 import dev.piko.shared.state.FolderStructurePhase
@@ -92,6 +93,21 @@ fun FolderStructureDialog(
     )
     val ops = remember(driveRepo) { FolderStructureOps(driveRepo.asFolderStructureBackend()) }
     val scope = rememberCoroutineScope()
+    val account by driveRepo.accountChanges.collectAsStateWithLifecycle(initialValue = driveRepo.currentAccount)
+    val recovery = remember(driveRepo) { RecoverableFolderMoves(driveRepo) }
+    var pendingRecovery by remember(account) { mutableStateOf(false) }
+    var recoveryReady by remember(account) { mutableStateOf(false) }
+    var recoverable by remember { mutableStateOf(false) }
+    var recoveryMessage by remember(account) { mutableStateOf<String?>(null) }
+    var recoveryTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(account, recoveryTick) {
+        recoveryReady = false
+        try {
+            pendingRecovery = account?.let { recovery.pending(it) } != null
+            recoveryReady = account != null
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { recoveryReady = false }
+    }
 
     val canMerge = selectedFolders.size >= 2
     val modes = remember(canMerge) {
@@ -154,7 +170,8 @@ fun FolderStructureDialog(
     }
 
     val currentPlan = plan
-    val canConfirm = !isPlanning && !isExecuting && planError == null && currentPlan?.canExecute == true
+    val canConfirm = !isPlanning && !isExecuting && !pendingRecovery && planError == null && currentPlan?.canExecute == true &&
+        (!recoverable || (recoveryReady && RecoverableFolderMoves.eligible(currentPlan)))
 
     fun startExecution() {
         val targetPlan = plan ?: return
@@ -166,13 +183,26 @@ fun FolderStructureDialog(
         }
         executeJob = scope.launch {
             try {
+                if (recoverable) {
+                    val owner = requireNotNull(account)
+                    val count = recovery.execute(owner, targetPlan) { done, total ->
+                        progress = FolderStructureProgress(FolderStructurePhase.MOVING, done, total)
+                    }
+                    recoveryMessage = tr("已移动 $count 项，保留原目录，可恢复。", "Moved $count items; original folders kept for recovery.", "$count 件を移動しました。元フォルダーは保持されます。", "$count 개 이동 완료. 원래 폴더를 유지합니다.", "已移動 $count 項，保留原資料夾，可恢復。")
+                    return@launch
+                }
                 val outcome = ops.execute(targetPlan) { p -> progress = p }
                 executeJob = null
                 progress = null
                 onFinished(formatOutcomeMessage(outcome))
             } catch (_: CancellationException) {
+                // Attempted requests remain in the durable recovery log.
+            } catch (_: Exception) {
+                recoveryMessage = tr("操作未完成，请检查恢复记录。", "Operation incomplete; review recovery record.", "操作が完了していません。復元記録を確認してください。", "작업 미완료. 복구 기록을 확인하세요.", "操作未完成，請檢查恢復記錄。")
+            } finally {
                 executeJob = null
                 progress = null
+                recoveryTick++
             }
         }
     }
@@ -336,6 +366,40 @@ fun FolderStructureDialog(
                     }
                 }
 
+                if (!isExecuting) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = recoverable, onCheckedChange = { recoverable = it }, enabled = recoveryReady && !pendingRecovery)
+                        Spacer(Modifier.width(8.dp))
+                        Text(tr("可恢复移动（保留原文件夹）", "Recoverable move (keep original folders)", "復元可能な移動（元フォルダーを保持）", "복구 가능 이동 (원래 폴더 유지)", "可恢復移動（保留原資料夾）"))
+                    }
+                    if (recoverable && currentPlan != null && !RecoverableFolderMoves.eligible(currentPlan)) {
+                        Text(tr("暂仅支持普通文件移动，不支持重命名或归档。", "Only ordinary file moves are supported; no rename or archive changes.", "通常ファイルの移動のみ対応します。", "일반 파일 이동만 지원합니다.", "暫僅支援普通檔案移動。"))
+                    }
+                    if (pendingRecovery) {
+                        TextButton(onClick = {
+                            val owner = account ?: return@TextButton
+                            executeJob = scope.launch {
+                                try {
+                                    val remaining = recovery.restore(owner)
+                                    recoveryMessage = tr("未恢复 $remaining 项", "$remaining items remain", "未復元 $remaining 件", "미복구 $remaining 개", "未恢復 $remaining 項")
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { recoveryMessage = tr("恢复未完成，请重试。", "Recovery incomplete; retry.", "復元未完了。再試行してください。", "복구 미완료. 다시 시도하세요.", "恢復未完成，請重試。") }
+                                finally { executeJob = null; recoveryTick++ }
+                            }
+                        }) { Text(tr("恢复上次移动", "Restore last move", "前回の移動を復元", "마지막 이동 복구", "恢復上次移動")) }
+                        // The recovery record is intentionally not discarded automatically.
+                        TextButton(onClick = {
+                            val owner = account ?: return@TextButton
+                            executeJob = scope.launch {
+                                try { recovery.keep(owner) }
+                                catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { recoveryMessage = tr("无法保留结果", "Could not finalize", "確定できません", "확정 실패", "無法保留結果") }
+                                finally { executeJob = null; recoveryTick++ }
+                            }
+                        }) { Text(tr("保留移动结果（放弃恢复记录）", "Keep moves (discard recovery record)", "移動を確定（復元記録を破棄）", "이동 확정 (복구 기록 삭제)", "保留移動結果（放棄恢復記錄）")) }
+                    }
+                    recoveryMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
                 // Dry-run preview / execution progress surface
                 if (isExecuting) {
                     ExecutionProgressCard(progress = progress)

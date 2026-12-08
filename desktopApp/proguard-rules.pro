@@ -159,3 +159,7 @@
     long getPtr*(...);
     org.openani.mediamp.mpv.EventListener eventListener;
 }
+
+# Viewer plugin engine uses reflection for built-ins.
+-keep class org.mozilla.javascript.** { *; }
+-dontwarn org.mozilla.javascript.**

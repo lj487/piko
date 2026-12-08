@@ -1,6 +1,11 @@
 package dev.piko.shared.viewer
 
 import dev.piko.shared.viewer.imports.ImportRules
+import dev.piko.shared.viewer.imports.FakeCloud
+import dev.piko.shared.viewer.imports.ImportProblem
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlin.test.assertFailsWith
 import dev.piko.shared.viewer.imports.beforeVersionSuffix
 import dev.piko.shared.viewer.imports.normalizeVersionSuffix
 import kotlin.test.Test
@@ -55,5 +60,66 @@ class LibraryOrganizationTest {
             assertEquals("A (2)$suffix", beforeVersionSuffix("A$suffix", " (2)"))
         }
         assertEquals("New-UC.zh.source.ass", relatedSubtitleName("Old-LTX.zh.source.ass", "Old-LTX.mp4", "New-UC.mkv"))
+    }
+
+    @Test
+    fun previewListsVideoAndSubtitleWithoutChangingCloud() = runBlocking {
+        val cloud = FakeCloud()
+        val source = cloud.folder("/其他/新下载")
+        val video = cloud.put("/其他/新下载/QXZA-557.mp4", hash = "VIDEO")
+        val subtitle = cloud.put("/其他/新下载/QXZA-557.zh.srt", size = 1000, hash = "SUB")
+        val view = CatalogView(cloud.nodes.mapValues { (id, node) ->
+            CatalogRow(id, node.parent, node.name, node.item.isFolder, node.item.size, node.item.hash)
+        })
+        val before = cloud.all()
+        val plan = buildOrganizationPreview(1, view, planLibraryOrganization(view, PeopleIndex(emptyList()), rules, setOf("QXZA-557")))
+        assertEquals(before, cloud.all())
+        assertTrue(cloud.calls.isEmpty())
+        assertEquals(setOf(video, subtitle), plan.changes.map { it.id }.toSet())
+        assertEquals(setOf("/日本番号/QXZA/QXZA-557.mp4", "/日本番号/QXZA/字幕/QXZA-557.zh.srt"), plan.changes.map { it.after }.toSet())
+        val batch = plan.batches.single()
+        val serialized = Json.encodeToString(OrganizationRecovery.serializer(), OrganizationRecovery(1, plan.batches))
+        val restoredPlan = Json.decodeFromString(OrganizationRecovery.serializer(), serialized)
+        for ((change, destination) in preflightOrganizationBatch(cloud, batch)) {
+            relocateCloudFile(cloud, CatalogRow(change.id, change.originalParent, change.originalName, false, change.size, change.hash), destination, change.name)
+        }
+        assertEquals("/日本番号/QXZA/QXZA-557.mp4", cloud.pathOf(video))
+        for (change in restoredPlan.batches.single().changes.asReversed()) restoreOrganizationChange(cloud, change)
+        assertEquals("/其他/新下载/QXZA-557.mp4", cloud.pathOf(video))
+        assertEquals("/其他/新下载/QXZA-557.zh.srt", cloud.pathOf(subtitle))
+        assertEquals(source, cloud.nodes.getValue(video).parent)
+        // Idempotent after an interrupted restoration.
+        for (change in batch.changes.asReversed()) restoreOrganizationChange(cloud, change)
+    }
+
+    @Test
+    fun conflictingTargetIsSkippedAndRestoreNeverOverwrites() = runBlocking {
+        val cloud = FakeCloud()
+        val video = cloud.put("/其他/新下载/QXZA-557.mp4", hash = "A")
+        cloud.put("/日本番号/QXZA/QXZA-557.mp4", hash = "B")
+        val view = CatalogView(cloud.nodes.mapValues { (id, node) ->
+            CatalogRow(id, node.parent, node.name, node.item.isFolder, node.item.size, node.item.hash)
+        })
+        val plan = buildOrganizationPreview(1, view, planLibraryOrganization(view, PeopleIndex(emptyList()), rules, setOf("QXZA-557")))
+        assertTrue(plan.changes.none { it.id == video })
+        assertTrue(plan.skipped.isNotEmpty())
+        val original = cloud.nodes.getValue(video).parent
+        val target = cloud.folder("/其他/恢复测试")
+        val change = OrganizationChange(video, original, "/其他/新下载", "QXZA-557.mp4", "/其他/恢复测试", "new.mp4", cloud.nodes.getValue(video).item.size, "A")
+        cloud.rename(video, "new.mp4")
+        // A crash after rename but before move is recoverable.
+        restoreOrganizationChange(cloud, change)
+        assertEquals("/其他/新下载/QXZA-557.mp4", cloud.pathOf(video))
+        cloud.rename(video, "new.mp4")
+        cloud.move(listOf(video), target)
+        cloud.rename(video, "QXZA-557.mp4")
+        restoreOrganizationChange(cloud, change)
+        assertEquals("/其他/新下载/QXZA-557.mp4", cloud.pathOf(video))
+        cloud.rename(video, "new.mp4")
+        cloud.move(listOf(video), target)
+        val unrelated = cloud.put("/其他/新下载/QXZA-557.mp4", hash = "C")
+        assertFailsWith<ImportProblem> { restoreOrganizationChange(cloud, change) }
+        assertEquals("/其他/恢复测试/new.mp4", cloud.pathOf(video))
+        assertEquals("/其他/新下载/QXZA-557.mp4", cloud.pathOf(unrelated))
     }
 }

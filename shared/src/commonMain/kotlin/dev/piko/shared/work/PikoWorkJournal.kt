@@ -484,9 +484,10 @@ class PikoWorkJournal(
         account: String,
         kind: WorkJobKind,
         status: WorkJobStatus = WorkJobStatus.IN_PROGRESS,
+        strict: Boolean = false,
     ): List<StoredWorkJob> {
-        val db = store.databaseFor(account) ?: return emptyList()
-        return runCatching {
+        val db = store.databaseFor(account) ?: if (strict) error("Durable store unavailable") else return emptyList()
+        val result = runCatching {
             val out = ArrayList<StoredWorkJob>()
             db.query(
                 """
@@ -510,7 +511,8 @@ class PikoWorkJournal(
                 }
             }
             out
-        }.logFailure(TAG, "Failed to list durable work jobs kind=${kind.wireName}").getOrDefault(emptyList())
+        }.logFailure(TAG, "Failed to list durable work jobs kind=${kind.wireName}")
+        return if (strict) result.getOrThrow() else result.getOrDefault(emptyList())
     }
 
     fun saveCopyJob(

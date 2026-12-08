@@ -174,9 +174,22 @@ internal class ProcessingSync(private val context: WorkContext) {
                 require(data.size <= PROCESSING_MAX)
                 val mark = gcidOf(data)
                 val name = processingFileName(mark)
-                if (drive.listFiles(folder).none { !it.trashed && !it.isFolder && it.name == name && it.hash.uppercase() == mark }) {
-                    gate.permittingProcessing(folder, name, data.size.toLong(), mark) { context.repository().uploadBytes(folder, name, data).getOrThrow() }
+                val repository = context.repository()
+                if (context.owner != owner || repository.currentAccount != owner) return@withLock
+                val existingFile = pictureFile(drive.listFiles(folder), name)
+                val id = if (existingFile != null) {
+                    requirePictureMatch(existingFile, mark, data.size.toLong())
+                    existingFile.id
+                } else {
+                    if (context.owner != owner || repository.currentAccount != owner) return@withLock
+                    gate.permittingProcessing(folder, name, data.size.toLong(), mark) { repository.uploadBytes(folder, name, data).getOrThrow() }
                 }
+                if (context.owner != owner || repository.currentAccount != owner) return@withLock
+                val checked = pictureFile(drive.listFiles(folder), name) ?: error("processing batch not listed")
+                require(checked.id == id) { "processing batch identity mismatch" }
+                requirePictureMatch(checked, mark, data.size.toLong())
+                require(repository.readBytes(id).getOrThrow().contentEquals(data)) { "processing batch content mismatch" }
+                if (context.owner != owner || repository.currentAccount != owner) return@withLock
                 if (!keep(owner, mark, batch)) return@withLock
                 progress.update { ledger.value.overview(it.copy(folderPresent = true, lastWrite = context.now())) }
             }

@@ -164,11 +164,16 @@ internal fun PictureProcessingRow(work: ViewerWork) {
                 Metric(tr("延后重试", "Deferred retries", "再試行待ち", "지연 재시도", "延後重試"), pictures.retryLater.toString())
                 Metric(tr("本次运行成功", "Run successes", "今回成功", "실행 성공", "本次執行成功"), pictures.made.toString())
                 Metric(tr("运行失败次数", "Run failures", "実行失敗", "실행 실패", "執行失敗次數"), pictures.failed.toString())
+                if (pictures.stage.isNotBlank()) Text("当前阶段：${pictures.stage}")
+                Metric("本轮重新生成", pictures.generated.toString())
+                Metric("复用云端已有图片", pictures.reused.toString())
                 ErrorLine(pictures.why)
+                TextButton(enabled = !pictures.running, onClick = { work.pictures.retryNow() }) { Text("仅重试上传与索引同步") }
+                Note("主动处理会检查完整片库，包括历史缺图；现有图片及手选头像优先，同名冲突不覆盖。")
                 Note(tr("已生成图片会保留，重试优先上传或同步现有结果。人工选定的头像不会被自动替换。", "Generated pictures are retained for upload or sync retries. Manual portraits take priority.", "生成済み画像は再送・同期に使います。手動の人物写真を優先します。", "생성된 이미지를 보존하여 업로드나 동기화를 재시도합니다. 수동 사진이 우선입니다.", "已生成圖片會保留，重試優先上傳或同步既有結果。人工選定的頭像優先。"))
             }
         },
-        confirmButton = { TextButton(enabled = !pictures.running, onClick = { work.pictures.now() }) { Text(tr("立即处理", "Process now", "今すぐ処理", "지금 처리", "立即處理")) } },
+        confirmButton = { TextButton(enabled = !pictures.running, onClick = { work.pictures.now() }) { Text("扫描全库缺图并生成上传") } },
         dismissButton = { TextButton(onClick = { open = false }) { Text(tr("关闭", "Close", "閉じる", "닫기", "關閉")) } },
     )
 }

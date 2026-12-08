@@ -53,7 +53,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>把下载好的图片与视频存进相册时需要访问照片库。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>播放与预览时，应用内的本机代理只在本机回环上收发数据。</string>
+	<string>Piko uses the local network for media playback and to discover DLNA devices when you request casting.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

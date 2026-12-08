@@ -121,6 +121,24 @@ class PhoneIndexTest {
     }
 
     @Test
+    fun `review shows shared alias and historical ownership without merging on a shared video`() {
+        val first = Person("one", "甲", videoIds = listOf("v1"), also = listOf("原名"))
+        val second = Person("two", "乙", videoIds = listOf("v1", "v2"), also = listOf("原名"))
+        val files = mapOf("v1" to IndexedVideo("a.mp4", 10, "", "H1"), "v2" to IndexedVideo("b.mp4", 20, "", "H2"))
+        val old = PeopleIndex(listOf(first), files = files)
+        val base = PhoneIndexBase("folder", "file", "people-20261201-100000.json",
+            phoneIndexText(old, "{}", "20261201-100000"))
+        val current = PeopleIndex(listOf(first, second), files = files)
+        val draft = makePhoneIndexDraft(1, "owner", base, current, "dir")
+        val conflict = draft.preview.conflicts.single()
+        assertEquals(listOf("原名"), conflict.sharedSpellings)
+        assertEquals(1, conflict.sharedVideos)
+        assertEquals(1, conflict.historicalOverlap)
+        assertEquals(2, assertNotNull(parsePeopleIndex(draft.text)).people.size)
+        assertFailsWith<ImportProblem> { requireCurrentIndexDraft(draft, "owner", base, "dir") }
+    }
+
+    @Test
     fun `manual merge keeps the selected ID and combines video and source records`() {
         val first = Person("one", "樱泽", avatarHash = "A1", videoIds = listOf("v1"), also = listOf("桜沢"), sourceIds = setOf("avbase:71"))
         val second = Person("two", "樱泽", videoIds = listOf("v2"), also = listOf("桜澤"), sourceIds = setOf("avbase:72"))

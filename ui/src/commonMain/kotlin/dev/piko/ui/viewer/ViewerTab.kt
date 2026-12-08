@@ -711,7 +711,7 @@ private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
         },
         dismissButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
     )
-    if (reviewOpen && draft != null && conflict != null) PikoDialog(
+    if (reviewOpen && mergeTarget == null && draft != null && conflict != null) PikoDialog(
         onDismissRequest = { reviewOpen = false },
         title = { Text("同名人物审核 · 剩余 ${draft.conflicts.size} 对") },
         text = {
@@ -721,7 +721,7 @@ private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
                 Text("来源 ID：${if (conflict.sameSource) "有相同来源" else if (conflict.differentSources) "不同来源 ID，建议分开" else "资料不足"}")
                 Text("原名/别名重合：${conflict.sharedSpellings.joinToString("、").ifBlank { "无" }}")
                 Text("共同视频 ${conflict.sharedVideos} 个，历史归属重合 ${conflict.historicalOverlap} 个。共同视频本身不能证明是同一人。")
-                Text("只有确认同一人时才合并；将保留选中的人物 ID、头像、视频和来源。")
+                Text("只有确认同一人时才合并；将保留选中的人物 ID 和头像，汇总双方视频与来源。")
                 TextButton(enabled = !busy, onClick = { mergeTarget = conflict.first.id }) { Text("合并至人物 A") }
                 TextButton(enabled = !busy, onClick = { mergeTarget = conflict.second.id }) { Text("合并至人物 B") }
             }

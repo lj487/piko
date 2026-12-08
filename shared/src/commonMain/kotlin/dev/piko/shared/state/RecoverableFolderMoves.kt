@@ -36,7 +36,7 @@ class RecoverableFolderMoves(private val repository: PikoDriveRepository) {
         check(repository.currentAccount == account)
         val journal = requireNotNull(repository.workJournal)
         check(journal.isPersistentFor(account))
-        journal.listJobs(account, WorkJobKind.FOLDER_MOVE_RECOVERY)
+        journal.listJobs(account, WorkJobKind.FOLDER_MOVE_RECOVERY, strict = true)
             .singleOrNull { it.workId == KEY }?.let { Json.decodeFromString<FolderMoveRecovery>(it.payload) }
     }
 

@@ -142,8 +142,8 @@ class LibraryOrganization internal constructor(
         val view = context.catalog.completeTreeView(owner) ?: throw ImportProblem("请等待完整网盘目录同步完成")
         val rules = context.bookOf(context.rules() ?: organizationRules)
         checkOwner(owner)
-        val candidates = view.rows.values.filter { it.isVideo }.mapNotNull {
-            rules.uncensoredCode(stemOf(it.name)) ?: rules.javName(stemOf(it.name))?.code
+        val candidates = planLibraryOrganization(view, index, rules).flatMap { it.files }.mapNotNull {
+            rules.uncensoredCode(stemOf(it.row.name)) ?: rules.javName(stemOf(it.row.name))?.code
         }.distinct()
         val verified = verifiedCodes(candidates)
         checkOwner(owner)
@@ -174,7 +174,12 @@ class LibraryOrganization internal constructor(
             val record = OrganizationRecovery(context.now(), plan.batches)
             // The entire immutable plan must be durably written and read back before the first cloud mutation.
             persist(cursorKey(owner, record.id), "0")
-            persist(backupKey(owner), Json.encodeToString(OrganizationRecovery.serializer(), record))
+            try {
+                persist(backupKey(owner), Json.encodeToString(OrganizationRecovery.serializer(), record))
+            } catch (e: Exception) {
+                status.value = status.value.copy(recoveryBlocked = true)
+                throw e
+            }
             recovery = record
             attempted = 0
             status.value = status.value.copy(hasRecovery = true)
@@ -209,7 +214,7 @@ class LibraryOrganization internal constructor(
             status.value = status.value.copy(failed = 1)
             throw e
         } finally {
-            if (context.owner == owner && attempted > 0) onChanged()
+            if (context.owner == owner && attempted > 0) refreshAfterChange(owner)
         }
     }
 
@@ -245,7 +250,7 @@ class LibraryOrganization internal constructor(
                 status.value = status.value.copy(message = "有 $failed 项无法安全恢复，未覆盖文件，恢复记录保留，可重试。最近错误：${status.value.message}")
             }
         } finally {
-            if (context.owner == owner && batches.isNotEmpty()) onChanged()
+            if (context.owner == owner && batches.isNotEmpty()) refreshAfterChange(owner)
         }
     }
 
@@ -254,6 +259,13 @@ class LibraryOrganization internal constructor(
         if (recovery == null || status.value.recoveryBlocked) throw ImportProblem("没有可结束的恢复记录")
         clearRecovery(owner)
         status.value = OrganizationProgress(running = true, message = "已保留整理结果，可以重新扫描")
+    }
+
+    private fun refreshAfterChange(owner: String) {
+        // ViewerWork.refresh may need the lock held by ViewerWork.open during account switching.
+        context.scope.launch {
+            if (context.owner == owner) onChanged()
+        }
     }
 
     private suspend fun persist(key: String, value: String) {
@@ -365,30 +377,47 @@ private fun matchesOrganizationFile(change: OrganizationChange, item: CloudItem)
     item.id == change.id && !item.isFolder && item.size == change.size && item.hash.equals(change.hash, true)
 
 /** Verify the approved names/locations using live listings, before any member of the video/subtitle group changes. */
+private suspend fun exactOrganizationFolder(drive: ImportCloud, path: String): String? {
+    var parent = ""
+    for (part in path.split('/').filter { it.isNotEmpty() }) {
+        val matches = drive.list(parent).filter { it.name.equals(part, true) }
+        if (matches.isEmpty()) return null
+        val folder = matches.singleOrNull()?.takeIf { it.isFolder && it.name == part }
+            ?: throw ImportProblem("目录重名或类型冲突：$path")
+        parent = folder.id
+    }
+    return parent
+}
+
 internal suspend fun preflightOrganizationBatch(drive: ImportCloud, batch: OrganizationBatch): List<Pair<OrganizationChange, String>> {
     val folders = ImportFolders(drive)
     for (change in batch.changes) {
-        if (folders.find(change.originalPath) != change.originalParent) throw ImportProblem("原目录已变化：${change.originalPath}")
+        if (exactOrganizationFolder(drive, change.originalPath) != change.originalParent) throw ImportProblem("原目录已变化：${change.originalPath}")
         val source = drive.list(change.originalParent)
         if (source.none { matchesOrganizationFile(change, it) && it.name == change.originalName } ||
             source.any { it.id != change.id && it.name.equals(change.name, true) })
             throw ImportProblem("来源文件变化或重名：${change.before}")
-        val target = folders.find(change.destination)
+        val target = exactOrganizationFolder(drive, change.destination)
         if (change.destinationParent != null && target != change.destinationParent)
             throw ImportProblem("目标目录已变化：${change.destination}")
         if (target != null && drive.list(target).any { it.id != change.id && it.name.equals(change.name, true) })
             throw ImportProblem("目标已有同名文件：${change.after}")
     }
     // Folder creation is allowed only after the recovery plan has been saved by the caller.
-    return batch.changes.map { it to folders.ensure(it.destination) }
+    return batch.changes.map { change ->
+        val target = exactOrganizationFolder(drive, change.destination) ?: folders.ensure(change.destination)
+        if (target.isBlank() || exactOrganizationFolder(drive, change.destination) != target ||
+            drive.list(target).any { it.id != change.id && it.name.equals(change.name, true) })
+            throw ImportProblem("目标目录变化或重名：${change.after}")
+        change to target
+    }
 }
 
 /** Recover by stable ID, never guess or overwrite; tolerate a crash after rename but before move. */
 internal suspend fun restoreOrganizationChange(drive: ImportCloud, change: OrganizationChange, checkOwner: () -> Unit = {}) {
-    val folders = ImportFolders(drive)
-    if (change.originalParent.isBlank() || folders.find(change.originalPath) != change.originalParent)
+    if (change.originalParent.isBlank() || exactOrganizationFolder(drive, change.originalPath) != change.originalParent)
         throw ImportProblem("原目录不存在或已变化，需人工核对")
-    val target = folders.find(change.destination)
+    val target = exactOrganizationFolder(drive, change.destination)
     val original = drive.list(change.originalParent)
     val located = drive.locate(listOf(change.id))?.get(change.id)
         ?: original.singleOrNull { it.id == change.id }?.let { Located(change.originalParent, it) }

@@ -1,0 +1,313 @@
+name: Publish validated Windows x64 viewer 1.8.0
+on:
+  push:
+    branches: [codex/publish-desktop-1.8.0]
+    paths: [.github/workflows/publish-desktop-1.8.0.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: publish-desktop-1.8.0
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.repository == 'lj487/piko'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: lj487/piko
+      VALIDATED_SHA: 0b706bbe15bc35419d64b8c7573df0e6ddb15b25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Verify validated source
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only "$VALIDATED_SHA" HEAD)" = ".github/workflows/publish-desktop-1.8.0.yml"
+          gh run view 47994039402 --json headSha,status,jobs |
+            jq -e --arg sha "$VALIDATED_SHA" '.headSha == $sha and .status == "completed" and ([.jobs[] | select(.name == "jvm" or .name == "desktop-unit")] | length == 2 and all(.conclusion == "success"))'
+  windows:
+    needs: [validate]
+    permissions:
+      contents: read
+      actions: read
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      # Gradle 把 ORG_GRADLE_PROJECT_ 前缀的环境变量读作项目属性；带了它才是发布构建，见 build.gradle.kts
+      ORG_GRADLE_PROJECT_pikoDesktopVersion: 1.8.0
+      VERSION: 1.8.0
+      SIGNING_POLICY: unsigned
+    steps:
+      - uses: actions/checkout@v5
+
+      # Zulu 而不是 Temurin：Temurin 25 的发行包不带 jmods，release 变体的 ProGuard 读不到
+      # java.lang.Object，jlink 也无从取模块；Temurin 也不发 Windows ARM64 的 25
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: zulu
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      # 常规发版时 x64 已由并行的 test / desktop-unit 跑过；这里仅在 arm64（暴露 ARM64 WinRT 与原生库问题）
+      # 或 windows-only 单独演练时运行。
+      - name: Test
+        id: test
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktopApp:desktopTest --no-daemon --stacktrace `
+            '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
+            '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "desktopTest failed on first attempt (exit $LASTEXITCODE), archiving report and retrying..."
+            "retried=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            if (Test-Path desktopApp/build/reports/tests) {
+              Copy-Item desktopApp/build/reports/tests desktopApp/build/reports/tests-attempt1 -Recurse -Force
+            }
+            .\gradlew.bat :desktopApp:desktopTest --no-daemon --stacktrace --rerun-tasks `
+              '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
+              '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
+          }
+          $testExit = $LASTEXITCODE
+          Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like '*KotlinCompileDaemon*' } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          if ($testExit -ne 0) { exit $testExit }
+
+      - name: Upload test report
+        if: failure() || steps.test.outputs.retried == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-test-report-x64
+          path: |
+            desktopApp/build/reports/tests
+            desktopApp/build/reports/tests-attempt1
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Install WiX Toolset
+        continue-on-error: true
+        run: choco install wixtoolset -y --no-progress
+
+      # 近几个旧版的文件清单：运行时、mpv 与它们不同时，补丁包把这些文件也带上，便携版不必下整包。
+      # 不再给补丁的旧版（1.0.0）的清单另放，构建时核对它们确实走不了补丁，理由见 update-bases.sh
+      - name: Update bases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/update-bases.sh "$VERSION" "x64" "$RUNNER_TEMP/update-bases" "$RUNNER_TEMP/update-retired"
+
+      - name: Build application image
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktopApp:createReleaseDistributable --no-daemon --no-configuration-cache --no-parallel --stacktrace `
+            '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true' `
+            '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
+            '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
+          $buildExit = $LASTEXITCODE
+          Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like '*KotlinCompileDaemon*' } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          if ($buildExit -ne 0) { exit $buildExit }
+
+      # 打包出的类逐个让 JVM 校验。ProGuard 改写过的字节码可能校验不过，而那只在装上之后
+      # 进到某一页才崩，gradle run 与单测都走不到（见 desktopApp/package/VerifyClasses.java）
+      - name: Verify classes
+        run: java -Xverify:all desktopApp/package/VerifyClasses.java desktopApp/build/compose/binaries/main-release/app/Piko/app
+
+      # SignPath 正式生产证书尚未就绪，暂时注释掉签名步骤，直接用构建出的应用目录打包
+      # - name: Upload unsigned launcher
+      #   id: unsigned-launcher
+      #   uses: actions/upload-artifact@v6
+      #   with:
+      #     name: unsigned-launcher-x64
+      #     path: desktopApp/build/compose/binaries/main-release/app/Piko/Piko.exe
+      #     if-no-files-found: error
+      #     retention-days: 3
+      #
+      # - name: Sign launcher
+      #   id: sign-launcher
+      #   uses: signpath/github-action-submit-signing-request@v3
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: 641251b4-b3c6-4958-88f3-a5e9349050cc
+      #     project-slug: piko
+      #     signing-policy-slug: ${{ env.SIGNING_POLICY }}
+      #     artifact-configuration-slug: windows-launcher
+      #     github-artifact-id: ${{ steps.unsigned-launcher.outputs.artifact-id }}
+      #     wait-for-completion: true
+      #     output-artifact-directory: ${{ runner.temp }}/signed-launcher
+
+      - name: Stage application image
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # & .github/scripts/verify-windows-signature.ps1 -Path "$env:RUNNER_TEMP/signed-launcher/Piko.exe" -TestCertificate:($env:SIGNING_POLICY -eq 'test-signing')
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/signed-image" | Out-Null
+          # robocopy 保留文件时间；AOT 缓存依赖 jar 的修改时间。
+          robocopy desktopApp/build/compose/binaries/main-release/app/Piko "$env:RUNNER_TEMP/signed-image/Piko" /E /COPY:DAT /DCOPY:DAT /NFL /NDL /NJH /NJS
+          if ($LASTEXITCODE -ge 8) { throw "robocopy failed: $LASTEXITCODE" }
+          # Copy-Item "$env:RUNNER_TEMP/signed-launcher/Piko.exe" "$env:RUNNER_TEMP/signed-image/Piko/Piko.exe" -Force
+          exit 0
+
+      - name: Package application
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktopApp:packageReleaseMsi :desktopApp:packageReleaseUpdate --no-daemon --no-configuration-cache --no-parallel --stacktrace `
+            '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true' `
+            '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
+            '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC' `
+            "-PpikoSignedAppImage=$env:RUNNER_TEMP/signed-image/Piko" "-PpikoUpdateBases=$env:RUNNER_TEMP/update-bases" "-PpikoUpdateRetired=$env:RUNNER_TEMP/update-retired"
+
+      - name: Collect artifacts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binaries = 'desktopApp/build/compose/binaries/main-release'
+          $appDir = "$env:RUNNER_TEMP/signed-image/Piko"
+          if (-not (Test-Path "$appDir/Piko.exe")) { throw "缺少 $appDir/Piko.exe" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          # 便携版（.7z，带 portable 标记），见 .github/scripts/pack-portable.ps1
+          & .github/scripts/pack-portable.ps1 -AppDir $appDir -Output "dist/piko-windows-x64-$env:VERSION.7z"
+          # 两个架构的 MSI 同名，按架构改名
+          $msi = Get-ChildItem "$binaries/msi/*.msi" | Select-Object -First 1
+          if (-not $msi) { throw 'packageReleaseMsi 没有产出 MSI' }
+          Copy-Item $msi.FullName "dist/piko-windows-x64-$env:VERSION.msi"
+          # 应用内更新的 files.json 与 app.zip，名字由 packageReleaseUpdate 定好
+          Copy-Item "$binaries/update/*" dist/
+          Get-ChildItem dist | Format-Table Name, Length
+
+      # - name: Upload unsigned MSI
+      #   id: unsigned-msi
+      #   uses: actions/upload-artifact@v6
+      #   with:
+      #     name: unsigned-msi-x64
+      #     path: dist/*.msi
+      #     if-no-files-found: error
+      #     retention-days: 3
+      #
+      # - name: Sign MSI
+      #   id: sign-msi
+      #   uses: signpath/github-action-submit-signing-request@v3
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: 641251b4-b3c6-4958-88f3-a5e9349050cc
+      #     project-slug: piko
+      #     signing-policy-slug: ${{ env.SIGNING_POLICY }}
+      #     artifact-configuration-slug: windows-msi
+      #     github-artifact-id: ${{ steps.unsigned-msi.outputs.artifact-id }}
+      #     wait-for-completion: true
+      #     output-artifact-directory: ${{ runner.temp }}/signed-msi
+
+      - name: Verify packages
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "piko-windows-x64-$env:VERSION"
+          # Copy-Item "$env:RUNNER_TEMP/signed-msi/$name.msi" "dist/$name.msi" -Force
+          # & .github/scripts/verify-windows-signature.ps1 -Path "$env:RUNNER_TEMP/signed-image/Piko/Piko.exe", "dist/$name.msi" -TestCertificate:($env:SIGNING_POLICY -eq 'test-signing')
+          & .github/scripts/verify-windows-packages.ps1 -Dist dist -Prefix $name -Launcher "$env:RUNNER_TEMP/signed-image/Piko/Piko.exe" -Work "$env:RUNNER_TEMP/verify-packages"
+
+      # - name: Signing request links
+      #   if: always()
+      #   shell: pwsh
+      #   env:
+      #     LAUNCHER_REQUEST: ${{ steps.sign-launcher.outputs.signing-request-web-url }}
+      #     MSI_REQUEST: ${{ steps.sign-msi.outputs.signing-request-web-url }}
+      #   run: |
+      #     "### Windows x64 ($env:SIGNING_POLICY)" >> $env:GITHUB_STEP_SUMMARY
+      #     "Launcher: $env:LAUNCHER_REQUEST" >> $env:GITHUB_STEP_SUMMARY
+      #     "MSI: $env:MSI_REQUEST" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload package verification logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-signing-logs-x64
+          path: ${{ runner.temp }}/verify-packages/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Verify portable launch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = "$env:RUNNER_TEMP/verify-packages/portable/Piko"
+          $exe = Join-Path $app 'Piko.exe'
+          $p = Start-Process -FilePath $exe -WorkingDirectory $app -PassThru
+          try {
+            Start-Sleep -Seconds 25
+            $p.Refresh()
+            if ($p.HasExited) { throw "Portable launcher exited with code $($p.ExitCode)" }
+          } finally {
+            Get-Process -Name Piko -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-1.8.0-dist
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [validate, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: lj487/piko
+      RELEASE_TAG: desktop-1.8.0
+      RELEASE_COMMIT: 0b706bbe15bc35419d64b8c7573df0e6ddb15b25
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x64-1.8.0-dist
+          path: dist
+      - name: Verify and publish Windows assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          for suffix in .msi .7z -files.json -app.zip -image.zip; do
+            test -s "piko-windows-x64-1.8.0$suffix"
+          done
+          python3 - <<'PY'
+          import pathlib, json, zipfile
+          p = pathlib.Path("piko-windows-x64-1.8.0")
+          for suffix in ("-app.zip", "-image.zip"):
+              with zipfile.ZipFile(str(p)+suffix) as z:
+                  assert z.testzip() is None
+          data = json.loads(pathlib.Path(str(p)+"-files.json").read_text(encoding="utf-8-sig"))
+          assert any(x["path"] == "Piko.exe" for x in data["files"])
+          PY
+          sha256sum -- * > SHA256SUMS.txt
+          cat > ../release-notes.md <<'NOTES'
+          ## Windows x64 1.8.0
+          与 iOS 1.8.0 同一业务源码。我的页面简化、网盘整理与查重、人物识别及封面头像处理记录、跨设备同步、电脑任务面板和审核请求等共享功能同步更新。
+          保留 Windows 原生播放器与系统功能。电脑端配套服务须另行升级及配置。
+          提供 MSI 安装包、7z 便携版及原生更新包；未使用正式代码签名证书。发布仅通过 Windows x64 构建、包校验及便携启动检查，不宣称完整安装升级端到端验收或 Windows 10 真机验证。
+          [共享与桌面测试](https://github.com/lj487/piko/actions/runs/47994039402)
+          NOTES
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" ./* --target "$RELEASE_COMMIT" --title 'Piko 看片版 1.8.0（Windows x64）' --notes-file ../release-notes.md --draft --latest=false
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          gh release view "$RELEASE_TAG" --json targetCommitish,assets > ../assets.json
+          python3 - <<'PY'
+          import json, pathlib, hashlib
+          r=json.loads(pathlib.Path("../assets.json").read_text())
+          assert r["targetCommitish"] == "0b706bbe15bc35419d64b8c7573df0e6ddb15b25"
+          assets={a["name"]:a for a in r["assets"]}
+          for f in pathlib.Path(".").iterdir():
+              if f.is_file():
+                  with f.open("rb") as h:
+                      assert assets[f.name]["digest"] == "sha256:"+hashlib.file_digest(h,"sha256").hexdigest(), f.name
+          PY
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest=false

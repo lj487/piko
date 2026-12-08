@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -35,6 +36,7 @@ import dev.piko.shared.viewer.ViewerWork
 import dev.piko.shared.viewer.plugins.PluginHooks
 import dev.piko.shared.viewer.plugins.PluginInfo
 import dev.piko.shared.viewer.plugins.PluginKind
+import dev.piko.shared.viewer.plugins.PluginPermission
 import dev.piko.shared.viewer.plugins.ViewerPlugins
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.PikoDialog
@@ -70,6 +72,7 @@ internal fun PluginsPanel(work: ViewerWork, onDismiss: () -> Unit) {
     val state by work.plugins.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var importing by remember { mutableStateOf(false) }
+    var reviewing by remember { mutableStateOf<PluginInfo?>(null) }
     val title = tr("插件", "Plugins", "プラグイン", "플러그인", "外掛")
     PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
         val sheet = this
@@ -84,6 +87,7 @@ internal fun PluginsPanel(work: ViewerWork, onDismiss: () -> Unit) {
                     "放在網盤 /_片库/插件。.json 是設定，放進去就生效；.js 是腳本，要在這裡打開才跑。出錯、逾時的腳本會停下，那一處照原來的樣子，原因寫在下面。",
                 ),
             )
+            Note("脚本权限按账号和版本单独保存。新插件或更新后的插件默认关闭；文件移动、改名及待删除须单独授权并逐次确认。脚本不能联网、访问本机文件、上传任意文件或读取登录凭据。")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (work.canPickFiles) {
                     OutlinedButton(enabled = !importing, onClick = {
@@ -106,14 +110,53 @@ internal fun PluginsPanel(work: ViewerWork, onDismiss: () -> Unit) {
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
             items(state.plugins, key = { it.name }) { plugin ->
-                PluginRow(plugin) { on -> scope.launch { work.plugins.enable(plugin.name, on) } }
+                PluginRow(plugin, onPermissions = { reviewing = plugin }) { on ->
+                    if (on) reviewing = plugin
+                    else scope.launch { work.plugins.setPermissions(plugin.name, plugin.identity, emptySet()) }
+                }
             }
         }
+    }
+    reviewing?.let { plugin ->
+        PermissionDialog(plugin, onDismiss = { reviewing = null }, onSave = { permissions ->
+            reviewing = null
+            work.detached { work.plugins.setPermissions(plugin.name, plugin.identity, permissions) }
+        })
     }
 }
 
 @Composable
-private fun PluginRow(plugin: PluginInfo, onToggle: (Boolean) -> Unit) {
+private fun PermissionDialog(plugin: PluginInfo, onDismiss: () -> Unit, onSave: (Set<PluginPermission>) -> Unit) {
+    var selected by remember(plugin.name, plugin.identity) { mutableStateOf(plugin.permissions) }
+    val write = setOf(PluginPermission.SUBTITLES, PluginPermission.MOVE, PluginPermission.RENAME, PluginPermission.PENDING)
+    PikoDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("插件授权：${plugin.name}") },
+        text = {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Note("版本指纹：${plugin.identity.take(16)}。仅授权所需功能。取消不会保存；全部取消即停用。")
+                for (permission in PluginPermission.entries) {
+                    val enabled = permission !in write || PluginPermission.ACTION_READ in selected
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = permission in selected, enabled = enabled, onCheckedChange = { checked ->
+                            selected = if (checked) selected + permission else {
+                                val next = selected - permission
+                                if (permission == PluginPermission.ACTION_READ) next - write else next
+                            }
+                        })
+                        Text(permission.label, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                Note("移动、改名和移到待删除仍必须确认具体操作预览。禁止永久删除、分享、访问密码和任意网络请求。")
+            }
+        },
+        confirmButton = { PikoDialogConfirm(label = if (selected.isEmpty()) "撤销全部权限" else "保存授权", onClick = { onSave(selected) }) },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun PluginRow(plugin: PluginInfo, onPermissions: () -> Unit, onToggle: (Boolean) -> Unit) {
     Row(
         // 脚本整行都能点开关（读屏也读得到是开关）
         modifier = Modifier.fillMaxWidth()
@@ -141,6 +184,10 @@ private fun PluginRow(plugin: PluginInfo, onToggle: (Boolean) -> Unit) {
             }
             detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             plugin.problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            if (plugin.kind == PluginKind.SCRIPT) {
+                Text("已授权 ${plugin.permissions.size} 项 · ${plugin.identity.take(12)}", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onPermissions) { Text("权限管理") }
+            }
         }
         if (plugin.kind == PluginKind.SCRIPT) Switch(checked = plugin.enabled, onCheckedChange = null)
     }

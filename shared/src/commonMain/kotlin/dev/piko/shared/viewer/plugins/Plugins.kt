@@ -197,8 +197,8 @@ class ViewerPlugins internal constructor(
             if (files != saved.value.files) {
                 val names = files.mapTo(HashSet()) { it.name }
                 loaded = emptyList()
-                saved.change { old -> old.copy(files = files, on = emptySet(),
-                    grants = old.grants.filter { (name, grant) -> name in names && files.first { it.name == name }.identity() == grant.identity }) }
+                check(saved.changeForDurably(account) { old -> old.copy(files = files, on = emptySet(),
+                    grants = old.grants.filter { (name, grant) -> name in names && files.first { it.name == name }.identity() == grant.identity }) }) { "插件授权保存失败" }
                 apply()
             }
             states.update { it.copy(problem = duplicates.takeIf { it.isNotEmpty() }?.joinToString("、", prefix = "同名插件已停用：")) }
@@ -211,6 +211,12 @@ class ViewerPlugins internal constructor(
     }
 
     /** 打开、关上一个脚本。 */
+    /** Writes require a successful fresh cloud read; cached scripts may only serve offline UI hooks. */
+    suspend fun refreshForAction(): Boolean {
+        refresh(force = true)
+        return state.value.problem == null
+    }
+
     /** Compatibility entry point grants only metadata hooks and action preview, never file writes. */
     suspend fun enable(name: String, on: Boolean) {
         val file = state.value.plugins.firstOrNull { it.name == name } ?: return
@@ -224,10 +230,14 @@ class ViewerPlugins internal constructor(
         if (file.identity() != identity) return@withLock
         val accepted = validPluginPermissions(permissions)
         loaded = emptyList()
-        if (!saved.changeForDurably(account) { old ->
-            old.copy(on = emptySet(), grants = if (accepted.isEmpty()) old.grants - name else old.grants + (name to PluginGrant(identity, accepted)))
-        }) return@withLock
-        apply()
+        try {
+            if (!saved.changeForDurably(account) { old ->
+                old.copy(on = emptySet(), grants = if (accepted.isEmpty()) old.grants - name else old.grants + (name to PluginGrant(identity, accepted)))
+            }) return@withLock
+            apply()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            states.update { it.copy(problem = "授权保存失败：${e.message.orEmpty()}") }
+        }
     }
 
     fun access(action: PluginAction): PluginAccess? = loaded.firstOrNull {

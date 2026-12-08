@@ -15,6 +15,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.assertFalse
 
 class PluginsTest {
     private class Memory : PikoCacheStore {
@@ -147,7 +148,10 @@ class PluginsTest {
         folder.put("a.js", "function sortPeople(p) { return p.map(function (x) { return x.id; }); }")
         plugins.refresh(force = true)
         assertEquals(2, folder.reads)
-        assertEquals(people.map { it.id }, plugins.sortPeople(people, emptySet())?.map { it.id }, "换了内容照样开着")
+        assertNull(plugins.sortPeople(people, emptySet()), "更新后必须重新授权")
+        assertFalse(plugins.state.value.plugins.single().enabled)
+        plugins.enable("a.js", true)
+        assertEquals(people.map { it.id }, plugins.sortPeople(people, emptySet())?.map { it.id })
         folder.files.clear()
         plugins.refresh(force = true)
         assertTrue(plugins.state.value.plugins.isEmpty())
@@ -206,5 +210,35 @@ class PluginsTest {
         assertNull(plugins.sortPeople(people, emptySet()))
         assertEquals("这个版本跑不了脚本", plugins.state.value.plugins.first { it.name == "b.js" }.problem)
         assertTrue(plugins.state.value.noEngine)
+    }
+
+    @Test
+    fun `permissions gate hooks and revoke old action access on version change`() = runBlocking {
+        val name = "scope.js"
+        folder.put(name, """
+            function sortPeople(p) { return []; }
+            function classify(v) { return {}; }
+            function actions() { return [{id:'a',title:'action'}]; }
+            function run(input) { return []; }
+        """.trimIndent())
+        val plugins = plugins().apply { open("me"); refresh(force = true) }
+        val version = plugins.state.value.plugins.single().identity
+        plugins.setPermissions(name, version, setOf(PluginPermission.PEOPLE, PluginPermission.MOVE))
+        assertEquals(setOf(PluginPermission.PEOPLE), plugins.state.value.plugins.single().permissions)
+        assertTrue(plugins.has(PluginHooks.PEOPLE))
+        assertFalse(plugins.has(PluginHooks.CLASSIFY))
+        assertTrue(plugins.state.value.actions.isEmpty())
+        plugins.setPermissions(name, version, setOf(PluginPermission.ACTION_READ, PluginPermission.RENAME))
+        val action = plugins.state.value.actions.single()
+        val access = assertNotNull(plugins.access(action))
+        assertEquals(setOf(PluginPermission.ACTION_READ, PluginPermission.RENAME), access.permissions)
+        assertFalse(plugins.has(PluginHooks.PEOPLE))
+        plugins.setPermissions(name, version, emptySet())
+        assertFalse(plugins.authorized(action, access))
+        assertNull(plugins.run(action, JsonObject(emptyMap())))
+        folder.put(name, "function sortPeople(p) { return []; }")
+        plugins.refresh(force = true)
+        plugins.setPermissions(name, version, setOf(PluginPermission.PEOPLE))
+        assertFalse(plugins.state.value.plugins.single().enabled)
     }
 }

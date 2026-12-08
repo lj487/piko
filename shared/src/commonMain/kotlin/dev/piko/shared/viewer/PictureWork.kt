@@ -145,8 +145,11 @@ class PictureWork internal constructor(
         context.scope.launch { ViewerBusy.holding { make(asked = true) } }
     }
 
+    /** 仅续传已有图片和索引，不读取视频、不生成新图片。 */
+    fun retryNow() { context.scope.launch { ViewerBusy.holding { make(asked = true, retryOnly = true) } } }
+
     /** 连着 Wi-Fi、在充电、手机不烫时做几张。[most] 是这次最多几张；[asked] 是人点的，不等充电。 */
-    suspend fun make(most: Int = 20, asked: Boolean = false) {
+    suspend fun make(most: Int = 20, asked: Boolean = false, retryOnly: Boolean = false) {
         val tools = context.tools ?: return
         val owner = context.owner ?: return
         if (!tools.onWifi || (!asked && !tools.resting) || !making.tryLock()) return
@@ -163,7 +166,7 @@ class PictureWork internal constructor(
             madeThisRound = resumePictures(owner, asked)
             recount()
             pictureState.update { it.copy(stage = "扫描缺少海报和头像的文件") }
-            val todo = wanted(tools, asked)
+            val todo = if (retryOnly) emptyList() else wanted(tools, asked)
             pictureState.update { it.copy(waiting = todo.size) }
             if (context.owner != owner || !tools.onWifi) return
             var done = 0
@@ -176,7 +179,7 @@ class PictureWork internal constructor(
                     val existing = existingPicture(owner, task.key)
                     if (existing != null) {
                         registerUploaded(owner, task.key, existing)
-                        syncPicture(owner, task.key, existing)
+                        syncPicture(owner, task.key, existing, verifiedThisRun = true)
                         pictureState.update { it.copy(reused = it.reused + 1) }
                     } else {
                     pictureState.update { it.copy(stage = "生成并校验图片") }
@@ -248,23 +251,24 @@ class PictureWork internal constructor(
         val complete = view ?: throw ImportProblem("完整目录尚未同步，暂停生成")
         if (context.owner != owner) return emptyList()
         val posters = missingPosterRows(index, complete) { key ->
-            key in known.posters || context.processing.get("poster", key) != null || !due(key)
+            (key in known.posters && key in known.verified) || context.processing.get("poster", key) != null || !due(key)
         }.mapNotNull { (row, path) -> processedVideoKey(row.hash)?.let { key -> PictureTask(key) { posterFor(tools, rules, row, path) } } }
         val freshNamed = fresh().flatMap { video ->
             video.people.map { Triple(personIdOf(it), it, false) to video } +
                 video.identifiedPeople.map { Triple(it.id, it.name, true) to video }
         }.groupBy { it.first.first }
         val rows = complete.videos.associateBy { it.first.id }
+        val ownerCounts = grown.people.flatMap { it.videoIds.distinct() }.groupingBy { it }.eachCount()
         val heads = grown.people.filter { person ->
-            !person.isDraft && person.avatarHash.isBlank() && person.id !in known.chosen &&
-                person.id !in known.heads && context.processing.get("head", person.id) == null && due(person.id)
+            PERSON_PICTURE_KEY.matches(person.id) && !person.isDraft && index.person(person.id)?.avatarHash.isNullOrBlank() && person.id !in known.chosen &&
+                (person.id !in known.heads || person.id !in known.verified) && context.processing.get("head", person.id) == null && due(person.id)
         }.mapNotNull { person ->
             val named = freshNamed[person.id].orEmpty()
             // For established people, use their indexed videos only; do not guess an identity.
             val indexed = person.videoIds.mapNotNull { id ->
                 val (row, path) = rows[id] ?: return@mapNotNull null
                 val kind = if (path.startsWith("/日本番号/")) PersonKind.CODE else if (PersonKind.WESTERN in person.kinds) PersonKind.WESTERN else PersonKind.PERSON
-                val single = grown.people.count { id in it.videoIds } == 1
+                val single = ownerCounts[id] == 1
                 FreshVideo(row, path, if (single) listOf(person.name) else emptyList(), kind, false)
             }
             val videos = (named.map { it.second } + indexed).distinctBy { it.row.id }
@@ -444,28 +448,41 @@ class PictureWork internal constructor(
      * 没传上去、没告诉成就换回原来的，把原因抛出去。
      */
     suspend fun useHead(person: String, bytes: ByteArray) = withContext(Dispatchers.Default) {
-        require(bytes.size in HEAD_BYTES)
+        val owner = context.owner ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        val tools = context.tools ?: throw ImportProblem("没有图片解码工具")
+        require(PERSON_PICTURE_KEY.matches(person) && validPicture(tools, bytes))
+        requireOwner(owner)
         val hash = gcidOf(bytes)
         val before = saved.value.chosen[person]
         try {
             context.kept.writeStream(headKey(hash)) { it.write(bytes) }
+            requireOwner(owner)
             context.kept.pathOf(headKey(hash))?.let { path -> localState.update { it + (hash to path) } }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // 存不下就等网盘的缩略图
+            requireOwner(owner)
             PikoLog.w(TAG, "Portrait not kept on the phone: ${e::class.simpleName}")
         }
-        saved.change { it.copy(chosen = it.chosen + (person to hash)) }
-        context.scope.launch { onMade() }
+        if (!saved.changeForDurably(owner) { it.copy(chosen = it.chosen + (person to hash)) }) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        context.scope.launch { if (context.owner == owner) onMade() }
         try {
-            put(HEADS_FOLDER, "$person-${hash.take(8).lowercase()}.jpg", bytes, hash)
+            put(HEADS_FOLDER, "$person-${hash.take(8).lowercase()}.jpg", bytes, hash, owner)
+            pictureDirectory(owner, listOf(LIBRARY_FOLDER, CHANGES_FOLDER), true)
+            requireOwner(owner)
             context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.LOOK, person = person, video = hash))
         } catch (e: CancellationException) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                saved.changeFor(owner) { record ->
+                    if (record.chosen[person] != hash) record else if (before == null) record.copy(chosen = record.chosen - person) else record.copy(chosen = record.chosen + (person to before))
+                }
+            }
             throw e
         } catch (e: Exception) {
-            saved.change { if (before == null) it.copy(chosen = it.chosen - person) else it.copy(chosen = it.chosen + (person to before)) }
-            context.scope.launch { onMade() }
+            saved.changeFor(owner) { record ->
+                if (record.chosen[person] != hash) record else if (before == null) record.copy(chosen = record.chosen - person) else record.copy(chosen = record.chosen + (person to before))
+            }
+            context.scope.launch { if (context.owner == owner) onMade() }
             throw e
         }
     }
@@ -507,13 +524,13 @@ class PictureWork internal constructor(
             put(pictureFolder(key), "$key.jpg", bytes, hash, owner)
             registerUploaded(owner, key, hash)
         }
-        syncPicture(owner, key, saved.value.unsent[key] ?: throw ImportProblem("待同步记录丢失"))
+        syncPicture(owner, key, saved.value.unsent[key] ?: throw ImportProblem("待同步记录丢失"), verifiedThisRun = true)
     }
 
-    private suspend fun syncPicture(owner: String, key: String, hash: String) {
+    private suspend fun syncPicture(owner: String, key: String, hash: String, verifiedThisRun: Boolean = false) {
         requireOwner(owner)
         pictureState.update { it.copy(stage = "核验云端图片并同步索引") }
-        if (existingPicture(owner, key) != hash) throw ImportProblem("已上传图片缺失或发生变化，暂不写入索引")
+        if (!verifiedThisRun && existingPicture(owner, key) != hash) throw ImportProblem("已上传图片缺失或发生变化，暂不写入索引")
         val kind = if (key.startsWith("p")) "head" else "poster"
         context.processing.publish(owner, listOf(ProcessingRecord(kind, key, listOf(hash))))
         if (context.processing.get(kind, key)?.values?.singleOrNull() != hash)
@@ -623,6 +640,7 @@ class PictureWork internal constructor(
     }
 
     private companion object {
+        val PERSON_PICTURE_KEY = Regex("p[0-9a-f]{16}")
         const val PICTURE_RETRY = 24L * 3600
         const val TRANSIENT_RETRY = 15L * 60
         const val SAVED_VERSION = 3

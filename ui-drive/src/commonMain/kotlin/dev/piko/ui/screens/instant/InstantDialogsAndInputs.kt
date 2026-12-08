@@ -127,6 +127,21 @@ internal fun NoticeBanner(notice: PanelNotice) {
 @Composable
 internal fun LinkInput(state: InstantSheetState) {
     val platform = LocalPikoPlatform.current
+    var importNotice by remember(state) { mutableStateOf<String?>(null) }
+    val pickLinks = platform.rememberLinkFilesLauncher { links, failed, limited ->
+        if (state.canEdit && state.input.isBlank()) {
+            if (links.isNotBlank()) state.updateInput(links)
+            importNotice = if (failed == 0 && limited == 0) null else tr(
+                "无法读取 $failed 个文件，$limited 个文件受批量上限限制",
+                "$failed unreadable files; $limited files affected by import limits",
+                "読み込み失敗 $failed 件、上限の対象 $limited 件",
+                "읽기 실패 $failed개, 한도 제한 $limited개",
+                "無法讀取 $failed 個檔案，$limited 個檔案受批次上限限制",
+            )
+        } else {
+            importNotice = tr("输入已改变，请重新导入", "Input changed; import again", "入力が変わりました。再度読み込んでください", "입력이 변경되었습니다. 다시 가져오세요", "輸入已變更，請重新匯入")
+        }
+    }
     LinkInputField(
         value = state.input,
         hasResolution = state.resolution != null,
@@ -137,6 +152,12 @@ internal fun LinkInput(state: InstantSheetState) {
             if (!clip.isNullOrBlank()) state.updateInput(clip.trim())
         },
     )
+    if (pickLinks != null) {
+        TextButton(onClick = pickLinks, enabled = state.canEdit && state.input.isBlank()) {
+            Text(tr("从 TXT / 种子导入", "Import TXT / torrent", "TXT / トレントから読み込む", "TXT / 토렌트 가져오기", "從 TXT / 種子匯入"))
+        }
+    }
+    importNotice?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 }
 
 @Composable

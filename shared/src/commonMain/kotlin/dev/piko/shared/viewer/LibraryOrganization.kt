@@ -425,7 +425,8 @@ internal suspend fun restoreOrganizationChange(drive: ImportCloud, change: Organ
         ?: throw ImportProblem("找不到原文件 ID")
     if (!matchesOrganizationFile(change, located.item)) throw ImportProblem("文件内容已变化")
     if (located.parent == change.originalParent && located.item.name == change.originalName) return
-    if (located.item.name != change.name ||
+    // An interrupted restore may have renamed at the approved destination but not yet moved.
+    if (located.item.name !in setOf(change.name, change.originalName) ||
         (located.parent != change.originalParent && located.parent != target) ||
         (located.parent != change.originalParent && change.destinationParent != null && target != change.destinationParent))
         throw ImportProblem("文件已被其他操作移动或改名")

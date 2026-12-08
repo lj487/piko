@@ -424,6 +424,21 @@ class DesktopPikoPlatform(
         }
     }
 
+    @Composable
+    override fun rememberLinkFilesLauncher(onPicked: (String, Int, Int) -> Unit): () -> Unit {
+        val scope = rememberCoroutineScope()
+        return {
+            val owner = activeWindow()
+            scope.launch {
+                val files = AwtDialogs.chooseFiles(owner, tr("导入 TXT 或种子", "Import TXT or torrent files", "TXT またはトレントを読み込む", "TXT 또는 토렌트 가져오기", "匯入 TXT 或種子"))
+                if (files.isNotEmpty()) {
+                    val result = withContext(Dispatchers.IO) { dev.piko.shared.state.LinkFileReader.read(files.toList()) }
+                    onPicked(result.links.joinToString("\n") { it.uri }, result.failed, result.skipped)
+                }
+            }
+        }
+    }
+
     override val uploadPicker: UploadPicker = object : UploadPicker {
         @Composable
         override fun rememberFilesLauncher(onPicked: (List<String>) -> Unit): () -> Unit {

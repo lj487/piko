@@ -26,7 +26,7 @@ import kotlinx.serialization.json.putJsonObject
 /*
  * 手机写的人物索引（用户 2026-12-03：电脑长期不开时手机也要能用，整理好的写回网盘，下次读它）。
  *
- * 完成片库扫描后，按用户选的自动模式或手动操作写入 /_片库/people-<时间>-phone.json。
+ * 完成片库扫描后生成草稿；手动模式须确认，自动模式显式开启后才上传到 /_片库/people-<时间>-phone.json。
  * 格式和电脑写的一样。内容与已发布的手机索引相同就继续使用那一份。
  * 还没交给电脑的手动改动不写进去：它们在手机上照样生效，撤回也不会被写死；电脑记的改动（edits、ops）原样带上。
  * 电脑写了比手机新的，就以电脑的为准：电脑重新整理时照样读得到手机的改动、头像和网盘里的变化。
@@ -172,9 +172,9 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         val root = drive.listFiles("").filter { !it.trashed && it.name == LIBRARY_FOLDER }
         if (root.size > 1 || root.any { !it.isFolder }) throw dev.piko.shared.viewer.imports.ImportProblem("片库目录重名或类型冲突")
         val library = root.singleOrNull()?.id ?: return PhoneIndexBase(null, null, null, null)
-        val files = drive.listFiles(library).filter { !it.trashed && !it.isFolder && INDEX_NAME.matches(it.name) }
+        val files = drive.listFiles(library).filter { !it.trashed && !it.isFolder && it.name.startsWith("people-") && it.name.endsWith(".json") }
         val newest = files.maxByOrNull { it.name } ?: return PhoneIndexBase(library, null, null, null)
-        if (files.count { it.name == newest.name } != 1 || newest.sizeBytes !in 1..PHONE_INDEX_MAX)
+        if (!INDEX_NAME.matches(newest.name) || files.count { it.name == newest.name } != 1 || newest.sizeBytes !in 1..PHONE_INDEX_MAX)
             throw dev.piko.shared.viewer.imports.ImportProblem("最新云端索引重名或大小异常，禁止覆盖")
         val repository = context.repository()
         if (repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
@@ -206,7 +206,8 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         }
         val name = "people-$stamp$PHONE_INDEX_SUFFIX"
         val prepared = parsePeopleIndex(draft.text) ?: throw dev.piko.shared.viewer.imports.ImportProblem("预览文件无法读取")
-        val bytes = phoneIndexText(prepared, draft.text, stamp).encodeToByteArray()
+        val root = Json.parseToJsonElement(draft.text) as JsonObject
+        val bytes = JsonObject(root + ("updated" to JsonPrimitive(stamp))).toString().encodeToByteArray()
         if (bytes.size.toLong() > PHONE_INDEX_MAX) throw dev.piko.shared.viewer.imports.ImportProblem("人物索引过大，无法上传")
         val repository = context.repository()
         if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
@@ -215,6 +216,8 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         val hash = gcidOf(bytes)
         val id = context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }
         if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+        val listed = drive.listFiles(library).filter { !it.trashed && it.name == name }
+        if (listed.singleOrNull()?.id != id) throw dev.piko.shared.viewer.imports.ImportProblem("上传后文件名或 ID 核验失败，旧索引已保留")
         val actual = repository.readBytes(id).getOrThrow()
         if (!actual.contentEquals(bytes)) throw dev.piko.shared.viewer.imports.ImportProblem("上传后内容核验失败，旧索引已保留，请重新扫描")
         saved.changeFor(owner) { it.copy(at = millis, ids = (it.ids + id).takeLast(20), digest = indexDigest(prepared)) }

@@ -100,6 +100,7 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
     val history by data.history.flow.collectAsStateWithLifecycle()
     val people by data.people.state.collectAsStateWithLifecycle()
     var clearing by remember { mutableStateOf(false) }
+    var jasnaOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Editing?>(null) }
     val pending by data.edits.pending.collectAsStateWithLifecycle()
     val lock = data.lock
@@ -111,6 +112,12 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 title = tr("下载任务", "Downloads", "ダウンロード", "다운로드", "下載任務"),
                 supporting = tr("存到这台手机上的视频", "Videos saved to this phone", "この端末に保存した動画", "이 기기에 저장한 동영상", "存到這台手機上的影片"),
                 onClick = onOpenTransfers,
+            )
+            SettingsNavigationRow(
+                icon = Icons.Outlined.HighQuality,
+                title = tr("电脑处理任务", "Computer jobs", "PC の処理", "PC 작업", "電腦處理任務"),
+                supporting = tr("查看 Windows 最近同步的任务状态", "View the latest Windows job snapshots", "Windows の最新同期状況", "Windows 최근 작업 상태", "查看 Windows 最近同步的任務狀態"),
+                onClick = { jasnaOpen = true },
             )
             SettingsNavigationRow(
                 icon = Icons.Outlined.PieChart,
@@ -265,6 +272,7 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
             )
         }
     }
+    if (jasnaOpen) JasnaTasksDialog(data) { jasnaOpen = false }
     people.index?.let { EditPanels(data, it, editing, onChange = { next -> editing = next }) }
     if (clearing) {
         PikoDialog(

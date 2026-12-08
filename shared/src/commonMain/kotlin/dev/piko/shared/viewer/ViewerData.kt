@@ -53,7 +53,7 @@ class ViewerData(
     kept: PikoCacheStore,
     private val scope: CoroutineScope,
     private val client: () -> PikPakClient?,
-    repository: () -> PikoDriveRepository,
+    private val repository: () -> PikoDriveRepository,
     val lock: ViewerLock? = null,
     /** 查资料用的网络；没有就不做新视频、海报这些。 */
     web: ViewerWeb? = null,
@@ -103,6 +103,22 @@ class ViewerData(
     }
 
     private fun signedIn(): PikPakClient = client() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
+
+    suspend fun jasnaTasks(): JasnaTaskList {
+        val active = signedIn()
+        val result = loadJasnaTasks(active, repository())
+        check(client()?.account == active.account) { "Account changed" }
+        return result
+    }
+
+    suspend fun requestJasna(personId: String, requestId: String) {
+        val active = signedIn()
+        val person = people.state.value.index?.person(personId)
+        require(person != null && !person.isDraft && person.folderId == null)
+        active.sendJasnaRequest(ViewerMode.gate ?: throw ViewOnlyException(), personId, requestId) {
+            check(client()?.account == active.account) { "Account changed" }
+        }
+    }
 
     /** 换了账号，或应用刚打开。 */
     suspend fun open(account: String) = opening.withLock {

@@ -207,7 +207,12 @@ fun PikoMainScaffold(
     val fileWorkspace = workspaceModel.fileWorkspace
     val driveWorkspace = workspaceModel.driveWorkspace
 
-    var currentTab by rememberSaveable { mutableStateOf(workspaceModel.lastMainTab) }
+    // 桌面看片版新进入账号工作区时先显示人物页，不随窗口宽度改变首页。
+    // 同一工作区内仍由 rememberSaveable 保留用户主动切换的页面。
+    val desktopViewer = ViewerMode.active && videoPlayer is VideoPlayerHost.Detached
+    var currentTab by rememberSaveable(account) {
+        mutableStateOf(if (desktopViewer) MainTab.PEOPLE else workspaceModel.lastMainTab)
+    }
     var libraryResetRequests by remember { mutableIntStateOf(0) }
     var spaceMapResetRequests by remember { mutableIntStateOf(0) }
     var filesScrollToTop by remember { mutableIntStateOf(0) }

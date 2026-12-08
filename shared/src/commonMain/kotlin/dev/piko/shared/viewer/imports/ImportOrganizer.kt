@@ -168,7 +168,7 @@ class ImportOrganizer(
     private suspend fun listOf(folders: ImportFolders, job: ImportJob, path: String): List<CloudItem> {
         val items = folders.find(path)?.let { folders.children(it) }.orEmpty().filter { it.id !in job.gone }
         val names = items.mapTo(mutableSetOf()) { it.name }
-        return items + recent.filter { it.first == path && it.second.name !in names }.map { it.second }
+        return items + recent.filter { it.first == path && it.second.id !in job.gone && it.second.name !in names }.map { it.second }
     }
 
     // ---- 任务里有什么 ----

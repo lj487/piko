@@ -27,9 +27,9 @@ internal class FakeCloud : ImportCloud {
     var fail: (String) -> Boolean = { false }
     private var n = 0
 
-    fun new(name: String, parent: String, folder: Boolean, size: Long = 0, hash: String = "", duration: Double = 0.0): String {
+    fun new(name: String, parent: String, folder: Boolean, size: Long = 0, hash: String = "", duration: Double = 0.0, width: Int = 0, height: Int = 0): String {
         val id = "f${++n}"
-        nodes[id] = Node(CloudItem(id, name, folder, size, hash, duration), name, parent)
+        nodes[id] = Node(CloudItem(id, name, folder, size, hash, duration, width, height), name, parent)
         return id
     }
 
@@ -37,8 +37,8 @@ internal class FakeCloud : ImportCloud {
         nodes.entries.firstOrNull { it.value.parent == parent && it.value.name == name && it.value.item.isFolder }?.key ?: new(name, parent, true)
     }
 
-    fun put(path: String, size: Long = 2_000_000_000, hash: String = "", duration: Double = 0.0): String =
-        new(path.substringAfterLast('/'), folder(path.substringBeforeLast('/')), false, size, hash, duration)
+    fun put(path: String, size: Long = 2_000_000_000, hash: String = "", duration: Double = 0.0, width: Int = 0, height: Int = 0): String =
+        new(path.substringAfterLast('/'), folder(path.substringBeforeLast('/')), false, size, hash, duration, width, height)
 
     fun pathOf(id: String): String {
         val node = nodes.getValue(id)
@@ -232,6 +232,39 @@ class ImportOrganizerTest {
         ImportOrganizer(worse, rules).run(oldJob)
         assertEquals(1, oldJob.report.kept.size)
         assertTrue("/日本番号/QXZA/QXZA-557.mp4" in worse.files())
+    }
+
+    @Test
+    fun `resolution takes priority over size and mp4 takes priority over similar quality`() = runBlocking {
+        val resolution = FakeCloud().apply {
+            put("/日本番号/QXZA/QXZA-557.mp4", 4_000_000_000, "OLD", 600.0, 1280, 720)
+            put("/_导入中/t/QXZA-557.mkv", 2_000_000_000, "NEW", 600.0, 1920, 1080)
+        }
+        ImportOrganizer(resolution, rules).run(job())
+        assertTrue("/日本番号/QXZA/QXZA-557.mkv" in resolution.files())
+        assertTrue("/_待删除/导入/旧版本/QXZA/QXZA-557.mp4" in resolution.files())
+        val format = FakeCloud().apply {
+            put("/日本番号/QXZA/QXZA-557.mkv", 2_000_000_000, "OLD", 600.0, 1920, 1080)
+            put("/_导入中/t/QXZA-557.mp4", 2_010_000_000, "NEW", 600.0, 1920, 1080)
+        }
+        ImportOrganizer(format, rules).run(job())
+        assertTrue("/日本番号/QXZA/QXZA-557.mp4" in format.files())
+        assertTrue("/_待删除/导入/旧版本/QXZA/QXZA-557.mkv" in format.files())
+    }
+
+    @Test
+    fun `replacing one version never moves subtitles of a retained same stem video`() = runBlocking {
+        val cloud = FakeCloud().apply {
+            put("/日本番号/QXZA/QXZA-557.mp4", 1_000_000_000, "OLD", 600.0)
+            put("/日本番号/QXZA/QXZA-557.mkv", 2_000_000_000, "OTHER", 1000.0)
+            put("/日本番号/QXZA/字幕/QXZA-557.zh.srt", 60000)
+            put("/_导入中/t/QXZA-557.mp4", 3_000_000_000, "NEW", 600.0)
+        }
+        ImportOrganizer(cloud, rules).run(job())
+        assertTrue("/日本番号/QXZA/QXZA-557.mkv" in cloud.files())
+        assertTrue("/日本番号/QXZA/QXZA-557 [多版本-1].mp4" in cloud.files())
+        assertTrue("/日本番号/QXZA/字幕/QXZA-557.zh.srt" in cloud.files())
+        assertTrue("/_待删除/导入/旧版本/QXZA/QXZA-557.mp4" in cloud.files())
     }
 
     @Test

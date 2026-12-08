@@ -111,6 +111,9 @@ private final class PikoContainerViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
+        #if DEBUG && targetEnvironment(simulator)
+        VlcBackendSimulatorCheck.start(in: view)
+        #endif
     }
 
     deinit {

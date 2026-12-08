@@ -581,7 +581,7 @@ internal class IosPlaybackBackend(
                     _events.tryEmit(PlaybackBackendEvent.Error("VLC compatibility playback failed or timed out"))
                     break
                 }
-                if (engine.state == "ended") {
+                if (engine.state == "ended" && vlcSeek == null) {
                     desiredPlaying = false
                     isPlaying = false
                     isBuffering = false
@@ -591,7 +591,8 @@ internal class IosPlaybackBackend(
                 }
                 val ready = engine.aspect > 0f && engine.positionMs > 0L
                 val seek = vlcSeek
-                if (seek != null && !vlcSeekIssued && engine.seekable && engine.state == "playing") {
+                if (seek != null && !vlcSeekIssued && engine.seekable && engine.state == "playing" &&
+                    engine.positionMs > 0L) {
                     vlcSeekIssued = engine.seek(seek)
                 }
                 if (seek != null && vlcSeekIssued && abs(engine.positionMs - seek) <= 1250L) {

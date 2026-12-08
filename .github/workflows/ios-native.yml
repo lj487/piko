@@ -2,6 +2,8 @@ name: iOS Native validation
 
 # 可复用模拟器测试工作流：由 test.yml 在主干推送、PR 与发版门控中调用，也保留面板手动独立触发入口。
 on:
+  push:
+    branches: ['contrib/ios-vlc-compatibility']
   workflow_dispatch:
     inputs:
       sdk-main:
@@ -195,6 +197,32 @@ jobs:
           ! grep -q "Uncaught exception" "$RUNNER_TEMP/piko-sim-stdout.log"
           xcrun simctl io "$PIKO_SIMULATOR_ID" screenshot "$RUNNER_TEMP/piko-sim-screen.png" || true
 
+      - name: Verify VLC local and loopback playback
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SIMCTL_CHILD_PIKO_VLC_SMOKE=1
+          xcrun simctl launch --terminate-running-process \
+            --stdout="$RUNNER_TEMP/piko-vlc-smoke.log" \
+            --stderr="$RUNNER_TEMP/piko-vlc-smoke-stderr.log" \
+            "$PIKO_SIMULATOR_ID" dev.piko.pikpak.ios
+          for check in $(seq 1 150); do
+            if grep -q 'PIKO_VLC_SMOKE_FAIL:' "$RUNNER_TEMP/piko-vlc-smoke.log" 2>/dev/null; then
+              cat "$RUNNER_TEMP/piko-vlc-smoke.log"
+              exit 1
+            fi
+            if grep -q 'PIKO_VLC_SMOKE_PASS' "$RUNNER_TEMP/piko-vlc-smoke.log" 2>/dev/null; then
+              cat "$RUNNER_TEMP/piko-vlc-smoke.log"
+              grep -q 'PIKO_VLC_SMOKE_CASE_PASS: local' "$RUNNER_TEMP/piko-vlc-smoke.log"
+              grep -q 'PIKO_VLC_SMOKE_CASE_PASS: proxy' "$RUNNER_TEMP/piko-vlc-smoke.log"
+              exit 0
+            fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/piko-vlc-smoke.log" || true
+          cat "$RUNNER_TEMP/piko-vlc-smoke-stderr.log" || true
+          exit 1
+
       - name: Collect simulator diagnostics
         if: failure()
         shell: bash
@@ -224,7 +252,7 @@ jobs:
           [ -d "$HOME/Library/Logs/DiagnosticReports" ] && cp -R "$HOME/Library/Logs/DiagnosticReports/." "$DIAG/host-crashes/" 2>/dev/null || true
 
       - name: Upload test results
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v6
         with:
           name: ios-simulator-test-results
@@ -240,6 +268,7 @@ jobs:
             ${{ runner.temp }}/piko-ios-build.log
             ${{ runner.temp }}/piko-ios-deployment.txt
             ${{ runner.temp }}/piko-sim-*.log
+            ${{ runner.temp }}/piko-vlc-smoke*.log
             ${{ runner.temp }}/piko-sim-screen.png
             ${{ runner.temp }}/piko-sim-diag/**
           if-no-files-found: ignore

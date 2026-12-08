@@ -19,3 +19,7 @@ This is an uncompiled draft, not a release. Before requesting merge:
 - Do not log loopback access tokens or signed CDN URLs.
 
 Derived from lj487/piko's Viewer compatibility work (VlcPlayback.swift and SDK preparation); new adapter is intentionally isolated from Viewer UI.
+
+## Automated simulator smoke test
+
+The iOS native workflow also runs the real IosPlaybackBackend on a synthetic multi-track MKV, first from disk and then through PikoMediaProxy with an in-memory source. It asserts decoded video dimensions, advancing clock, initial resume, paused forward seek, backward seek, audio/subtitle selection and release. Success requires both case markers and the final PASS marker. This does not test a real PikPak account, hardware device, or every legacy codec. The contribution branch push trigger is for fork validation only and should be removed before upstream review.

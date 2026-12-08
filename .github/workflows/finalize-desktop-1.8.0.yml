@@ -1,0 +1,75 @@
+name: Finalize verified Windows 1.8.0 release
+on:
+  push:
+    branches: [codex/publish-desktop-1.8.0]
+    paths: [.github/workflows/finalize-desktop-1.8.0.yml]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-desktop-1.8.0
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'lj487/piko'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: lj487/piko
+      RELEASE_ID: '473362530'
+      RELEASE_TAG: desktop-1.8.0
+      RELEASE_COMMIT: 0b706bbe15bc35419d64b8c7573df0e6ddb15b25
+    steps:
+      - name: Verify previous build succeeded
+        run: |
+          set -euo pipefail
+          gh run view 48006457811 --json headSha,status,jobs |
+            jq -e '.headSha == "4acf09a7a6b4d53f70f31753f289272b14939d49" and .status == "completed" and ([.jobs[] | select(.name == "validate" or .name == "windows")] | length == 2 and all(.conclusion == "success"))'
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          repository: lj487/piko
+          run-id: 48006457811
+          artifact-ids: 16144912630
+          path: dist
+      - name: Verify uploaded assets against the original build
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/$RELEASE_ID" > release.json
+          cd dist
+          sha256sum -- * > SHA256SUMS.txt
+          python3 - <<'PY'
+          import os, json, pathlib, hashlib
+          r=json.loads(pathlib.Path("../release.json").read_text())
+          assert r["tag_name"] == os.environ["RELEASE_TAG"]
+          assert r["target_commitish"] == os.environ["RELEASE_COMMIT"]
+          assert not r["prerelease"]
+          files={f.name:f for f in pathlib.Path(".").iterdir() if f.is_file()}
+          assets={a["name"]:a for a in r["assets"]}
+          expected={"piko-windows-x64-1.8.0"+s for s in (".msi",".7z","-files.json","-app.zip","-image.zip")} | {"SHA256SUMS.txt"}
+          assert set(files)==set(assets)==expected
+          for name,f in files.items():
+              a=assets[name]
+              with f.open("rb") as h:
+                  digest=hashlib.file_digest(h,"sha256").hexdigest()
+              assert a["state"]=="uploaded" and a["size"]==f.stat().st_size and a["digest"]=="sha256:"+digest, name
+              print(name, digest)
+          PY
+      - name: Publish verified draft at exact source commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A draft may not yet have a Git tag. Check any existing tag before publication.
+          if gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" > tag.json 2> tag-error.txt; then
+            jq -e --arg sha "$RELEASE_COMMIT" '.object.type == "commit" and .object.sha == $sha' tag.json
+          else
+            grep -q 'HTTP 404' tag-error.txt || { cat tag-error.txt; exit 1; }
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$RELEASE_COMMIT" |
+              jq -e --arg sha "$RELEASE_COMMIT" '.object.sha == $sha'
+          fi
+          gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false -F prerelease=false -f make_latest=false |
+            jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag and (.draft | not) and (.prerelease | not)'
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq .html_url

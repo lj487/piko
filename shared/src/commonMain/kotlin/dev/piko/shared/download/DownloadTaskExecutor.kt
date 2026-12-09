@@ -5,6 +5,7 @@ package dev.piko.shared.download
 
 import dev.piko.data.auth.DownloadConcurrencyDefaults
 import dev.piko.data.auth.PikoUserPreferences
+import dev.piko.download.DownloadFailures
 import dev.piko.download.DownloadStatus
 import dev.piko.download.DownloadTask
 import dev.piko.shared.data.LeasedFile
@@ -324,10 +325,10 @@ internal class DownloadTaskExecutor(
         val task = store.tasks.value[taskId] ?: return
         if (jobs.value[taskId]?.isActive == true) return
         if (!store.belongsToCurrent(task)) {
-            store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null) }
+            store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null, failureCode = null) }
             return
         }
-        store.updateTask(taskId) { it.copy(status = DownloadStatus.PENDING, errorMessage = null) }
+        store.updateTask(taskId) { it.copy(status = DownloadStatus.PENDING, errorMessage = null, failureCode = null) }
         pumpQueue()
     }
 
@@ -362,7 +363,7 @@ internal class DownloadTaskExecutor(
                 tasks[id]?.takeIf { (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED) && store.belongsToCurrent(it) }
                     ?.let {
                         resumedCount++
-                        id to it.copy(status = DownloadStatus.PENDING, errorMessage = null)
+                        id to it.copy(status = DownloadStatus.PENDING, errorMessage = null, failureCode = null)
                     }
             }
         }
@@ -457,7 +458,7 @@ internal class DownloadTaskExecutor(
     private fun launchDownload(taskId: String) {
         val task = store.tasks.value[taskId] ?: return
         if (!store.belongsToCurrent(task)) {
-            store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null) }
+            store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null, failureCode = null) }
             return
         }
         if (task.isSegment) {
@@ -509,7 +510,7 @@ internal class DownloadTaskExecutor(
                 sparseCache = true,
                 downloadedBytes = entry.store.heldBytes.value,
                 status = DownloadStatus.DOWNLOADING,
-                errorMessage = null,
+                errorMessage = null, failureCode = null,
             )
             store.updateTask(taskId) {
                 it.copy(
@@ -517,7 +518,7 @@ internal class DownloadTaskExecutor(
                     sparseCache = true,
                     downloadedBytes = entry.store.heldBytes.value,
                     status = DownloadStatus.DOWNLOADING,
-                    errorMessage = null,
+                    errorMessage = null, failureCode = null,
                 )
             }
             val taskStorage = store.storageFor(task)
@@ -620,7 +621,7 @@ internal class DownloadTaskExecutor(
                         status = DownloadStatus.PAUSED,
                         speedBytesPerSec = 0L,
                         downloadedBytes = lease?.entry?.store?.heldBytes?.value ?: it.downloadedBytes,
-                        errorMessage = null,
+                        errorMessage = null, failureCode = null,
                         converting = false,
                         progressFraction = null,
                     )
@@ -640,7 +641,8 @@ internal class DownloadTaskExecutor(
                         status = DownloadStatus.FAILED,
                         speedBytesPerSec = 0L,
                         downloadedBytes = lease?.entry?.store?.heldBytes?.value ?: it.downloadedBytes,
-                        errorMessage = e.message,
+                        errorMessage = e.message ?: e::class.simpleName,
+                        failureCode = DownloadFailures.fromThrowable(e).code,
                         converting = false,
                         progressFraction = null,
                     )
@@ -779,7 +781,7 @@ internal class DownloadTaskExecutor(
         }
         launchTracked(task.taskId) {
             val repo = mediaRepository
-            store.updateTask(task.taskId) { it.copy(status = DownloadStatus.DOWNLOADING, progressFraction = 0f, errorMessage = null) }
+            store.updateTask(task.taskId) { it.copy(status = DownloadStatus.DOWNLOADING, progressFraction = 0f, errorMessage = null, failureCode = null) }
             val chosen = try {
                 if (task.qualityCap > 0 || task.quality != null) chooseSegmentQuality(task) else task
             } catch (e: CancellationException) {

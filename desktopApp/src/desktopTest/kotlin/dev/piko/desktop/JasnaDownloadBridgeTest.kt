@@ -23,5 +23,10 @@ class JasnaDownloadBridgeTest {
         assertEquals("network", JasnaDownloadBridge.category("TLS handshake timeout"))
         assertEquals("auth", JasnaDownloadBridge.category("HTTP 401"))
         assertEquals("failed", JasnaDownloadBridge.category("unrecognized response"))
+        assertEquals("auth", JasnaDownloadBridge.category("captcha_invalid: result:review"))
+        assertEquals("auth", JasnaDownloadBridge.category("unauthenticated"))
+        assertEquals("rate_limit", JasnaDownloadBridge.category("HTTP 429"))
+        assertEquals("disk", JasnaDownloadBridge.category("AccessDeniedException"))
+        assertEquals("verification", JasnaDownloadBridge.category("HTTP 416"))
     }
 }

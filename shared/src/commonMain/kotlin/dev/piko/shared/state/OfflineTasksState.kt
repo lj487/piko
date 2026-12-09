@@ -8,6 +8,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.piko.download.DownloadFailures
 import dev.piko.shared.data.TaskRepository
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
@@ -75,8 +76,8 @@ class OfflineTasksState(
         observers++
         if (polling?.isActive != true) polling = scope.launch {
             while (true) {
-                fetch(notifyFailure = isLoading)
-                delay(intervalMs)
+                if (!authPollBlocked) fetch(notifyFailure = isLoading)
+                delay(offlinePollDelay(intervalMs, failedPolls, authPollBlocked))
             }
         }
         try { kotlinx.coroutines.awaitCancellation() }
@@ -163,13 +164,22 @@ class OfflineTasksState(
                     hasBaseline = true
                     if (failedPolls > 0) PikoLog.i(TAG, "Cloud download polling recovered after $failedPolls consecutive failure(s)")
                     failedPolls = 0
+                    authPollBlocked = false
                     tasks = response.tasks.filterNot { it.id in deletingIds }
                     loadError = null
                 }
                 .onFailure { err ->
                     // 轮询每几秒一次，断网时只记第一次的堆栈，之后的并进恢复时的那一行
                     if (failedPolls++ == 0) PikoLog.w(TAG, "Failed to fetch cloud download tasks (notifyFailure=$notifyFailure)", err)
-                    val reason = dev.piko.shared.notice.PikoErrorMapper.message(err)
+                    val failure = DownloadFailures.fromThrowable(err)
+                    if (failure.category == "auth") authPollBlocked = true
+                    val reason = if (authPollBlocked) tr(
+                        "登录或安全验证失败，请完成验证后手动刷新",
+                        "Sign-in or security verification failed; verify and refresh manually",
+                        "ログインまたは認証に失敗しました。認証後に手動更新してください",
+                        "로그인 또는 인증 실패. 인증 후 수동으로 새로 고침하세요",
+                        "登入或安全驗證失敗，請完成驗證後手動重新整理",
+                    ) else dev.piko.shared.notice.PikoErrorMapper.message(err)
                     loadError = reason
                     if (notifyFailure) _messages.tryEmit(tr("加载离线任务失败", "Failed to load cloud downloads", "クラウドダウンロードを読み込めませんでした", "클라우드 다운로드를 불러오지 못했습니다", "載入離線任務失敗"))
                 }
@@ -180,6 +190,7 @@ class OfflineTasksState(
     }
 
     private var failedPolls = 0
+    private var authPollBlocked = false
     private var hasBaseline = taskRepo.cachedTasks() != null
 
     /**
@@ -206,4 +217,11 @@ class OfflineTasksState(
         const val DEFAULT_POLL_INTERVAL_MS = 4_000L
         private const val TAG = "Offline"
     }
+}
+
+/** Bounded exponential backoff for automatic polling. Authentication errors require manual refresh. */
+internal fun offlinePollDelay(intervalMs: Long, failures: Int, authBlocked: Boolean): Long {
+    if (authBlocked) return 4_000L
+    if (failures <= 0) return intervalMs
+    return (intervalMs.coerceIn(1L, 120_000L) * (1L shl failures.coerceIn(0, 5))).coerceAtMost(120_000L)
 }

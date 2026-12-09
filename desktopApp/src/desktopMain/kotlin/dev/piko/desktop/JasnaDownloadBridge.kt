@@ -1,0 +1,254 @@
+package dev.piko.desktop
+
+import dev.piko.download.DownloadStatus
+import dev.piko.download.DownloadTask
+import dev.piko.shared.upload.isUploading
+import dev.piko.ui.PikoServices
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * Opt-in, same-machine Jasna handoff. No HTTP server, credentials, arbitrary
+ * target paths, or second PikPak client. The desktop queue owns all downloads.
+ */
+internal object JasnaDownloadBridge {
+    private val codec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val keyPattern = Regex("[a-f0-9]{64}")
+    private val idPattern = Regex("[A-Za-z0-9_-]{1,128}")
+    private val hashPattern = Regex("[A-Fa-f0-9]{40}")
+    private const val leaseMillis = 35_000L
+    private const val protocol = 1
+
+    @Serializable
+    internal data class Request(
+        val version: Int, val key: String, val fileId: String, val parentId: String,
+        val libraryId: String, val gcid: String, val size: Long,
+        val active: Boolean, val attempt: Int = 0,
+    )
+
+    @Serializable
+    private data class Status(
+        val version: Int = protocol, val key: String, val attempt: Int,
+        val state: String, val done: Long = 0, val total: Long = 0,
+        val speed: Long = 0, val fileName: String = "", val reason: String = "",
+    )
+
+    @Serializable
+    private data class Ready(val version: Int = protocol)
+
+    internal fun valid(request: Request, key: String): Boolean =
+        request.version == protocol && keyPattern.matches(key) && request.key == key &&
+            idPattern.matches(request.fileId) && idPattern.matches(request.libraryId) &&
+            (request.parentId.isEmpty() || idPattern.matches(request.parentId)) &&
+            hashPattern.matches(request.gcid) && request.size > 0 && request.attempt in 0..1
+
+    internal fun category(message: String?): String {
+        val value = message.orEmpty().lowercase()
+        return when {
+            Regex("quota|traffic limit|流量.*(不足|耗尽|限制)|配额").containsMatchIn(value) -> "quota"
+            Regex("401|403|unauthori[sz]ed|not signed in|未登录|登录过期").containsMatchIn(value) -> "auth"
+            Regex("timeout|timed out|connection reset|connection refused|network|socket|网络|超时").containsMatchIn(value) -> "network"
+            Regex("no space|disk full|磁盘空间").containsMatchIn(value) -> "disk"
+            else -> "failed"
+        }
+    }
+
+    fun start(services: PikoServices) {
+        val root = Path.of(System.getenv("PIKO_BATCH_ROOT") ?: "D:\\jasna\\batches")
+            .toAbsolutePath().normalize().resolve(".piko-bridge")
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            while (isActive) {
+                try {
+                    if (Files.isDirectory(root) && Files.isRegularFile(root.resolve("enabled"))) {
+                        FileChannel.open(root.resolve("bridge.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+                            val lock = channel.tryLock()
+                            if (lock != null) lock.use { serve(root.toRealPath(), services) }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // No raw paths, session information, or URLs in protocol errors.
+                }
+                delay(2_000)
+            }
+        }
+    }
+
+    private suspend fun serve(root: Path, services: PikoServices) = coroutineScope {
+        val jobs = root.resolve("jobs")
+        Files.createDirectories(jobs)
+        require(jobs.toRealPath().parent == root)
+        val heartbeat = launch {
+            while (isActive) {
+                if (Files.isRegularFile(root.resolve("enabled"))) {
+                    runCatching { write(root.resolve("ready.json"), codec.encodeToString(Ready.serializer(), Ready())) }
+                }
+                delay(2_000)
+            }
+        }
+        try {
+            while (isActive) {
+                val enabled = Files.isRegularFile(root.resolve("enabled"))
+                val dirs = Files.list(jobs).use { stream -> stream.filter { Files.isDirectory(it) }.toList() }
+                for (dir in dirs) {
+                    if (!keyPattern.matches(dir.fileName.toString())) continue
+                    try {
+                        if (dir.toRealPath().parent != jobs) continue
+                        process(dir, enabled, services)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // A corrupt/incomplete handoff must not interrupt the desktop queue.
+                    }
+                }
+                delay(1_000)
+            }
+        } finally {
+            heartbeat.cancel()
+            runCatching { Files.deleteIfExists(root.resolve("ready.json")) }
+        }
+    }
+
+    private suspend fun process(dir: Path, enabled: Boolean, services: PikoServices) {
+        val requestPath = dir.resolve("request.json")
+        if (!Files.isRegularFile(requestPath) || Files.isSymbolicLink(requestPath) || Files.size(requestPath) > 16_384) return
+        val request = codec.decodeFromString(Request.serializer(), Files.readString(requestPath))
+        if (!valid(request, dir.fileName.toString())) return
+        val statusPath = dir.resolve("status.json")
+        val previous = if (Files.isRegularFile(statusPath) && Files.size(statusPath) <= 16_384)
+            runCatching { codec.decodeFromString(Status.serializer(), Files.readString(statusPath)) }.getOrNull()
+                ?.takeIf { it.key == request.key && it.version == protocol } else null
+        val target = dir.resolve("files")
+        Files.createDirectories(target)
+        if (target.toRealPath().parent != dir.toRealPath()) return
+        val manager = services.downloadManager
+        fun matches(t: DownloadTask): Boolean =
+            t.fileId == request.fileId && t.gcid.equals(request.gcid, true) &&
+                t.totalBytes == request.size && !t.isSegment && t.mediaId == null &&
+                t.quality == null && t.qualityCap == 0 &&
+                t.targetDirectory?.let { runCatching { Path.of(it).toAbsolutePath().normalize() == target }.getOrDefault(false) } == true
+
+        fun publish(state: String, task: DownloadTask? = null, reason: String = "", name: String = "") {
+            val status = Status(key = request.key, attempt = request.attempt, state = state,
+                done = task?.downloadedBytes?.coerceIn(0, request.size) ?: 0,
+                total = request.size, speed = task?.speedBytesPerSec?.coerceAtLeast(0) ?: 0,
+                fileName = name, reason = reason)
+            write(statusPath, codec.encodeToString(Status.serializer(), status))
+        }
+
+        val tasks = manager.tasks.value.values.filter(::matches)
+        val live = enabled && request.active &&
+            System.currentTimeMillis() - Files.getLastModifiedTime(requestPath).toMillis() in 0..leaseMillis
+        if (!live) {
+            val active = tasks.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PENDING }
+            active.forEach { manager.pauseDownload(it.taskId) }
+            if (active.isNotEmpty()) {
+                manager.flushPersistence()
+                publish("lease_paused", active.first())
+            }
+            return
+        }
+        val client = services.clientManager.currentClient.value
+        if (client == null) {
+            publish("waiting_login")
+            return
+        }
+        val matching = tasks.filter { it.account == client.account }
+        if (matching.size > 1 || (tasks.isNotEmpty() && matching.isEmpty())) {
+            publish("identity_mismatch")
+            return
+        }
+        val task = matching.singleOrNull()
+        if (task != null) {
+            when (task.status) {
+                DownloadStatus.COMPLETED -> {
+                    val file = runCatching { Path.of(task.destinationPath).toRealPath() }.getOrNull()
+                    if (file == null || file.parent != target.toRealPath() || !Files.isRegularFile(file) || Files.size(file) != request.size) {
+                        publish("failed", task, "verification")
+                    } else {
+                        publish("complete", task, name = file.fileName.toString())
+                    }
+                }
+                DownloadStatus.FAILED -> {
+                    if (previous != null && previous.attempt < request.attempt && category(task.errorMessage) == "network") {
+                        manager.startDownload(task.taskId)
+                        publish("queued", task)
+                    } else {
+                        publish("failed", task, category(task.errorMessage))
+                    }
+                }
+                DownloadStatus.PAUSED -> {
+                    if (previous?.state == "lease_paused") {
+                        manager.startDownload(task.taskId)
+                        publish("queued", task)
+                    } else {
+                        publish("paused", task)
+                    }
+                }
+                DownloadStatus.DOWNLOADING -> publish("downloading", task)
+                DownloadStatus.PENDING -> publish("queued", task)
+            }
+            return
+        }
+        // The desktop task store restores asynchronously. A short debounce
+        // avoids enqueuing repeatedly while its own persisted queue loads.
+        if (previous?.state == "queued" && Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 15_000) return
+        val lookup = try {
+            withTimeoutOrNull(15_000) {
+                val library = services.driveRepository.listAllFiles("").getOrThrow()
+                if (library.none { it.id == request.libraryId && it.isFolder }) return@withTimeoutOrNull Pair(false, null)
+                val listing = if (request.parentId.isEmpty()) library
+                    else services.driveRepository.listAllFiles(request.parentId).getOrThrow()
+                Pair(true, listing.singleOrNull { it.id == request.fileId && !it.isFolder && !it.isUploading &&
+                    it.hash.equals(request.gcid, true) && it.sizeBytes == request.size })
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (lookup == null) {
+            publish("metadata_error")
+            return
+        }
+        val file = lookup.second
+        if (!lookup.first || file == null || services.clientManager.currentClient.value !== client) {
+            publish("identity_mismatch")
+            return
+        }
+        if (!Files.isRegularFile(rootMarker(dir)) || !Files.isRegularFile(requestPath) ||
+            System.currentTimeMillis() - Files.getLastModifiedTime(requestPath).toMillis() !in 0..leaseMillis) return
+        val latest = codec.decodeFromString(Request.serializer(), Files.readString(requestPath))
+        if (!latest.active || latest.copy(active = request.active) != request) return
+        // maxHeight = 0 means original bytes, irrespective of UI preferences.
+        manager.enqueueFiles(listOf(file), maxHeight = 0, targetDirectory = target.toString())
+        publish("queued")
+    }
+
+    private fun rootMarker(dir: Path): Path = dir.parent.parent.resolve("enabled")
+
+    private fun write(path: Path, content: String) {
+        val temp = Files.createTempFile(path.parent, ".bridge-", ".tmp")
+        try {
+            Files.writeString(temp, content)
+            Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+}

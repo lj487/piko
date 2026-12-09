@@ -732,6 +732,36 @@ class PikoUploadCoordinator(
         }
     }
 
+    /**
+     * Local desktop bridge only: deterministic id, exact remote name and expected content.
+     * Initially paused, so the bridge can durably acknowledge the handoff before transfer.
+     * Existing tasks are never recreated or overwritten by this method.
+     */
+    suspend fun enqueueVerifiedLocal(taskId: String, account: String, uri: String,
+                                    parentId: String, parentName: String, name: String,
+                                    size: Long, expectedGcid: String): Boolean {
+        restoreCompleted.await()
+        if (!scope.isActive || clientProvider.currentClient.value?.account != account ||
+            !Regex("jasna-[a-f0-9]{64}").matches(taskId) ||
+            !Regex("[A-Fa-f0-9]{40}").matches(expectedGcid) || size <= 0) return false
+        val task = newTask(account, uri, parentId, parentName) ?: return false
+        if (task.size != size) return false
+        val frozen = task.copy(taskId = taskId, fileName = name, status = UploadStatus.PAUSED,
+            expectedGcid = expectedGcid.uppercase())
+        val accepted = sourceLock.withLock {
+            if (_tasks.value.values.any { it.taskId == taskId ||
+                    (it.account == account && it.parentId == parentId && it.fileName.equals(name, true)) }) false
+            else {
+                retainSources(setOf(sources.permissionKey(uri)))
+                _tasks.update { it + (taskId to frozen) }
+                bumpStructuralRevision()
+                true
+            }
+        }
+        if (accepted) flushPersistence()
+        return accepted
+    }
+
     private fun newTask(account: String, uri: String, parentId: String, parentName: String): UploadTask? {
         val info = sources.describe(uri) ?: return null
         return UploadTask(
@@ -950,6 +980,7 @@ class PikoUploadCoordinator(
         val started = TimeSource.Monotonic.markNow()
         val info = sources.describe(task.sourceUri) ?: throw SourceUnavailableException()
         if (info.size != task.size || info.lastModifiedMs != task.lastModifiedMs) {
+            if (task.expectedGcid != null) error("Verified Jasna upload source changed")
             // 文件改过：若此前已算过 gcid 或建过分片会话，它们都属于旧内容，必须作废
             val hadCachedState = task.gcid != null || task.session != null
             if (hadCachedState) {
@@ -981,6 +1012,12 @@ class PikoUploadCoordinator(
                 hashMs = hashStarted.elapsedNow().inWholeMilliseconds
                 update(taskId) { it.copy(gcid = computed) }
             }
+        }
+
+        if (task.expectedGcid != null) {
+            check(gcid.equals(task.expectedGcid, ignoreCase = true)) { "Verified Jasna upload GCID mismatch" }
+            val current = sources.describe(task.sourceUri)
+            check(current?.size == task.size && current.lastModifiedMs == task.lastModifiedMs) { "Verified Jasna upload source changed" }
         }
 
         // 凭据过期或没能从机密存储读回的会话只剩放弃一条路；OSS 以 403 拒绝时同理，再开一个会话重传一次
@@ -1100,7 +1137,7 @@ class PikoUploadCoordinator(
      * 服务端对 0 字节的查询回 400。
      */
     private suspend fun computeGcid(client: PikPakClient, task: UploadTask, progress: MutableStateFlow<Long>): String {
-        if (task.size > 0) {
+        if (task.size > 0 && task.expectedGcid == null) {
             val cid = XunleiCid.of(task.size) { offset, length -> sources.readAt(task.sourceUri, offset, length) }
             client.gcidByCid(cid, task.size)?.let {
                 PikoLog.d(TAG, "Upload ${task.taskId}: Xunlei CID matched global index, skipped full GCID scan")

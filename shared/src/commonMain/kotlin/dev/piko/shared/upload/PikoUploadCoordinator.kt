@@ -1017,12 +1017,13 @@ class PikoUploadCoordinator(
         if (task.expectedGcid != null) {
             check(gcid.equals(task.expectedGcid, ignoreCase = true)) { "Verified Jasna upload GCID mismatch" }
             val current = sources.describe(task.sourceUri)
-            check(current?.size == task.size && current.lastModifiedMs == task.lastModifiedMs) { "Verified Jasna upload source changed" }
+            check(current != null && current.size == task.size && current.lastModifiedMs == task.lastModifiedMs) { "Verified Jasna upload source changed" }
         }
 
         // 凭据过期或没能从机密存储读回的会话只剩放弃一条路；OSS 以 403 拒绝时同理，再开一个会话重传一次
         var session = task.session?.takeIf { it.canContinue(taskId) } ?: run {
             task.session?.let {
+                check(task.expectedGcid == null) { "Jasna upload session expired; reconcile before retry" }
                 val reason = if (it.credentials == null) "missing_credentials" else "credentials_expired_or_expiring"
                 PikoLog.i(TAG, "Upload $taskId: abandoning previous session (remoteFile=${it.fileId}, reason=$reason)")
                 abandon(client, taskId, it)
@@ -1065,7 +1066,7 @@ class PikoUploadCoordinator(
                 }
                 break
             } catch (e: PikPakException) {
-                if (e.httpStatus != 403 || retried) throw e
+                if (e.httpStatus != 403 || retried || task.expectedGcid != null) throw e
                 PikoLog.w(TAG, "Upload $taskId: OSS rejected credentials with 403 for remoteFile=${session.fileId}, starting new session", e)
                 retried = true
                 abandon(client, taskId, session)
@@ -1110,6 +1111,11 @@ class PikoUploadCoordinator(
 
     /** 开一个上传会话。服务端认得这个 gcid 时直接完成（秒传），否则落盘分片会话供后续传输。 */
     private suspend fun startSession(client: PikPakClient, taskId: String, task: UploadTask, gcid: String): SessionStartResult {
+        if (task.expectedGcid != null) {
+            check(!task.bridgeSubmissionRequested) { "Jasna upload submission unknown; reconcile before retry" }
+            update(taskId) { it.copy(bridgeSubmissionRequested = true) }
+            flushPersistence()
+        }
         when (val start = client.startUpload(task.parentId, task.fileName, task.size, gcid)) {
             is UploadStart.Instant -> {
                 update(taskId) {

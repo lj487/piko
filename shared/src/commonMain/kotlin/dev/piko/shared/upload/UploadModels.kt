@@ -66,6 +66,7 @@ data class UploadTask(
     val prepEntryKey: String? = null,
     /** Jasna verified-source contract; ordinary UI uploads leave this null. */
     val expectedGcid: String? = null,
+    val bridgeSubmissionRequested: Boolean = false,
 ) {
     val progress: Float
         get() = if (size > 0) (processedBytes.toFloat() / size).coerceIn(0f, 1f) else 0f

@@ -31,7 +31,7 @@ object DownloadFailures {
     fun classify(message: String?): Info {
         val value = message.orEmpty().lowercase()
         fun has(pattern: String) = Regex(pattern).containsMatchIn(value)
-        fun http(code: Int) = has("""(?:\bhttp(?:status)?\s*[=: ]\s*|\bstatus(?: code)?\s*[=: ]\s*|\bhttp/\d(?:\.\d)?\s+)$code\b""") || value.trim() == code.toString()
+        fun http(code: Int) = has("""(?:\bhttp(?:status)?\s*[=: ]\s*|\bstatus(?: code)?\s*[=: ]\s*|\bhttp/[0-9](?:\.[0-9])?\s+)$code\b""") || value.trim() == code.toString()
         val code = when {
             has("captcha_invalid|captcha.*(invalid|required)|验证码|人机验证") -> "captcha_invalid"
             has("unauthenticated|unauthori[sz]ed|登录过期|登录失效|授权失败|re-login") || http(401) -> "unauthenticated"

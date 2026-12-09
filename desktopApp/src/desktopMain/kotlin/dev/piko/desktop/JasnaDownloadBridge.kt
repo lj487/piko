@@ -1,7 +1,9 @@
 package dev.piko.desktop
 
 import dev.piko.shared.log.PikoLog
+import dev.piko.download.DownloadControl
 import dev.piko.download.DownloadStatus
+import dev.piko.shared.download.PikoDownloadCoordinator
 import dev.piko.download.DownloadTask
 import dev.piko.shared.upload.isUploading
 import dev.piko.ui.PikoServices
@@ -61,7 +63,7 @@ internal object JasnaDownloadBridge {
     internal fun category(message: String?): String = DownloadFailures.classify(message).category
 
     private fun failure(task: DownloadTask) =
-        DownloadFailures.fromCode(task.failureCode) ?: DownloadFailures.classify(task.errorMessage)
+        DownloadFailures.fromCode(task.failureCode)?.takeUnless { it.code == "unknown" } ?: DownloadFailures.classify(task.errorMessage)
 
     fun start(services: PikoServices) {
         val root = Path.of(System.getenv("PIKO_BATCH_ROOT") ?: "D:\\jasna\\batches")
@@ -132,30 +134,63 @@ internal object JasnaDownloadBridge {
         val target = dir.resolve("files")
         Files.createDirectories(target)
         if (target.toRealPath().parent != dir.toRealPath()) return
-        val manager = services.downloadManager
+        val manager = services.downloadManager as? PikoDownloadCoordinator ?: return
         fun matches(t: DownloadTask): Boolean =
             t.fileId == request.fileId && t.gcid.equals(request.gcid, true) &&
                 t.totalBytes == request.size && !t.isSegment && t.mediaId == null &&
                 t.quality == null && t.qualityCap == 0 &&
                 t.targetDirectory?.let { runCatching { Path.of(it).toAbsolutePath().normalize() == target }.getOrDefault(false) } == true
 
-        fun publish(state: String, task: DownloadTask? = null, reason: String = "", name: String = "", detail: String = "") {
+        fun publish(state: String, task: DownloadTask? = null, reason: String = "", name: String = "", detail: String = "", refresh: Boolean = true) {
             val status = Status(key = request.key, attempt = request.attempt, state = state,
                 done = task?.downloadedBytes?.coerceIn(0, request.size) ?: 0,
                 total = request.size, speed = task?.speedBytesPerSec?.coerceAtLeast(0) ?: 0,
                 fileName = name, reason = reason, detail = detail)
-            write(statusPath, codec.encodeToString(Status.serializer(), status))
+            if (refresh || previous != status) write(statusPath, codec.encodeToString(Status.serializer(), status))
+        }
+
+        fun publishCompleted(task: DownloadTask, refresh: Boolean = true) {
+            val file = runCatching { Path.of(task.destinationPath).toRealPath() }.getOrNull()
+            if (file == null || file.parent != target.toRealPath() || !Files.isRegularFile(file) || Files.size(file) != request.size) {
+                // An imported file may already have been moved out of the handoff directory.
+                if (refresh || previous?.state != "complete") publish("failed", task, "verification", refresh = refresh)
+            } else {
+                publish("complete", task, name = file.fileName.toString(), refresh = refresh)
+            }
         }
 
         val tasks = manager.tasks.value.values.filter(::matches)
         val live = enabled && request.active &&
             System.currentTimeMillis() - Files.getLastModifiedTime(requestPath).toMillis() in 0..leaseMillis
         if (!live) {
-            val active = tasks.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PENDING }
-            active.forEach { manager.pauseDownload(it.taskId) }
-            if (active.isNotEmpty()) {
+            val account = services.clientManager.currentClient.value?.account
+            val paused = tasks.filter { account != null && it.account == account && DownloadControl.canBridgePause(it) }
+                .filter { manager.pauseBridgeDownload(it.taskId) }
+            if (paused.isNotEmpty()) {
                 manager.flushPersistence()
-                publish("lease_paused", active.first())
+                publish("lease_paused", manager.tasks.value[paused.first().taskId] ?: paused.first(), reason = "lease")
+            }
+            // Explicit Piko controls own the transfer until the user changes it;
+            // an expired Jasna lease cannot repeatedly pause a manual start.
+            // Reflect local progress even without a lease, but never start any work.
+            if (enabled && paused.isEmpty() && account != null && tasks.size == 1) {
+                val task = tasks.single().takeIf { it.account == account }
+                if (task != null) when (task.status) {
+                    DownloadStatus.COMPLETED -> publishCompleted(task, refresh = false)
+                    DownloadStatus.FAILED -> {
+                        val error = failure(task)
+                        publish("failed", task, error.category, detail = error.code, refresh = false)
+                    }
+                    DownloadStatus.PAUSED -> {
+                        val pressure = DownloadFailures.fromCode(task.controlSource)?.takeIf {
+                            it.category in setOf("server_busy", "rate_limit", "transport_stall")
+                        }
+                        if (pressure != null) publish("paused", task, pressure.category, detail = pressure.code, refresh = false)
+                        else if (task.controlSource == DownloadControl.USER) publish("paused", task, "user", refresh = false)
+                    }
+                    DownloadStatus.DOWNLOADING -> if (task.controlSource == DownloadControl.USER) publish("downloading", task, refresh = false)
+                    DownloadStatus.PENDING -> if (task.controlSource == DownloadControl.USER) publish("queued", task, refresh = false)
+                }
             }
             return
         }
@@ -172,29 +207,27 @@ internal object JasnaDownloadBridge {
         val task = matching.singleOrNull()
         if (task != null) {
             when (task.status) {
-                DownloadStatus.COMPLETED -> {
-                    val file = runCatching { Path.of(task.destinationPath).toRealPath() }.getOrNull()
-                    if (file == null || file.parent != target.toRealPath() || !Files.isRegularFile(file) || Files.size(file) != request.size) {
-                        publish("failed", task, "verification")
-                    } else {
-                        publish("complete", task, name = file.fileName.toString())
-                    }
-                }
+                DownloadStatus.COMPLETED -> publishCompleted(task)
                 DownloadStatus.FAILED -> {
                     val failure = failure(task)
-                    if (previous != null && previous.attempt < request.attempt && failure.category == "network") {
-                        manager.startDownload(task.taskId)
+                    if (previous != null && previous.attempt < request.attempt && failure.category == "network" &&
+                        manager.startBridgeDownload(task.taskId)) {
                         publish("queued", task)
                     } else {
                         publish("failed", task, failure.category, detail = failure.code)
                     }
                 }
                 DownloadStatus.PAUSED -> {
-                    if (previous?.state == "lease_paused") {
-                        manager.startDownload(task.taskId)
+                    val pressure = DownloadFailures.fromCode(task.controlSource)?.takeIf {
+                        it.category in setOf("server_busy", "rate_limit", "transport_stall")
+                    }
+                    if (pressure != null) {
+                        publish("paused", task, pressure.category, detail = pressure.code)
+                    } else if (previous?.state == "lease_paused" && task.controlSource == DownloadControl.LEASE &&
+                        manager.startBridgeDownload(task.taskId)) {
                         publish("queued", task)
                     } else {
-                        publish("paused", task)
+                        publish("paused", task, reason = if (task.controlSource == DownloadControl.USER) "user" else "paused")
                     }
                 }
                 DownloadStatus.DOWNLOADING -> publish("downloading", task)
@@ -202,12 +235,19 @@ internal object JasnaDownloadBridge {
             }
             return
         }
+        // A pressure hold also blocks new bridge metadata requests for this account.
+        val hold = DownloadFailures.fromCode(manager.bridgePressureReason())
+        if (hold != null) {
+            publish("metadata_error", reason = hold.category, detail = hold.code)
+            return
+        }
         // The desktop task store restores asynchronously. A short debounce
         // avoids enqueuing repeatedly while its own persisted queue loads.
         if (previous?.state == "queued" && Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 15_000) return
         // Bound repeated metadata requests without deleting the existing task or cache.
         if (previous?.state == "metadata_error" && previous.attempt == request.attempt &&
-            Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 30_000) return
+            Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() -
+                (if (previous.reason in setOf("server_busy", "rate_limit", "transport_stall")) 120_000L else 30_000L)) return
         var lookupFailure = DownloadFailures.classify("timeout")
         val lookup = try {
             withTimeoutOrNull(15_000) {
@@ -222,6 +262,7 @@ internal object JasnaDownloadBridge {
             throw e
         } catch (e: Exception) {
             lookupFailure = DownloadFailures.fromThrowable(e)
+            manager.recordBridgeMetadataFailure(lookupFailure.code)
             PikoLog.w("JasnaBridge", "Download metadata lookup failed", e)
             null
         }

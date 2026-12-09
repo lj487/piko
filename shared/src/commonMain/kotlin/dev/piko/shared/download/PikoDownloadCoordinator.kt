@@ -91,6 +91,7 @@ class PikoDownloadCoordinator(
     cacheStore: PikoCacheStore? = null,
     /** Optional platform diagnostics. Mobile callers retain the original behavior. */
     failureClassifier: ((Throwable) -> String?)? = null,
+    pressurePolicy: DownloadPressurePolicy? = null,
 ) : DownloadService {
     override val fileCachePool: PikoFileCachePool =
         mediaRepository?.fileCachePool ?: PikoFileCachePool(scope) { storage.cacheTarget(it) }
@@ -113,6 +114,7 @@ class PikoDownloadCoordinator(
         fileCachePool = fileCachePool,
         store = queueStore,
         failureClassifier = failureClassifier,
+        pressurePolicy = pressurePolicy,
     )
 
     override val tasks: StateFlow<Map<String, DownloadTask>> get() = queueStore.tasks
@@ -242,6 +244,12 @@ class PikoDownloadCoordinator(
         taskExecutor.startDownload(taskId)
     }
 
+    /** Lease actions are distinct from explicit user controls. */
+    fun startBridgeDownload(taskId: String): Boolean = taskExecutor.startDownload(taskId, bridge = true)
+    fun pauseBridgeDownload(taskId: String): Boolean = taskExecutor.pauseBridgeDownload(taskId)
+    fun bridgePressureReason(): String? = taskExecutor.bridgePressureReason()
+    fun recordBridgeMetadataFailure(code: String?) = taskExecutor.recordBridgeMetadataFailure(code)
+
     override fun enqueueSegment(
         file: FileStat,
         startMillis: Long,
@@ -287,4 +295,10 @@ class PikoDownloadCoordinator(
     /** 返回删文件的协程，整批取消时等它们删完再收拾空文件夹。 */
     override fun cancelDownload(taskId: String): Job? =
         taskExecutor.cancelDownloadInternal(taskId, log = true)
+}
+
+/** Optional desktop policy: terminal service pressure stops new transfers until explicit user action. */
+interface DownloadPressurePolicy {
+    fun recordFailure(account: String, code: String?): String?
+    fun holdReason(account: String): String?
 }

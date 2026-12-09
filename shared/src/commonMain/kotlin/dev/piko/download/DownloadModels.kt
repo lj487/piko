@@ -66,6 +66,8 @@ data class DownloadTask(
     val targetDirectory: String? = null,
     /** Fixed, non-secret diagnostic code for a failed transfer. Optional for older queues. */
     val failureCode: String? = null,
+    /** Desktop-only transfer control marker; absent in existing and mobile task records. */
+    val controlSource: String? = null,
 ) {
     val progress: Float
         get() = progressFraction?.coerceIn(0f, 1f)
@@ -89,3 +91,19 @@ data class DownloadBatch(
     /** 本批任务单独指定的保存目录；为 null 或空串时使用全局默认下载目录。 */
     val targetDirectory: String? = null,
 )
+
+/** Shared contract for opt-in desktop bridge control; no policy is enabled by default. */
+object DownloadControl {
+    const val USER = "user"
+    const val LEASE = "lease"
+    const val BRIDGE = "bridge"
+    fun isBridgeOwned(task: DownloadTask): Boolean =
+        task.controlSource == null || task.controlSource == BRIDGE || task.controlSource == LEASE
+
+    fun canBridgePause(task: DownloadTask): Boolean = isBridgeOwned(task) &&
+        (task.status == DownloadStatus.PENDING || task.status == DownloadStatus.DOWNLOADING)
+
+    fun canBridgeResume(task: DownloadTask): Boolean =
+        (task.status == DownloadStatus.FAILED && isBridgeOwned(task)) ||
+            (task.status == DownloadStatus.PAUSED && task.controlSource == LEASE)
+}

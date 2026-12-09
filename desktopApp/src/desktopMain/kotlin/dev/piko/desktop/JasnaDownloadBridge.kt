@@ -208,15 +208,26 @@ internal object JasnaDownloadBridge {
         // The desktop task store restores asynchronously. A short debounce
         // avoids enqueuing repeatedly while its own persisted queue loads.
         if (previous?.state == "queued" && Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 15_000) return
-        val file = withTimeoutOrNull(15_000) {
-            val library = services.driveRepository.listAllFiles("").getOrThrow()
-            if (library.none { it.id == request.libraryId && it.isFolder }) return@withTimeoutOrNull null
-            val listing = if (request.parentId.isEmpty()) library
-                else services.driveRepository.listAllFiles(request.parentId).getOrThrow()
-            listing.singleOrNull { it.id == request.fileId && !it.isFolder && !it.isUploading &&
-                it.hash.equals(request.gcid, true) && it.sizeBytes == request.size }
+        val lookup = try {
+            withTimeoutOrNull(15_000) {
+                val library = services.driveRepository.listAllFiles("").getOrThrow()
+                if (library.none { it.id == request.libraryId && it.isFolder }) return@withTimeoutOrNull Pair(false, null)
+                val listing = if (request.parentId.isEmpty()) library
+                    else services.driveRepository.listAllFiles(request.parentId).getOrThrow()
+                Pair(true, listing.singleOrNull { it.id == request.fileId && !it.isFolder && !it.isUploading &&
+                    it.hash.equals(request.gcid, true) && it.sizeBytes == request.size })
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
-        if (file == null || services.clientManager.currentClient.value !== client) {
+        if (lookup == null) {
+            publish("metadata_error")
+            return
+        }
+        val file = lookup.second
+        if (!lookup.first || file == null || services.clientManager.currentClient.value !== client) {
             publish("identity_mismatch")
             return
         }

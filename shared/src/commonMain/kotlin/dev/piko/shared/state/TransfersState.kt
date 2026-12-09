@@ -246,9 +246,10 @@ class TransfersState(
     val fileWrites: FileWriteSession? = null,
     val offlineSubmits: OfflineSubmitSession? = taskRepo.offlineSubmissions,
     receiving: dev.piko.shared.presentation.ReceivingActivity? = null,
+    offlinePollPolicy: OfflinePollPolicy? = null,
 ) {
 
-    private val cloud = OfflineTasksState(taskRepo, scope)
+    private val cloud = OfflineTasksState(taskRepo, scope, offlinePollPolicy)
     private val itemCache = TransferItemCache()
 
     private fun isMine(task: DownloadTask): Boolean = task.belongsTo(account)

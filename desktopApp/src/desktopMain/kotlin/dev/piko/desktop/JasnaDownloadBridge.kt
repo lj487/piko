@@ -1,5 +1,6 @@
 package dev.piko.desktop
 
+import dev.piko.shared.log.PikoLog
 import dev.piko.download.DownloadStatus
 import dev.piko.download.DownloadTask
 import dev.piko.shared.upload.isUploading
@@ -45,6 +46,7 @@ internal object JasnaDownloadBridge {
         val version: Int = protocol, val key: String, val attempt: Int,
         val state: String, val done: Long = 0, val total: Long = 0,
         val speed: Long = 0, val fileName: String = "", val reason: String = "",
+        val detail: String = "",
     )
 
     @Serializable
@@ -56,16 +58,10 @@ internal object JasnaDownloadBridge {
             (request.parentId.isEmpty() || idPattern.matches(request.parentId)) &&
             hashPattern.matches(request.gcid) && request.size > 0 && request.attempt in 0..1
 
-    internal fun category(message: String?): String {
-        val value = message.orEmpty().lowercase()
-        return when {
-            Regex("quota|traffic limit|流量.*(不足|耗尽|限制)|配额").containsMatchIn(value) -> "quota"
-            Regex("401|403|unauthori[sz]ed|not signed in|未登录|登录过期").containsMatchIn(value) -> "auth"
-            Regex("timeout|timed out|connection reset|connection refused|network|socket|网络|超时").containsMatchIn(value) -> "network"
-            Regex("no space|disk full|磁盘空间").containsMatchIn(value) -> "disk"
-            else -> "failed"
-        }
-    }
+    internal fun category(message: String?): String = DownloadFailures.classify(message).category
+
+    private fun failure(task: DownloadTask) =
+        DownloadFailures.fromCode(task.failureCode) ?: DownloadFailures.classify(task.errorMessage)
 
     fun start(services: PikoServices) {
         val root = Path.of(System.getenv("PIKO_BATCH_ROOT") ?: "D:\\jasna\\batches")
@@ -143,11 +139,11 @@ internal object JasnaDownloadBridge {
                 t.quality == null && t.qualityCap == 0 &&
                 t.targetDirectory?.let { runCatching { Path.of(it).toAbsolutePath().normalize() == target }.getOrDefault(false) } == true
 
-        fun publish(state: String, task: DownloadTask? = null, reason: String = "", name: String = "") {
+        fun publish(state: String, task: DownloadTask? = null, reason: String = "", name: String = "", detail: String = "") {
             val status = Status(key = request.key, attempt = request.attempt, state = state,
                 done = task?.downloadedBytes?.coerceIn(0, request.size) ?: 0,
                 total = request.size, speed = task?.speedBytesPerSec?.coerceAtLeast(0) ?: 0,
-                fileName = name, reason = reason)
+                fileName = name, reason = reason, detail = detail)
             write(statusPath, codec.encodeToString(Status.serializer(), status))
         }
 
@@ -185,11 +181,12 @@ internal object JasnaDownloadBridge {
                     }
                 }
                 DownloadStatus.FAILED -> {
-                    if (previous != null && previous.attempt < request.attempt && category(task.errorMessage) == "network") {
+                    val failure = failure(task)
+                    if (previous != null && previous.attempt < request.attempt && failure.category == "network") {
                         manager.startDownload(task.taskId)
                         publish("queued", task)
                     } else {
-                        publish("failed", task, category(task.errorMessage))
+                        publish("failed", task, failure.category, detail = failure.code)
                     }
                 }
                 DownloadStatus.PAUSED -> {
@@ -208,6 +205,10 @@ internal object JasnaDownloadBridge {
         // The desktop task store restores asynchronously. A short debounce
         // avoids enqueuing repeatedly while its own persisted queue loads.
         if (previous?.state == "queued" && Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 15_000) return
+        // Bound repeated metadata requests without deleting the existing task or cache.
+        if (previous?.state == "metadata_error" && previous.attempt == request.attempt &&
+            Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 30_000) return
+        var lookupFailure = DownloadFailures.classify("timeout")
         val lookup = try {
             withTimeoutOrNull(15_000) {
                 val library = services.driveRepository.listAllFiles("").getOrThrow()
@@ -219,11 +220,13 @@ internal object JasnaDownloadBridge {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lookupFailure = DownloadFailures.fromThrowable(e)
+            PikoLog.w("JasnaBridge", "Download metadata lookup failed", e)
             null
         }
         if (lookup == null) {
-            publish("metadata_error")
+            publish("metadata_error", reason = lookupFailure.category, detail = lookupFailure.code)
             return
         }
         val file = lookup.second

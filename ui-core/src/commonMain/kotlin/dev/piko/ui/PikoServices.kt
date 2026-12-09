@@ -88,6 +88,7 @@ class PikoServices(
     durableDatabaseFactory: PikoTreeDatabaseFactory? = null,
     val storyboardCache: dev.piko.shared.media.storyboard.StoryboardCache = dev.piko.shared.media.storyboard.InMemoryStoryboardCache(),
     cacheManager: dev.piko.shared.media.cache.PikoCacheManager? = null,
+    private val offlinePollPolicy: dev.piko.shared.state.OfflinePollPolicy? = null,
 ) {
     val memoryGovernor = dev.piko.shared.memory.PikoMemoryGovernor.Shared
     val workloadGovernor = dev.piko.shared.runtime.PikoWorkloadGovernor.Shared
@@ -194,6 +195,7 @@ class PikoServices(
                     driveRepository, uploadManager, instantSaveRecords, account, archiveExtractSession,
                     folderVaultSession, listsServerWork = true, fileWrites = fileWrites,
                     receiving = receivingActivity,
+                    offlinePollPolicy = offlinePollPolicy,
                 )
             }
             return requireNotNull(taskCenterState)

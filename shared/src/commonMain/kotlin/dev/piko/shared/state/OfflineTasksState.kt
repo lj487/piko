@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 class OfflineTasksState(
     private val taskRepo: TaskRepository,
     private val scope: CoroutineScope,
+    private val pollPolicy: OfflinePollPolicy? = null,
 ) {
     // 上次的列表先铺底；有缓存就不算首次加载，不显示整页加载态
     var tasks by mutableStateOf<List<DriveTask>>(taskRepo.cachedTasks().orEmpty())
@@ -75,8 +76,8 @@ class OfflineTasksState(
         observers++
         if (polling?.isActive != true) polling = scope.launch {
             while (true) {
-                fetch(notifyFailure = isLoading)
-                delay(intervalMs)
+                if (!authPollBlocked) fetch(notifyFailure = isLoading)
+                delay(pollPolicy?.delayMillis(intervalMs, failedPolls, authPollBlocked) ?: intervalMs)
             }
         }
         try { kotlinx.coroutines.awaitCancellation() }
@@ -163,13 +164,16 @@ class OfflineTasksState(
                     hasBaseline = true
                     if (failedPolls > 0) PikoLog.i(TAG, "Cloud download polling recovered after $failedPolls consecutive failure(s)")
                     failedPolls = 0
+                    authPollBlocked = false
                     tasks = response.tasks.filterNot { it.id in deletingIds }
                     loadError = null
                 }
                 .onFailure { err ->
                     // 轮询每几秒一次，断网时只记第一次的堆栈，之后的并进恢复时的那一行
                     if (failedPolls++ == 0) PikoLog.w(TAG, "Failed to fetch cloud download tasks (notifyFailure=$notifyFailure)", err)
-                    val reason = dev.piko.shared.notice.PikoErrorMapper.message(err)
+                    val authenticationMessage = pollPolicy?.authenticationFailureMessage(err)
+                    if (authenticationMessage != null) authPollBlocked = true
+                    val reason = authenticationMessage ?: dev.piko.shared.notice.PikoErrorMapper.message(err)
                     loadError = reason
                     if (notifyFailure) _messages.tryEmit(tr("加载离线任务失败", "Failed to load cloud downloads", "クラウドダウンロードを読み込めませんでした", "클라우드 다운로드를 불러오지 못했습니다", "載入離線任務失敗"))
                 }
@@ -180,6 +184,7 @@ class OfflineTasksState(
     }
 
     private var failedPolls = 0
+    private var authPollBlocked = false
     private var hasBaseline = taskRepo.cachedTasks() != null
 
     /**
@@ -206,4 +211,10 @@ class OfflineTasksState(
         const val DEFAULT_POLL_INTERVAL_MS = 4_000L
         private const val TAG = "Offline"
     }
+}
+
+/** Optional platform policy; no policy preserves the original polling interval and error handling. */
+interface OfflinePollPolicy {
+    fun authenticationFailureMessage(error: Throwable): String?
+    fun delayMillis(intervalMs: Long, failures: Int, authBlocked: Boolean): Long
 }

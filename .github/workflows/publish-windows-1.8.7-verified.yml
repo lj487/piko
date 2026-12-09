@@ -1,0 +1,95 @@
+name: Publish verified Windows x64 1.8.7 preview
+on:
+  push:
+    branches: [codex/publish-windows-1.8.7-verified]
+    paths: [.github/workflows/publish-windows-1.8.7-verified.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: publish-windows-1.8.7-verified
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: lj487/piko
+      RELEASE_TAG: desktop-1.8.7
+      RELEASE_COMMIT: 2140430ec76dc33abcc221556d67780b88e3159b
+    steps:
+      - name: Verify source run and Windows validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/48250912286" > run.json
+          jq -e '.head_sha == "7472a8169b1382ae610957a78628387c7c7c303d" and .status == "completed" and .run_attempt == 1' run.json
+          gh api "repos/$GH_REPO/actions/runs/48250912286/jobs?per_page=100" > jobs.json
+          jq -e 'any(.jobs[]; .name == "windows" and .conclusion == "success") and any(.jobs[]; .name == "desktop-unit" and .conclusion == "success") and any(.jobs[]; .name == "jvm" and .conclusion == "failure")' jobs.json
+          gh api "repos/$GH_REPO/actions/artifacts/16259117518" > artifact.json
+          jq -e '.name == "windows-x64-1.8.7-dist" and .expired == false and .workflow_run.id == 48250912286 and .workflow_run.head_sha == "7472a8169b1382ae610957a78628387c7c7c303d" and .digest == "sha256:53ab77698ef78aefb3930e58f152e2f2951ba6d57c4d14bbdbb654cc160f659d"' artifact.json
+          gh api "repos/$GH_REPO/compare/$RELEASE_COMMIT...7472a8169b1382ae610957a78628387c7c7c303d" > comparison.json
+          jq -e '.status == "ahead" and (.files | length == 1) and .files[0].filename == ".github/workflows/publish-desktop-1.8.7.yml"' comparison.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x64-1.8.7-dist
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: 48250912286
+      - name: Verify and publish Windows assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          for suffix in .msi .7z -files.json -app.zip -image.zip; do
+            test -s "piko-windows-x64-1.8.7$suffix"
+          done
+          python3 - <<'PY'
+          import pathlib, json, zipfile
+          p = pathlib.Path("piko-windows-x64-1.8.7")
+          for suffix in ("-app.zip", "-image.zip"):
+              with zipfile.ZipFile(str(p)+suffix) as z:
+                  assert z.testzip() is None
+          data = json.loads(pathlib.Path(str(p)+"-files.json").read_text(encoding="utf-8-sig"))
+          assert any(x["path"] == "Piko.exe" for x in data["files"])
+          PY
+          sha256sum -- * > SHA256SUMS.txt
+          cat > ../release-notes.md <<'NOTES'
+          ## Piko Windows 1.8.7
+          - 增加与 Piko-Jasna v1.10.21 配套的原生上传桥接，HTTPS 已确认失败并通过冲突核验后可使用原生上传。
+          - 复用 Piko 上传队列、分片会话与进度；固定任务 ID、完整 GCID 核验及持久提交意图，避免未知结果重复提交。
+          - 保留 Windows 1.8.6 原生下载桥接及现有功能；同账号、本机启用桥接后使用。
+          - 上传会话失效或来源/身份不明时保留记录，等待核验，不自动重建未知任务。
+          - Windows x64 安装包与便携版未使用正式代码签名证书；真实账号网盘联调仍需验证。
+          - Windows 桌面单元测试、安装包校验和便携启动均已通过；复用 Actions 48250912286 的已验证产物。
+          - 已知限制：共享 JVM 的千文件并发回收及回滚测试连续失败（FileMutationContractTest）；PR #25 尚未合并至 main。本次仅作为 Windows 预发行版提供，不替代稳定版，未发布其他平台。
+          NOTES
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" ./* --target "$RELEASE_COMMIT" --title 'Piko 看片版 1.8.7（Windows x64 预发行）' --notes-file ../release-notes.md --draft --prerelease --latest=false
+          fi
+          gh release view "$RELEASE_TAG" --json targetCommitish,assets > ../assets.json
+          python3 - <<'PY'
+          import json, pathlib, hashlib
+          r=json.loads(pathlib.Path("../assets.json").read_text())
+          assert r["targetCommitish"] == "2140430ec76dc33abcc221556d67780b88e3159b"
+          assets={a["name"]:a for a in r["assets"]}
+          for f in pathlib.Path(".").iterdir():
+              if f.is_file():
+                  with f.open("rb") as h:
+                      assert assets[f.name]["digest"] == "sha256:"+hashlib.file_digest(h,"sha256").hexdigest(), f.name
+          PY
+          # A draft does not necessarily have a Git tag yet. Only create the exact verified tag after checking assets.
+          if gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" > ../tag.json 2> ../tag-error.txt; then
+            jq -e --arg sha "$RELEASE_COMMIT" '.object.type == "commit" and .object.sha == $sha' ../tag.json
+          else
+            grep -q 'HTTP 404' ../tag-error.txt || { cat ../tag-error.txt; exit 1; }
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$RELEASE_COMMIT" |
+              jq -e --arg sha "$RELEASE_COMMIT" '.object.sha == $sha'
+          fi
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease=true --latest=false
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq .html_url

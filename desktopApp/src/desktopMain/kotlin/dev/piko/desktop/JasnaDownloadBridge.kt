@@ -12,6 +12,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,12 +36,16 @@ internal object JasnaDownloadBridge {
     private val hashPattern = Regex("[A-Fa-f0-9]{40}")
     private const val leaseMillis = 35_000L
     private const val protocol = 1
+    private val noncePattern = Regex("[a-f0-9]{32}")
+    // New per desktop process; old receipts cannot acknowledge a new process.
+    private val instanceId = UUID.randomUUID().toString().replace("-", "")
 
     @Serializable
     internal data class Request(
         val version: Int, val key: String, val fileId: String, val parentId: String,
         val libraryId: String, val gcid: String, val size: Long,
         val active: Boolean, val attempt: Int = 0,
+        val requestId: String = "", val instanceId: String = "",
     )
 
     @Serializable
@@ -49,16 +54,25 @@ internal object JasnaDownloadBridge {
         val state: String, val done: Long = 0, val total: Long = 0,
         val speed: Long = 0, val fileName: String = "", val reason: String = "",
         val detail: String = "",
+        val requestId: String = "", val instanceId: String = "",
     )
 
     @Serializable
-    private data class Ready(val version: Int = protocol)
+    private data class Ready(val version: Int = protocol, val instanceId: String)
 
     internal fun valid(request: Request, key: String): Boolean =
         request.version == protocol && keyPattern.matches(key) && request.key == key &&
             idPattern.matches(request.fileId) && idPattern.matches(request.libraryId) &&
             (request.parentId.isEmpty() || idPattern.matches(request.parentId)) &&
-            hashPattern.matches(request.gcid) && request.size > 0 && request.attempt in 0..1
+            hashPattern.matches(request.gcid) && request.size > 0 && request.attempt in 0..1 &&
+            ((request.requestId.isEmpty() && request.instanceId.isEmpty()) ||
+                (noncePattern.matches(request.requestId) && noncePattern.matches(request.instanceId)))
+
+    internal fun belongsToInstance(request: Request, current: String): Boolean =
+        request.instanceId.isEmpty() || request.instanceId == current
+
+    internal fun sameAttemptSeries(request: Request, previousRequestId: String, previousInstanceId: String, current: String): Boolean =
+        request.requestId.isEmpty() || (request.requestId == previousRequestId && previousInstanceId == current)
 
     internal fun category(message: String?): String = DownloadFailures.classify(message).category
 
@@ -94,7 +108,7 @@ internal object JasnaDownloadBridge {
         val heartbeat = launch {
             while (isActive) {
                 if (Files.isRegularFile(root.resolve("enabled"))) {
-                    runCatching { write(root.resolve("ready.json"), codec.encodeToString(Ready.serializer(), Ready())) }
+                    runCatching { write(root.resolve("ready.json"), codec.encodeToString(Ready.serializer(), Ready(instanceId = instanceId))) }
                 }
                 delay(2_000)
             }
@@ -145,7 +159,8 @@ internal object JasnaDownloadBridge {
             val status = Status(key = request.key, attempt = request.attempt, state = state,
                 done = task?.downloadedBytes?.coerceIn(0, request.size) ?: 0,
                 total = request.size, speed = task?.speedBytesPerSec?.coerceAtLeast(0) ?: 0,
-                fileName = name, reason = reason, detail = detail)
+                fileName = name, reason = reason, detail = detail,
+                requestId = request.requestId, instanceId = instanceId)
             if (refresh || previous != status) write(statusPath, codec.encodeToString(Status.serializer(), status))
         }
 
@@ -160,7 +175,7 @@ internal object JasnaDownloadBridge {
         }
 
         val tasks = manager.tasks.value.values.filter(::matches)
-        val live = enabled && request.active &&
+        val live = enabled && request.active && belongsToInstance(request, instanceId) &&
             System.currentTimeMillis() - Files.getLastModifiedTime(requestPath).toMillis() in 0..leaseMillis
         if (!live) {
             val account = services.clientManager.currentClient.value?.account
@@ -210,7 +225,8 @@ internal object JasnaDownloadBridge {
                 DownloadStatus.COMPLETED -> publishCompleted(task)
                 DownloadStatus.FAILED -> {
                     val failure = failure(task)
-                    if (previous != null && previous.attempt < request.attempt && failure.category == "network" &&
+                    if (previous != null && previous.attempt < request.attempt &&
+                        sameAttemptSeries(request, previous.requestId, previous.instanceId, instanceId) && failure.category == "network" &&
                         manager.startBridgeDownload(task.taskId)) {
                         publish("queued", task)
                     } else {
@@ -243,7 +259,8 @@ internal object JasnaDownloadBridge {
         }
         // The desktop task store restores asynchronously. A short debounce
         // avoids enqueuing repeatedly while its own persisted queue loads.
-        if (previous?.state == "queued" && Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 15_000) return
+        if (previous?.state == "queued" &&
+            Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 15_000) return
         // Bound repeated metadata requests without deleting the existing task or cache.
         if (previous?.state == "metadata_error" && previous.attempt == request.attempt &&
             Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() -

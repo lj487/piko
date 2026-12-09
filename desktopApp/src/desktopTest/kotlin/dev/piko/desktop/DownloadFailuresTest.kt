@@ -4,6 +4,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class DownloadFailuresTest {
+    @Test fun distinguishesDnsAndUnreachable() {
+        kotlin.test.assertEquals("dns_resolution", DownloadFailures.classify("Unable to resolve host example.invalid").code)
+        kotlin.test.assertEquals("network_unreachable", DownloadFailures.classify("Network is unreachable: getsockopt").code)
+    }
+
     @Test fun classifiesServicePressureWithoutGenericNetworkRetry() {
         val error = IllegalStateException("network timeout", IllegalStateException("PikPak error_code=-1 (http=503)"))
         assertEquals(DownloadFailures.Info("server_busy", "server_unavailable"), DownloadFailures.fromThrowable(error))

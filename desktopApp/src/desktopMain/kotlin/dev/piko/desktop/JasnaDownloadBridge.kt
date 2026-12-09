@@ -49,7 +49,7 @@ internal object JasnaDownloadBridge {
     )
 
     @Serializable
-    private data class Status(
+    internal data class Status(
         val version: Int = protocol, val key: String, val attempt: Int,
         val state: String, val done: Long = 0, val total: Long = 0,
         val speed: Long = 0, val fileName: String = "", val reason: String = "",
@@ -58,7 +58,7 @@ internal object JasnaDownloadBridge {
     )
 
     @Serializable
-    private data class Ready(val version: Int = protocol, val instanceId: String)
+    internal data class Ready(val version: Int = protocol, val instanceId: String)
 
     internal fun valid(request: Request, key: String): Boolean =
         request.version == protocol && keyPattern.matches(key) && request.key == key &&
@@ -73,6 +73,12 @@ internal object JasnaDownloadBridge {
 
     internal fun sameAttemptSeries(request: Request, previousRequestId: String, previousInstanceId: String, current: String): Boolean =
         request.requestId.isEmpty() || (request.requestId == previousRequestId && previousInstanceId == current)
+
+    internal fun leaseIsLive(request: Request, enabled: Boolean, current: String, ageMillis: Long): Boolean =
+        enabled && request.active && belongsToInstance(request, current) && ageMillis in 0..leaseMillis
+
+    internal fun sameActiveRequest(original: Request, latest: Request): Boolean =
+        latest.active && original == latest
 
     internal fun category(message: String?): String = DownloadFailures.classify(message).category
 
@@ -175,8 +181,8 @@ internal object JasnaDownloadBridge {
         }
 
         val tasks = manager.tasks.value.values.filter(::matches)
-        val live = enabled && request.active && belongsToInstance(request, instanceId) &&
-            System.currentTimeMillis() - Files.getLastModifiedTime(requestPath).toMillis() in 0..leaseMillis
+        val live = leaseIsLive(request, enabled, instanceId,
+            System.currentTimeMillis() - Files.getLastModifiedTime(requestPath).toMillis())
         if (!live) {
             val account = services.clientManager.currentClient.value?.account
             val paused = tasks.filter { account != null && it.account == account && DownloadControl.canBridgePause(it) }
@@ -295,7 +301,7 @@ internal object JasnaDownloadBridge {
         if (!Files.isRegularFile(rootMarker(dir)) || !Files.isRegularFile(requestPath) ||
             System.currentTimeMillis() - Files.getLastModifiedTime(requestPath).toMillis() !in 0..leaseMillis) return
         val latest = codec.decodeFromString(Request.serializer(), Files.readString(requestPath))
-        if (!latest.active || latest.copy(active = request.active) != request) return
+        if (!sameActiveRequest(request, latest)) return
         // maxHeight = 0 means original bytes, irrespective of UI preferences.
         manager.enqueueFiles(listOf(file), maxHeight = 0, targetDirectory = target.toString())
         publish("queued")

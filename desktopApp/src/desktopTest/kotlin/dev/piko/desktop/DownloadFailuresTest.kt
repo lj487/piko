@@ -1,4 +1,4 @@
-package dev.piko.download
+package dev.piko.desktop
 
 import kotlin.test.Test
 import kotlin.test.assertEquals

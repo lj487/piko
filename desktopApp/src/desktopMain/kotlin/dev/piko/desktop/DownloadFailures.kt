@@ -1,9 +1,9 @@
-package dev.piko.download
+package dev.piko.desktop
 
 import io.github.nihildigit.pikpak.PikPakException
 
 /** Only fixed diagnostic codes cross the local bridge; never include raw URLs, paths or credentials. */
-object DownloadFailures {
+internal object DownloadFailures {
     data class Info(val category: String, val code: String)
 
     private val known = mapOf(

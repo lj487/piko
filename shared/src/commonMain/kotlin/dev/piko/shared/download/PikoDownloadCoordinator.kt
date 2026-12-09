@@ -89,6 +89,8 @@ class PikoDownloadCoordinator(
     /** 片段抽取经它开本机代理会话读源文件。缺省时退回任务里存下的直链。 */
     mediaRepository: PikoMediaRepository? = null,
     cacheStore: PikoCacheStore? = null,
+    /** Optional platform diagnostics. Mobile callers retain the original behavior. */
+    failureClassifier: ((Throwable) -> String?)? = null,
 ) : DownloadService {
     override val fileCachePool: PikoFileCachePool =
         mediaRepository?.fileCachePool ?: PikoFileCachePool(scope) { storage.cacheTarget(it) }
@@ -110,6 +112,7 @@ class PikoDownloadCoordinator(
         mediaRepository = mediaRepository,
         fileCachePool = fileCachePool,
         store = queueStore,
+        failureClassifier = failureClassifier,
     )
 
     override val tasks: StateFlow<Map<String, DownloadTask>> get() = queueStore.tasks

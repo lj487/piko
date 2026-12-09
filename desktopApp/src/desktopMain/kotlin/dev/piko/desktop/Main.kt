@@ -933,6 +933,7 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
         segmentDownloader = DesktopPikoSegmentDownloader(),
         mediaRepository = mediaRepository,
         cacheStore = cacheStore,
+        failureClassifier = { DownloadFailures.fromThrowable(it).code },
     )
     val initialCacheSnapshot = preferences.currentSnapshot
     val cacheManager = dev.piko.shared.media.cache.createJvmCacheManager(
@@ -963,6 +964,7 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
         clientManager = clientManager,
         mediaRepository = mediaRepository,
         downloadManager = downloadManager,
+        offlinePollPolicy = DesktopOfflinePollPolicy,
         uploadSources = DesktopPikoUploadSources(),
         localFileAccess = { changed -> DesktopLocalFileAccess(appScope, changed) },
         cacheStore = cacheStore,

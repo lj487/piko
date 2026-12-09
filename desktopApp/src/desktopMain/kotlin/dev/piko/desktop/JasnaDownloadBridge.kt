@@ -1,6 +1,5 @@
 package dev.piko.desktop
 
-import dev.piko.download.DownloadFailures
 import dev.piko.shared.log.PikoLog
 import dev.piko.download.DownloadStatus
 import dev.piko.download.DownloadTask

@@ -5,7 +5,6 @@ package dev.piko.shared.download
 
 import dev.piko.data.auth.DownloadConcurrencyDefaults
 import dev.piko.data.auth.PikoUserPreferences
-import dev.piko.download.DownloadFailures
 import dev.piko.download.DownloadStatus
 import dev.piko.download.DownloadTask
 import dev.piko.shared.data.LeasedFile
@@ -59,6 +58,7 @@ internal class DownloadTaskExecutor(
     private val mediaRepository: PikoMediaRepository?,
     private val fileCachePool: PikoFileCachePool,
     private val store: DownloadQueueStore,
+    private val failureClassifier: ((Throwable) -> String?)? = null,
 ) {
     private val jobs = MutableStateFlow<Map<String, Job>>(emptyMap())
     private val limiter = BandwidthLimiter()
@@ -641,8 +641,8 @@ internal class DownloadTaskExecutor(
                         status = DownloadStatus.FAILED,
                         speedBytesPerSec = 0L,
                         downloadedBytes = lease?.entry?.store?.heldBytes?.value ?: it.downloadedBytes,
-                        errorMessage = e.message ?: e::class.simpleName,
-                        failureCode = DownloadFailures.fromThrowable(e).code,
+                        errorMessage = e.message ?: if (failureClassifier != null) e::class.simpleName else null,
+                        failureCode = failureClassifier?.invoke(e),
                         converting = false,
                         progressFraction = null,
                     )

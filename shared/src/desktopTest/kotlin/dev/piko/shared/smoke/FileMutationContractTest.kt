@@ -175,10 +175,12 @@ class FileMutationContractTest {
         withTimeout(5000) { repeat(2) { started.receive() } }
         awaitUntil("all selected files disappear before either response") { f1.drive.displayedFiles.none { it.id in ids } }
         assertTrue(f1.nodes.none { it.trashed })
+        assertTrue(f1.repo.changes.state.value.available.isEmpty(), "Undo must not be advertised while a trash batch is in flight")
         repeat(2) { permits.send(Unit) }
         awaitUntil("both batches committed") { (f1.repo.changes.latest.value as? DriveChangeJournal.Change.Trash)?.ids?.size == 1000 }
         assertEquals(2, f1.server.count("POST /drive/v1/files:batchTrash"))
         assertEquals(1, f1.repo.changes.state.value.available.size)
+        assertEquals(ActionAvailability.Available, f1.drive.fileActions.undoAvailability(f1.repo.changes.state.value.available.single()))
         assertFalse(f1.drive.isSelectionMode)
         assertTrue(f1.drive.undoLast())
         awaitUntil("single undo restores the selection") { f1.nodes.none { it.trashed } && f1.drive.displayedFiles.size == 1001 }
@@ -191,6 +193,7 @@ class FileMutationContractTest {
         awaitUntil("successful subset has an inverse") { (f2.repo.changes.latest.value as? DriveChangeJournal.Change.Trash)?.ids?.size == 500 }
         awaitUntil("rejected subset is visible again") { f2.drive.displayedFiles.size == 501 }
         assertEquals(500, f2.nodes.count { it.trashed })
+        assertEquals(ActionAvailability.Available, f2.drive.fileActions.undoAvailability(f2.repo.changes.state.value.available.single()))
         assertTrue(f2.drive.undoLast())
         awaitUntil("undo affects only committed files") { f2.nodes.none { it.trashed } && f2.drive.displayedFiles.size == 1001 }
     }

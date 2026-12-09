@@ -966,6 +966,7 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
         mediaRepository = mediaRepository,
         downloadManager = downloadManager,
         offlinePollPolicy = DesktopOfflinePollPolicy,
+        highAvailabilityRefresh = DesktopHaConfigRefresh { client -> clientManager.currentClient.value === client }::refresh,
         uploadSources = DesktopPikoUploadSources(),
         localFileAccess = { changed -> DesktopLocalFileAccess(appScope, changed) },
         cacheStore = cacheStore,
@@ -1019,7 +1020,11 @@ private fun installLog(isSelfTest: Boolean = false) {
         }
     }
     PikoHome.portableFallback?.let {
-        PikoLog.w("App", "Portable data directory is not writable; falling back to user home", it.problem)
+        if (it.temporaryLaunch) {
+            PikoLog.i("App", "Temporary portable launcher; using stable separate portable profile (no automatic migration)")
+        } else {
+            PikoLog.w("App", "Portable data directory is not writable; falling back to user home", it.problem)
+        }
     }
     MpvLogBridge.install()
     val previous = Thread.getDefaultUncaughtExceptionHandler()

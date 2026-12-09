@@ -169,7 +169,8 @@ internal object JasnaUploadBridge {
                     } else publish("paused", task)
                 }
                 UploadStatus.FAILED -> {
-                    val reason = JasnaDownloadBridge.category(task.errorMessage)
+                    val category = JasnaDownloadBridge.category(task.errorMessage)
+                    val reason = if (category == "network" && task.session == null && task.bridgeSubmissionRequested) "submission_unknown" else category
                     if (reason == "network" && previous?.attempt == 0 && r.attempt == 1) {
                         manager.resume(id)
                         publish("queued", task)

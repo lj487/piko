@@ -247,6 +247,8 @@ class PikoDownloadCoordinator(
     /** Lease actions are distinct from explicit user controls. */
     fun startBridgeDownload(taskId: String): Boolean = taskExecutor.startDownload(taskId, bridge = true)
     fun pauseBridgeDownload(taskId: String): Boolean = taskExecutor.pauseBridgeDownload(taskId)
+    fun bridgePressureReason(): String? = taskExecutor.bridgePressureReason()
+    fun recordBridgeMetadataFailure(code: String?) = taskExecutor.recordBridgeMetadataFailure(code)
 
     override fun enqueueSegment(
         file: FileStat,

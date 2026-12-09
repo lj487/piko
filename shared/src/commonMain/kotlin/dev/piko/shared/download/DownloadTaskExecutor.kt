@@ -339,7 +339,7 @@ internal class DownloadTaskExecutor(
         }
         val hold = pressurePolicy?.holdReason(store.currentAccount())
         if (hold != null && !task.isSegment) {
-            PikoLog.i(DOWNLOAD_LOG_TAG, "Download start deferred: task=${logDownloadTask(taskId)}, reason=$hold")
+            PikoLog.i(DOWNLOAD_LOG_TAG, "Download start blocked by pressure cooldown: task=${logDownloadTask(taskId)}, reason=$hold")
             return false
         }
         var started = false
@@ -352,6 +352,12 @@ internal class DownloadTaskExecutor(
         }
         if (started) pumpQueue()
         return started
+    }
+
+    fun bridgePressureReason(): String? = pressurePolicy?.holdReason(store.currentAccount())
+
+    fun recordBridgeMetadataFailure(code: String?) {
+        pressurePolicy?.recordFailure(store.currentAccount(), code)
     }
 
     fun pauseBridgeDownload(taskId: String): Boolean {
@@ -376,7 +382,7 @@ internal class DownloadTaskExecutor(
             var pausedIds = emptySet<String>()
             store.updateTasks { tasks ->
                 pausedIds = tasks.values.filter {
-                    it.taskId != failedTaskId && it.belongsTo(account) && !it.isSegment && !it.converting &&
+                    it.taskId != failedTaskId && (it.account == account || it.account.isEmpty() && store.currentAccount() == account) && !it.isSegment && !it.converting &&
                         (it.status == DownloadStatus.PENDING || it.status == DownloadStatus.DOWNLOADING)
                 }.map { it.taskId }.toSet()
                 tasks.mapValues { (id, task) ->

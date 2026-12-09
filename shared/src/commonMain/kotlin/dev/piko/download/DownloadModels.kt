@@ -103,6 +103,7 @@ object DownloadControl {
     fun canBridgePause(task: DownloadTask): Boolean = isBridgeOwned(task) &&
         (task.status == DownloadStatus.PENDING || task.status == DownloadStatus.DOWNLOADING)
 
-    fun canBridgeResume(task: DownloadTask): Boolean = isBridgeOwned(task) &&
-        (task.status == DownloadStatus.FAILED || task.status == DownloadStatus.PAUSED)
+    fun canBridgeResume(task: DownloadTask): Boolean =
+        (task.status == DownloadStatus.FAILED && isBridgeOwned(task)) ||
+            (task.status == DownloadStatus.PAUSED && task.controlSource == LEASE)
 }

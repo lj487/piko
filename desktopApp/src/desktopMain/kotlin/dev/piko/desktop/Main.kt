@@ -934,6 +934,7 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
         mediaRepository = mediaRepository,
         cacheStore = cacheStore,
         failureClassifier = { DownloadFailures.fromThrowable(it).code },
+        pressurePolicy = DesktopDownloadPressurePolicy(),
     )
     val initialCacheSnapshot = preferences.currentSnapshot
     val cacheManager = dev.piko.shared.media.cache.createJvmCacheManager(

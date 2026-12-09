@@ -10,6 +10,7 @@ internal object DownloadFailures {
         "captcha_invalid" to "auth", "unauthenticated" to "auth",
         "forbidden" to "auth", "not_signed_in" to "auth",
         "quota_exceeded" to "quota", "rate_limited" to "rate_limit",
+        "server_unavailable" to "server_busy", "body_stall" to "transport_stall",
         "disk_full" to "disk", "access_denied" to "disk",
         "timeout" to "network", "connection" to "network",
         "invalid_range" to "verification", "checksum" to "verification",
@@ -39,6 +40,8 @@ internal object DownloadFailures {
             has("quota|traffic limit|流量.*(不足|耗尽|限制)|配额|space_not_enough") -> "quota_exceeded"
             has("too many requests|rate.limit|请求过于频繁") || http(429) -> "rate_limited"
             has("forbidden") || http(403) -> "forbidden"
+            http(503) || has("service unavailable|server_unavailable") -> "server_unavailable"
+            has("body[ _-]?stall|response body stalled|body read stall") -> "body_stall"
             has("no space|disk full|enospc|磁盘空间") -> "disk_full"
             has("accessdeniedexception|access is denied|permission denied|eacces|拒绝访问") -> "access_denied"
             has("invalid range|range not satisfiable") || http(416) -> "invalid_range"

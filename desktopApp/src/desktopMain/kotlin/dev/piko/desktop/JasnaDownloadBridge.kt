@@ -1,7 +1,9 @@
 package dev.piko.desktop
 
 import dev.piko.shared.log.PikoLog
+import dev.piko.download.DownloadControl
 import dev.piko.download.DownloadStatus
+import dev.piko.shared.download.PikoDownloadCoordinator
 import dev.piko.download.DownloadTask
 import dev.piko.shared.upload.isUploading
 import dev.piko.ui.PikoServices
@@ -61,7 +63,7 @@ internal object JasnaDownloadBridge {
     internal fun category(message: String?): String = DownloadFailures.classify(message).category
 
     private fun failure(task: DownloadTask) =
-        DownloadFailures.fromCode(task.failureCode) ?: DownloadFailures.classify(task.errorMessage)
+        DownloadFailures.fromCode(task.failureCode)?.takeUnless { it.code == "unknown" } ?: DownloadFailures.classify(task.errorMessage)
 
     fun start(services: PikoServices) {
         val root = Path.of(System.getenv("PIKO_BATCH_ROOT") ?: "D:\\jasna\\batches")
@@ -132,7 +134,7 @@ internal object JasnaDownloadBridge {
         val target = dir.resolve("files")
         Files.createDirectories(target)
         if (target.toRealPath().parent != dir.toRealPath()) return
-        val manager = services.downloadManager
+        val manager = services.downloadManager as? PikoDownloadCoordinator ?: return
         fun matches(t: DownloadTask): Boolean =
             t.fileId == request.fileId && t.gcid.equals(request.gcid, true) &&
                 t.totalBytes == request.size && !t.isSegment && t.mediaId == null &&
@@ -151,12 +153,15 @@ internal object JasnaDownloadBridge {
         val live = enabled && request.active &&
             System.currentTimeMillis() - Files.getLastModifiedTime(requestPath).toMillis() in 0..leaseMillis
         if (!live) {
-            val active = tasks.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PENDING }
-            active.forEach { manager.pauseDownload(it.taskId) }
-            if (active.isNotEmpty()) {
+            val account = services.clientManager.currentClient.value?.account
+            val paused = tasks.filter { account != null && it.account == account && DownloadControl.canBridgePause(it) }
+                .filter { manager.pauseBridgeDownload(it.taskId) }
+            if (paused.isNotEmpty()) {
                 manager.flushPersistence()
-                publish("lease_paused", active.first())
+                publish("lease_paused", manager.tasks.value[paused.first().taskId] ?: paused.first(), reason = "lease")
             }
+            // Explicit Piko controls own the transfer until the user changes it;
+            // an expired Jasna lease cannot repeatedly pause a manual start.
             return
         }
         val client = services.clientManager.currentClient.value
@@ -182,19 +187,24 @@ internal object JasnaDownloadBridge {
                 }
                 DownloadStatus.FAILED -> {
                     val failure = failure(task)
-                    if (previous != null && previous.attempt < request.attempt && failure.category == "network") {
-                        manager.startDownload(task.taskId)
+                    if (previous != null && previous.attempt < request.attempt && failure.category == "network" &&
+                        manager.startBridgeDownload(task.taskId)) {
                         publish("queued", task)
                     } else {
                         publish("failed", task, failure.category, detail = failure.code)
                     }
                 }
                 DownloadStatus.PAUSED -> {
-                    if (previous?.state == "lease_paused") {
-                        manager.startDownload(task.taskId)
+                    val pressure = DownloadFailures.fromCode(task.controlSource)?.takeIf {
+                        it.category in setOf("server_busy", "rate_limit", "transport_stall")
+                    }
+                    if (pressure != null) {
+                        publish("paused", task, pressure.category, detail = pressure.code)
+                    } else if (previous?.state == "lease_paused" && task.controlSource == DownloadControl.LEASE &&
+                        manager.startBridgeDownload(task.taskId)) {
                         publish("queued", task)
                     } else {
-                        publish("paused", task)
+                        publish("paused", task, reason = if (task.controlSource == DownloadControl.USER) "user" else "paused")
                     }
                 }
                 DownloadStatus.DOWNLOADING -> publish("downloading", task)
@@ -207,7 +217,8 @@ internal object JasnaDownloadBridge {
         if (previous?.state == "queued" && Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 15_000) return
         // Bound repeated metadata requests without deleting the existing task or cache.
         if (previous?.state == "metadata_error" && previous.attempt == request.attempt &&
-            Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 30_000) return
+            Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() -
+                (if (previous.reason in setOf("server_busy", "rate_limit", "transport_stall")) 120_000L else 30_000L)) return
         var lookupFailure = DownloadFailures.classify("timeout")
         val lookup = try {
             withTimeoutOrNull(15_000) {

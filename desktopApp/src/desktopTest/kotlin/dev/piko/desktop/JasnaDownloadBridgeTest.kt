@@ -28,5 +28,7 @@ class JasnaDownloadBridgeTest {
         assertEquals("rate_limit", JasnaDownloadBridge.category("HTTP 429"))
         assertEquals("disk", JasnaDownloadBridge.category("AccessDeniedException"))
         assertEquals("verification", JasnaDownloadBridge.category("HTTP 416"))
+        assertEquals("server_busy", JasnaDownloadBridge.category("http=503"))
+        assertEquals("transport_stall", JasnaDownloadBridge.category("BodyStall"))
     }
 }

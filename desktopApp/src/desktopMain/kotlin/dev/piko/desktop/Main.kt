@@ -223,7 +223,10 @@ fun main(args: Array<String>) {
     CoroutineScope(Dispatchers.Default).launch { preferences.einkModeFlow.collect { motionScale.einkReduced = it } }
     val platform = DesktopPikoPlatform(settings, motionScale)
     val services = createServices(settings, preferences)
-    if (WinRTSupport.isWindows && !isAotTraining) JasnaDownloadBridge.start(services)
+    if (WinRTSupport.isWindows && !isAotTraining) {
+        JasnaDownloadBridge.start(services)
+        JasnaUploadBridge.start(services)
+    }
     val invalidTorrentNotices = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     // 外面送来的链接交给添加链接面板，四条路进来：启动参数、后来的进程转交、macOS 的 openURI 与 openFiles。
     // 记一行日志，只记哪一类、从哪条路来，不记链接本身：安装冒烟据此确认系统真把链接交给了 Piko

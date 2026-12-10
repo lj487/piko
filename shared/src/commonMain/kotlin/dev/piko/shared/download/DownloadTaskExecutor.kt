@@ -289,7 +289,7 @@ internal class DownloadTaskExecutor(
                             if (hold != null && !it.isSegment) {
                                 claimed = false
                                 it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L, controlSource = hold,
-                                    pressureResumeBridge = pressurePolicy?.automaticBridgeRecovery == true && DownloadControl.isBridgeOwned(it))
+                                    pressureResumeBridge = if (pressurePolicy?.automaticBridgeRecovery == true) DownloadControl.isBridgeOwned(it) else null)
                             } else it.copy(status = DownloadStatus.DOWNLOADING)
                         } else it
                     }
@@ -349,7 +349,7 @@ internal class DownloadTaskExecutor(
         var started = false
         store.updateTask(taskId) {
             started = !bridge || canResume(it)
-            if (!started) it else it.copy(status = DownloadStatus.PENDING, errorMessage = null, failureCode = null, pressureResumeBridge = false,
+            if (!started) it else it.copy(status = DownloadStatus.PENDING, errorMessage = null, failureCode = null, pressureResumeBridge = null,
                 controlSource = if (pressurePolicy != null) {
                     if (bridge) DownloadControl.BRIDGE else DownloadControl.USER
                 } else it.controlSource)
@@ -396,7 +396,7 @@ internal class DownloadTaskExecutor(
                 }.map { it.taskId }.toSet()
                 tasks.mapValues { (id, task) ->
                     if (id in pausedIds) task.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L,
-                        controlSource = code, pressureResumeBridge = pressurePolicy?.automaticBridgeRecovery == true && DownloadControl.isBridgeOwned(task)) else task
+                        controlSource = code, pressureResumeBridge = if (pressurePolicy?.automaticBridgeRecovery == true) DownloadControl.isBridgeOwned(task) else null) else task
                 }
             }
             store.clearInterruptedTasks(pausedIds)

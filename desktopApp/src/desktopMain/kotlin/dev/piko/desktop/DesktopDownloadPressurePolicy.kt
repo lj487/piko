@@ -43,10 +43,12 @@ internal class DesktopDownloadPressurePolicy(
         true
     }
 
-    override fun finishBridgeProbe(account: String, key: String, success: Boolean) = synchronized(lock) {
-        if (probes[account]?.key == key) {
-            probes.remove(account)
-            if (success) holds.remove(account)
+    override fun finishBridgeProbe(account: String, key: String, success: Boolean) {
+        synchronized(lock) {
+            if (probes[account]?.key == key) {
+                probes.remove(account)
+                if (success) holds.remove(account)
+            }
         }
     }
 

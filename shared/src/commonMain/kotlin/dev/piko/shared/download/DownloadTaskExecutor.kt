@@ -288,7 +288,8 @@ internal class DownloadTaskExecutor(
                             val hold = pressurePolicy?.holdReason(store.currentAccount())
                             if (hold != null && !it.isSegment) {
                                 claimed = false
-                                it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L, controlSource = hold)
+                                it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L, controlSource = hold,
+                                    pressureResumeBridge = if (pressurePolicy?.automaticBridgeRecovery == true) DownloadControl.isBridgeOwned(it) else null)
                             } else it.copy(status = DownloadStatus.DOWNLOADING)
                         } else it
                     }
@@ -329,10 +330,13 @@ internal class DownloadTaskExecutor(
         }
     }
 
-    fun startDownload(taskId: String, bridge: Boolean = false): Boolean {
+    fun startDownload(taskId: String, bridge: Boolean = false, pressureRecovery: Boolean = false): Boolean {
+        fun canResume(task: DownloadTask): Boolean = if (pressureRecovery) {
+            pressurePolicy?.automaticBridgeRecovery == true && DownloadControl.canBridgePressureResume(task)
+        } else DownloadControl.canBridgeResume(task)
         val task = store.tasks.value[taskId] ?: return false
         if (jobs.value[taskId]?.isActive == true) return false
-        if (bridge && !DownloadControl.canBridgeResume(task)) return false
+        if (bridge && !canResume(task)) return false
         if (!store.belongsToCurrent(task)) {
             if (!bridge) store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null, failureCode = null) }
             return false
@@ -344,8 +348,8 @@ internal class DownloadTaskExecutor(
         }
         var started = false
         store.updateTask(taskId) {
-            started = !bridge || DownloadControl.canBridgeResume(it)
-            if (!started) it else it.copy(status = DownloadStatus.PENDING, errorMessage = null, failureCode = null,
+            started = !bridge || canResume(it)
+            if (!started) it else it.copy(status = DownloadStatus.PENDING, errorMessage = null, failureCode = null, pressureResumeBridge = null,
                 controlSource = if (pressurePolicy != null) {
                     if (bridge) DownloadControl.BRIDGE else DownloadControl.USER
                 } else it.controlSource)
@@ -353,6 +357,11 @@ internal class DownloadTaskExecutor(
         if (started) pumpQueue()
         return started
     }
+
+    fun bridgeRecoveryEnabled(): Boolean = pressurePolicy?.automaticBridgeRecovery == true
+    fun bridgeRecoveryDelaySeconds(): Long = pressurePolicy?.recoveryDelaySeconds(store.currentAccount()) ?: 0
+    fun claimBridgeProbe(key: String): Boolean = pressurePolicy?.claimBridgeProbe(store.currentAccount(), key) == true
+    fun finishBridgeProbe(key: String, success: Boolean) { pressurePolicy?.finishBridgeProbe(store.currentAccount(), key, success) }
 
     fun bridgePressureReason(): String? = pressurePolicy?.holdReason(store.currentAccount())
 
@@ -376,7 +385,7 @@ internal class DownloadTaskExecutor(
     }
 
     // Pause existing whole-file work for this account without deleting data or
-    // scheduling a replacement request. All resumes require explicit user action.
+    // scheduling a replacement request. Windows bridge-owned tasks may recover via an explicit recovery probe.
     private suspend fun pauseForPressure(account: String, code: String, failedTaskId: String) {
         queueLock.withLock {
             var pausedIds = emptySet<String>()
@@ -387,7 +396,7 @@ internal class DownloadTaskExecutor(
                 }.map { it.taskId }.toSet()
                 tasks.mapValues { (id, task) ->
                     if (id in pausedIds) task.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L,
-                        controlSource = code) else task
+                        controlSource = code, pressureResumeBridge = if (pressurePolicy?.automaticBridgeRecovery == true) DownloadControl.isBridgeOwned(task) else null) else task
                 }
             }
             store.clearInterruptedTasks(pausedIds)

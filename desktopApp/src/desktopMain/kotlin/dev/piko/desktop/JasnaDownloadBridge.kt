@@ -7,6 +7,7 @@ import dev.piko.shared.download.PikoDownloadCoordinator
 import dev.piko.download.DownloadTask
 import dev.piko.shared.upload.isUploading
 import dev.piko.ui.PikoServices
+import io.github.nihildigit.pikpak.FileStat
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
@@ -41,6 +42,7 @@ internal object JasnaDownloadBridge {
         val version: Int, val key: String, val fileId: String, val parentId: String,
         val libraryId: String, val gcid: String, val size: Long,
         val active: Boolean, val attempt: Int = 0,
+        val generation: String = "", val autoResume: Boolean = false,
     )
 
     @Serializable
@@ -48,17 +50,19 @@ internal object JasnaDownloadBridge {
         val version: Int = protocol, val key: String, val attempt: Int,
         val state: String, val done: Long = 0, val total: Long = 0,
         val speed: Long = 0, val fileName: String = "", val reason: String = "",
-        val detail: String = "",
+        val detail: String = "", val generation: String = "",
+        val origin: String = "", val retryAfterSeconds: Long = 0,
     )
 
     @Serializable
-    private data class Ready(val version: Int = protocol)
+    private data class Ready(val version: Int = protocol, val serviceWait: Boolean = false)
 
     internal fun valid(request: Request, key: String): Boolean =
         request.version == protocol && keyPattern.matches(key) && request.key == key &&
             idPattern.matches(request.fileId) && idPattern.matches(request.libraryId) &&
             (request.parentId.isEmpty() || idPattern.matches(request.parentId)) &&
-            hashPattern.matches(request.gcid) && request.size > 0 && request.attempt in 0..1
+            hashPattern.matches(request.gcid) && request.size > 0 && request.attempt in 0..1 &&
+            (request.generation.isEmpty() || Regex("[a-f0-9]{32}").matches(request.generation))
 
     internal fun category(message: String?): String = DownloadFailures.classify(message).category
 
@@ -94,7 +98,8 @@ internal object JasnaDownloadBridge {
         val heartbeat = launch {
             while (isActive) {
                 if (Files.isRegularFile(root.resolve("enabled"))) {
-                    runCatching { write(root.resolve("ready.json"), codec.encodeToString(Ready.serializer(), Ready())) }
+                    runCatching { write(root.resolve("ready.json"), codec.encodeToString(Ready.serializer(), Ready(serviceWait =
+                        (services.downloadManager as? PikoDownloadCoordinator)?.bridgeRecoveryEnabled() == true))) }
                 }
                 delay(2_000)
             }
@@ -103,11 +108,13 @@ internal object JasnaDownloadBridge {
             while (isActive) {
                 val enabled = Files.isRegularFile(root.resolve("enabled"))
                 val dirs = Files.list(jobs).use { stream -> stream.filter { Files.isDirectory(it) }.toList() }
+                // Only the Windows opt-in bridge shares verified listings within this scan.
+                val listings = mutableMapOf<Pair<Any, String>, List<FileStat>>()
                 for (dir in dirs) {
                     if (!keyPattern.matches(dir.fileName.toString())) continue
                     try {
                         if (dir.toRealPath().parent != jobs) continue
-                        process(dir, enabled, services)
+                        process(dir, enabled, services, listings)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -122,7 +129,8 @@ internal object JasnaDownloadBridge {
         }
     }
 
-    private suspend fun process(dir: Path, enabled: Boolean, services: PikoServices) {
+    private suspend fun process(dir: Path, enabled: Boolean, services: PikoServices,
+                                listings: MutableMap<Pair<Any, String>, List<FileStat>>) {
         val requestPath = dir.resolve("request.json")
         if (!Files.isRegularFile(requestPath) || Files.isSymbolicLink(requestPath) || Files.size(requestPath) > 16_384) return
         val request = codec.decodeFromString(Request.serializer(), Files.readString(requestPath))
@@ -135,18 +143,25 @@ internal object JasnaDownloadBridge {
         Files.createDirectories(target)
         if (target.toRealPath().parent != dir.toRealPath()) return
         val manager = services.downloadManager as? PikoDownloadCoordinator ?: return
+        val autoRecovery = manager.bridgeRecoveryEnabled() && request.autoResume && request.generation.isNotEmpty()
         fun matches(t: DownloadTask): Boolean =
             t.fileId == request.fileId && t.gcid.equals(request.gcid, true) &&
                 t.totalBytes == request.size && !t.isSegment && t.mediaId == null &&
                 t.quality == null && t.qualityCap == 0 &&
                 t.targetDirectory?.let { runCatching { Path.of(it).toAbsolutePath().normalize() == target }.getOrDefault(false) } == true
 
-        fun publish(state: String, task: DownloadTask? = null, reason: String = "", name: String = "", detail: String = "", refresh: Boolean = true) {
+        fun publish(state: String, task: DownloadTask? = null, reason: String = "", name: String = "", detail: String = "", refresh: Boolean = true, origin: String = "", retryAfterSeconds: Long = 0) {
             val status = Status(key = request.key, attempt = request.attempt, state = state,
                 done = task?.downloadedBytes?.coerceIn(0, request.size) ?: 0,
                 total = request.size, speed = task?.speedBytesPerSec?.coerceAtLeast(0) ?: 0,
-                fileName = name, reason = reason, detail = detail)
+                fileName = name, reason = reason, detail = detail, generation = request.generation,
+                origin = origin, retryAfterSeconds = retryAfterSeconds)
             if (refresh || previous != status) write(statusPath, codec.encodeToString(Status.serializer(), status))
+        }
+
+        fun publishServiceWait(info: DownloadFailures.Info, task: DownloadTask? = null, origin: String = "local_cooldown") {
+            publish("service_wait", task, info.category, detail = info.code, origin = origin,
+                retryAfterSeconds = manager.bridgeRecoveryDelaySeconds().coerceAtLeast(1))
         }
 
         fun publishCompleted(task: DownloadTask, refresh: Boolean = true) {
@@ -155,6 +170,7 @@ internal object JasnaDownloadBridge {
                 // An imported file may already have been moved out of the handoff directory.
                 if (refresh || previous?.state != "complete") publish("failed", task, "verification", refresh = refresh)
             } else {
+                if (autoRecovery) manager.finishBridgeProbe(request.key, true)
                 publish("complete", task, name = file.fileName.toString(), refresh = refresh)
             }
         }
@@ -163,6 +179,7 @@ internal object JasnaDownloadBridge {
         val live = enabled && request.active &&
             System.currentTimeMillis() - Files.getLastModifiedTime(requestPath).toMillis() in 0..leaseMillis
         if (!live) {
+            if (autoRecovery) manager.finishBridgeProbe(request.key, false)
             val account = services.clientManager.currentClient.value?.account
             val paused = tasks.filter { account != null && it.account == account && DownloadControl.canBridgePause(it) }
                 .filter { manager.pauseBridgeDownload(it.taskId) }
@@ -210,7 +227,13 @@ internal object JasnaDownloadBridge {
                 DownloadStatus.COMPLETED -> publishCompleted(task)
                 DownloadStatus.FAILED -> {
                     val failure = failure(task)
-                    if (previous != null && previous.attempt < request.attempt && failure.category == "network" &&
+                    if (autoRecovery && DownloadControl.canBridgePressureResume(task)) {
+                        if (manager.claimBridgeProbe(request.key) && manager.startBridgeRecoveryDownload(task.taskId)) {
+                            publish("queued", task)
+                        } else {
+                            publishServiceWait(failure, task)
+                        }
+                    } else if (previous != null && previous.attempt < request.attempt && failure.category == "network" &&
                         manager.startBridgeDownload(task.taskId)) {
                         publish("queued", task)
                     } else {
@@ -222,7 +245,13 @@ internal object JasnaDownloadBridge {
                         it.category in setOf("server_busy", "rate_limit", "transport_stall")
                     }
                     if (pressure != null) {
-                        publish("paused", task, pressure.category, detail = pressure.code)
+                        if (autoRecovery && DownloadControl.canBridgePressureResume(task)) {
+                            if (manager.claimBridgeProbe(request.key) && manager.startBridgeRecoveryDownload(task.taskId)) {
+                                publish("queued", task)
+                            } else {
+                                publishServiceWait(pressure, task)
+                            }
+                        } else publish("paused", task, pressure.category, detail = pressure.code)
                     } else if (previous?.state == "lease_paused" && task.controlSource == DownloadControl.LEASE &&
                         manager.startBridgeDownload(task.taskId)) {
                         publish("queued", task)
@@ -230,7 +259,10 @@ internal object JasnaDownloadBridge {
                         publish("paused", task, reason = if (task.controlSource == DownloadControl.USER) "user" else "paused")
                     }
                 }
-                DownloadStatus.DOWNLOADING -> publish("downloading", task)
+                DownloadStatus.DOWNLOADING -> {
+                    if (autoRecovery && previous != null && task.downloadedBytes > previous.done) manager.finishBridgeProbe(request.key, true)
+                    publish("downloading", task)
+                }
                 DownloadStatus.PENDING -> publish("queued", task)
             }
             return
@@ -238,7 +270,7 @@ internal object JasnaDownloadBridge {
         // A pressure hold also blocks new bridge metadata requests for this account.
         val hold = DownloadFailures.fromCode(manager.bridgePressureReason())
         if (hold != null) {
-            publish("metadata_error", reason = hold.category, detail = hold.code)
+            if (autoRecovery) publishServiceWait(hold) else publish("metadata_error", reason = hold.category, detail = hold.code)
             return
         }
         // The desktop task store restores asynchronously. A short debounce
@@ -246,15 +278,27 @@ internal object JasnaDownloadBridge {
         if (previous?.state == "queued" && Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 15_000) return
         // Bound repeated metadata requests without deleting the existing task or cache.
         if (previous?.state == "metadata_error" && previous.attempt == request.attempt &&
+            (!autoRecovery || previous.generation == request.generation) &&
             Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() -
                 (if (previous.reason in setOf("server_busy", "rate_limit", "transport_stall")) 120_000L else 30_000L)) return
+        if (autoRecovery && !manager.claimBridgeProbe(request.key)) {
+            publishServiceWait(DownloadFailures.classify("server_unavailable"), origin = "recovery_probe")
+            return
+        }
+        suspend fun listing(parent: String): List<FileStat> {
+            val cacheKey = Pair<Any, String>(client, parent)
+            if (autoRecovery) listings[cacheKey]?.let { return it }
+            val files = services.driveRepository.listAllFiles(parent).getOrThrow().toList()
+            if (autoRecovery && services.clientManager.currentClient.value === client) listings[cacheKey] = files
+            return files
+        }
         var lookupFailure = DownloadFailures.classify("timeout")
         val lookup = try {
             withTimeoutOrNull(15_000) {
-                val library = services.driveRepository.listAllFiles("").getOrThrow()
+                val library = listing("")
                 if (library.none { it.id == request.libraryId && it.isFolder }) return@withTimeoutOrNull Pair(false, null)
                 val listing = if (request.parentId.isEmpty()) library
-                    else services.driveRepository.listAllFiles(request.parentId).getOrThrow()
+                    else listing(request.parentId)
                 Pair(true, listing.singleOrNull { it.id == request.fileId && !it.isFolder && !it.isUploading &&
                     it.hash.equals(request.gcid, true) && it.sizeBytes == request.size })
             }
@@ -267,9 +311,13 @@ internal object JasnaDownloadBridge {
             null
         }
         if (lookup == null) {
-            publish("metadata_error", reason = lookupFailure.category, detail = lookupFailure.code)
+            if (autoRecovery) manager.finishBridgeProbe(request.key, false)
+            if (autoRecovery && lookupFailure.category in setOf("server_busy", "rate_limit", "transport_stall")) {
+                publishServiceWait(lookupFailure, origin = "network_error")
+            } else publish("metadata_error", reason = lookupFailure.category, detail = lookupFailure.code)
             return
         }
+        if (autoRecovery) manager.finishBridgeProbe(request.key, true)
         val file = lookup.second
         if (!lookup.first || file == null || services.clientManager.currentClient.value !== client) {
             publish("identity_mismatch")

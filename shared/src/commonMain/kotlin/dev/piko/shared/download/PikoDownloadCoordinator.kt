@@ -246,6 +246,11 @@ class PikoDownloadCoordinator(
 
     /** Lease actions are distinct from explicit user controls. */
     fun startBridgeDownload(taskId: String): Boolean = taskExecutor.startDownload(taskId, bridge = true)
+    fun startBridgeRecoveryDownload(taskId: String): Boolean = taskExecutor.startDownload(taskId, bridge = true, pressureRecovery = true)
+    fun bridgeRecoveryEnabled(): Boolean = taskExecutor.bridgeRecoveryEnabled()
+    fun bridgeRecoveryDelaySeconds(): Long = taskExecutor.bridgeRecoveryDelaySeconds()
+    fun claimBridgeProbe(key: String): Boolean = taskExecutor.claimBridgeProbe(key)
+    fun finishBridgeProbe(key: String, success: Boolean) = taskExecutor.finishBridgeProbe(key, success)
     fun pauseBridgeDownload(taskId: String): Boolean = taskExecutor.pauseBridgeDownload(taskId)
     fun bridgePressureReason(): String? = taskExecutor.bridgePressureReason()
     fun recordBridgeMetadataFailure(code: String?) = taskExecutor.recordBridgeMetadataFailure(code)
@@ -299,6 +304,10 @@ class PikoDownloadCoordinator(
 
 /** Optional desktop policy: terminal service pressure stops new transfers until explicit user action. */
 interface DownloadPressurePolicy {
+    val automaticBridgeRecovery: Boolean get() = false
+    fun recoveryDelaySeconds(account: String): Long = 0
+    fun claimBridgeProbe(account: String, key: String): Boolean = false
+    fun finishBridgeProbe(account: String, key: String, success: Boolean) {}
     fun recordFailure(account: String, code: String?): String?
     fun holdReason(account: String): String?
 }

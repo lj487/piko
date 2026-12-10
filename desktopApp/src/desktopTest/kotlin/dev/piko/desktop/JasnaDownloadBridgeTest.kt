@@ -31,4 +31,10 @@ class JasnaDownloadBridgeTest {
         assertEquals("server_busy", JasnaDownloadBridge.category("http=503"))
         assertEquals("transport_stall", JasnaDownloadBridge.category("BodyStall"))
     }
+
+    @Test fun acceptsFreshGenerationAndLegacyRequests() {
+        assertTrue(JasnaDownloadBridge.valid(request, key))
+        assertTrue(JasnaDownloadBridge.valid(request.copy(generation = "1".repeat(32), autoResume = true), key))
+        assertFalse(JasnaDownloadBridge.valid(request.copy(generation = "../invalid", autoResume = true), key))
+    }
 }

@@ -62,7 +62,10 @@ class DesktopDownloadPressureTest {
     @Test fun pressureResumePreservesManualOwnershipAndPartialBytes() {
         val task = DownloadTask("task", "file", "sample.bin", "hash", 100L,
             downloadedBytes = 37L, status = DownloadStatus.PAUSED, controlSource = "server_unavailable")
-        assertFalse(DownloadControl.canBridgePressureResume(task))
+        // Legacy pressure-paused records have no ownership flag. Only the validated, active
+        // bridge request may request recovery; explicit user ownership remains protected.
+        assertTrue(DownloadControl.canBridgePressureResume(task))
+        assertFalse(DownloadControl.canBridgePressureResume(task.copy(pressureResumeBridge = false)))
         assertTrue(DownloadControl.canBridgePressureResume(task.copy(pressureResumeBridge = true)))
         assertFalse(DownloadControl.canBridgePressureResume(task.copy(pressureResumeBridge = true, controlSource = DownloadControl.USER)))
         assertTrue(DownloadControl.canBridgePressureResume(task.copy(status = DownloadStatus.FAILED,

@@ -68,6 +68,8 @@ data class DownloadTask(
     val failureCode: String? = null,
     /** Desktop-only transfer control marker; absent in existing and mobile task records. */
     val controlSource: String? = null,
+    /** Windows bridge ownership captured before a service-pressure pause. */
+    val pressureResumeBridge: Boolean = false,
 ) {
     val progress: Float
         get() = progressFraction?.coerceIn(0f, 1f)
@@ -102,6 +104,10 @@ object DownloadControl {
 
     fun canBridgePause(task: DownloadTask): Boolean = isBridgeOwned(task) &&
         (task.status == DownloadStatus.PENDING || task.status == DownloadStatus.DOWNLOADING)
+
+    fun canBridgePressureResume(task: DownloadTask): Boolean =
+        (task.status == DownloadStatus.FAILED && isBridgeOwned(task) && task.failureCode in setOf("server_unavailable", "rate_limited", "body_stall")) ||
+            (task.status == DownloadStatus.PAUSED && task.pressureResumeBridge && task.controlSource in setOf("server_unavailable", "rate_limited", "body_stall"))
 
     fun canBridgeResume(task: DownloadTask): Boolean =
         (task.status == DownloadStatus.FAILED && isBridgeOwned(task)) ||

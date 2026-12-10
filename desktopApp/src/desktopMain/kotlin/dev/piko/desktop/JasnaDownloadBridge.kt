@@ -7,6 +7,7 @@ import dev.piko.shared.download.PikoDownloadCoordinator
 import dev.piko.download.DownloadTask
 import dev.piko.shared.upload.isUploading
 import dev.piko.ui.PikoServices
+import io.github.nihildigit.pikpak.FileStat
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
@@ -107,11 +108,13 @@ internal object JasnaDownloadBridge {
             while (isActive) {
                 val enabled = Files.isRegularFile(root.resolve("enabled"))
                 val dirs = Files.list(jobs).use { stream -> stream.filter { Files.isDirectory(it) }.toList() }
+                // Only the Windows opt-in bridge shares verified listings within this scan.
+                val listings = mutableMapOf<Pair<Any, String>, List<FileStat>>()
                 for (dir in dirs) {
                     if (!keyPattern.matches(dir.fileName.toString())) continue
                     try {
                         if (dir.toRealPath().parent != jobs) continue
-                        process(dir, enabled, services)
+                        process(dir, enabled, services, listings)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -126,7 +129,8 @@ internal object JasnaDownloadBridge {
         }
     }
 
-    private suspend fun process(dir: Path, enabled: Boolean, services: PikoServices) {
+    private suspend fun process(dir: Path, enabled: Boolean, services: PikoServices,
+                                listings: MutableMap<Pair<Any, String>, List<FileStat>>) {
         val requestPath = dir.resolve("request.json")
         if (!Files.isRegularFile(requestPath) || Files.isSymbolicLink(requestPath) || Files.size(requestPath) > 16_384) return
         val request = codec.decodeFromString(Request.serializer(), Files.readString(requestPath))
@@ -281,13 +285,20 @@ internal object JasnaDownloadBridge {
             publishServiceWait(DownloadFailures.classify("server_unavailable"), origin = "recovery_probe")
             return
         }
+        suspend fun listing(parent: String): List<FileStat> {
+            val cacheKey = Pair<Any, String>(client, parent)
+            if (autoRecovery) listings[cacheKey]?.let { return it }
+            val files = services.driveRepository.listAllFiles(parent).getOrThrow().toList()
+            if (autoRecovery && services.clientManager.currentClient.value === client) listings[cacheKey] = files
+            return files
+        }
         var lookupFailure = DownloadFailures.classify("timeout")
         val lookup = try {
             withTimeoutOrNull(15_000) {
-                val library = services.driveRepository.listAllFiles("").getOrThrow()
+                val library = listing("")
                 if (library.none { it.id == request.libraryId && it.isFolder }) return@withTimeoutOrNull Pair(false, null)
                 val listing = if (request.parentId.isEmpty()) library
-                    else services.driveRepository.listAllFiles(request.parentId).getOrThrow()
+                    else listing(request.parentId)
                 Pair(true, listing.singleOrNull { it.id == request.fileId && !it.isFolder && !it.isUploading &&
                     it.hash.equals(request.gcid, true) && it.sizeBytes == request.size })
             }

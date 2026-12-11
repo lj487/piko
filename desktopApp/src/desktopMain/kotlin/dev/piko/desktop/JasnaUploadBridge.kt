@@ -1,5 +1,6 @@
 package dev.piko.desktop
 
+import dev.piko.shared.log.PikoLog
 import dev.piko.shared.upload.UploadStatus
 import dev.piko.shared.upload.UploadTask
 import dev.piko.ui.PikoServices
@@ -8,6 +9,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +30,11 @@ internal object JasnaUploadBridge {
     private val namePattern = Regex("jasna-[a-f0-9]{24}\\.[A-Za-z0-9]{1,10}")
     private val idPattern = Regex("[A-Za-z0-9_-]{1,128}")
     private const val leaseMs = 120_000L
+    private const val scanTimeoutMs = 25_000L
+    private const val TAG = "JasnaUploadBridge"
+
+    internal fun shouldResume(autoPaused: Boolean, previousState: String?): Boolean =
+        autoPaused || previousState == "accepted" || previousState == "lease_paused"
 
     @Serializable
     internal data class Request(
@@ -65,7 +72,7 @@ internal object JasnaUploadBridge {
                         }
                     }
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { /* Never leak session details. */ }
+                catch (e: Exception) { PikoLog.w(TAG, "Upload bridge loop: ${e.javaClass.simpleName}") }
                 delay(2_000)
             }
         }
@@ -76,10 +83,11 @@ internal object JasnaUploadBridge {
         Files.createDirectories(jobs)
         require(jobs.toRealPath().parent == root)
         val ready = root.resolve("upload-ready.json")
+        val lastScan = AtomicLong(System.nanoTime())
         val heartbeat = launch {
             while (isActive) {
                 if (Files.isRegularFile(root.resolve("enabled")))
-                    runCatching { write(ready, "{\"version\":1}") }
+                    runCatching { write(ready, "{\"version\":1,\"scanAgeMs\":${(System.nanoTime() - lastScan.get()) / 1_000_000L}}") }
                 delay(2_000)
             }
         }
@@ -87,19 +95,36 @@ internal object JasnaUploadBridge {
             while (isActive) {
                 val enabled = Files.isRegularFile(root.resolve("enabled"))
                 val dirs = Files.list(jobs).use { stream -> stream.filter { Files.isDirectory(it) }.toList() }
-                for (dir in dirs) {
-                    if (!keyPattern.matches(dir.fileName.toString())) continue
-                    try {
-                        if (dir.toRealPath().parent == jobs) process(root, dir, enabled, services)
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { /* Malformed handoffs are never submitted. */ }
+                // Bound concurrent metadata/persistence work. One slow request
+                // must not hold up every other upload or the scan heartbeat.
+                val manager = services.uploadManager
+                val pending = dirs.filter { dir ->
+                    keyPattern.matches(dir.fileName.toString()) &&
+                        (fresh(dir.resolve("request.json")) ||
+                            manager.tasks.value["jasna-" + dir.fileName.toString()]?.status?.isActive == true)
+                }
+                for (chunk in pending.chunked(4)) {
+                    coroutineScope {
+                        chunk.forEach { dir ->
+                            launch {
+                                try {
+                                    if (dir.toRealPath().parent == jobs &&
+                                        withTimeoutOrNull(scanTimeoutMs) { process(root, dir, enabled, services); true } != true) {
+                                        PikoLog.w(TAG, "Upload bridge request timed out")
+                                    }
+                                } catch (e: CancellationException) { throw e }
+                                catch (e: Exception) { PikoLog.w(TAG, "Upload bridge request: ${e.javaClass.simpleName}") }
+                                finally { lastScan.set(System.nanoTime()) }
+                            }
+                        }
+                    }
                 }
                 // A deleted request must not leave an unowned running upload.
-                val manager = services.uploadManager
                 manager.tasks.value.values.filter { it.expectedGcid != null && it.status.isActive }.forEach { task ->
                     val request = jobs.resolve(task.taskId.removePrefix("jasna-")).resolve("request.json")
-                    if (!enabled || !fresh(request)) manager.pause(task.taskId)
+                    if (!enabled || !fresh(request)) manager.pauseForBridge(task.taskId)
                 }
+                lastScan.set(System.nanoTime())
                 delay(1_000)
             }
         } finally {
@@ -135,13 +160,13 @@ internal object JasnaUploadBridge {
         val task = manager.tasks.value[id]
         if (!enabled || !r.active || !fresh(path)) {
             if (task?.status?.isActive == true) {
-                manager.pause(id)
-                manager.flushPersistence()
+                manager.pauseForBridge(id)
                 publish("lease_paused", task)
+                withTimeoutOrNull(10_000) { manager.flushPersistence() }
             }
             return
         }
-        val client = services.clientManager.currentClient.value ?: run { publish("waiting_login"); return }
+        val client = services.clientManager.currentClient.value ?: run { publish("waiting_login", task); return }
         if (manager.isRestoring.value) { publish("restoring"); return }
         val source = root.parent.resolve(r.batch).resolve(r.source).normalize()
         if (!source.startsWith(root.parent.resolve(r.batch).resolve("output")) ||
@@ -163,7 +188,7 @@ internal object JasnaUploadBridge {
                 UploadStatus.HASHING -> publish("hashing", task)
                 UploadStatus.UPLOADING -> publish("uploading", task)
                 UploadStatus.PAUSED -> {
-                    if (previous?.state in setOf("lease_paused", "accepted")) {
+                    if (shouldResume(task.bridgeAutoPaused, previous?.state)) {
                         manager.resume(id)
                         publish("queued", task)
                     } else publish("paused", task)
@@ -212,7 +237,15 @@ internal object JasnaUploadBridge {
         val tmp = Files.createTempFile(path.parent, ".upload-", ".tmp")
         try {
             Files.writeString(tmp, content)
-            Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            for (attempt in 0..4) {
+                try {
+                    Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    return
+                } catch (e: java.nio.file.FileSystemException) {
+                    if (attempt == 4) throw e
+                    Thread.sleep(25L * (attempt + 1))
+                }
+            }
         } finally { Files.deleteIfExists(tmp) }
     }
 }

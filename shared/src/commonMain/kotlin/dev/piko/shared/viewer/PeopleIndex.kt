@@ -227,7 +227,7 @@ suspend fun loadPeople(client: PikPakClient, repository: PikoDriveRepository, kn
         if (file.sizeBytes !in 1..MAX_INDEX_BYTES) return LoadedPeople(PeopleIndex(emptyList()), problem = LoadProblem.BAD_INDEX)
         val text = repository.readBytes(file.id).getOrThrow().decodeToString()
         val index = parsePeopleIndex(text)
-        if (index != null && index.people.isNotEmpty()) return LoadedPeople(index, file.name, text)
+        if (index != null) return LoadedPeople(index, file.name, text)
         problem = if (isNewerIndex(text)) LoadProblem.NEWER_INDEX else LoadProblem.BAD_INDEX
     }
     val folders = root.firstOrNull { it.isFolder && !it.trashed && it.name == PEOPLE_ROOT }

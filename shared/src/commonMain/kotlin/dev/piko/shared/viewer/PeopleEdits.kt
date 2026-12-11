@@ -132,6 +132,17 @@ fun folderName(edit: PeopleEdit): String? =
 
 fun isEditFolderName(name: String): Boolean = FOLDER_NAME.matches(name)
 
+internal fun parseCloudEditFolder(name: String): PeopleEdit? {
+    if (!isEditFolderName(name)) return null
+    return runCatching {
+        val raw = UNPADDED.decode(name.removePrefix("e1-")).decodeToString()
+        val item = Json.parseToJsonElement(raw) as? JsonObject ?: return null
+        val edit = editOf(item) ?: return null
+        if (!Regex("[0-9a-z]{6,20}").matches(edit.id) || edit.at <= 0) return null
+        if (edit.kind == EditKind.UNDO && edit.undo.isEmpty()) edit.copy(undo = edit.other) else edit
+    }.getOrNull()
+}
+
 private fun JsonElement?.text(): String = (this as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
 
 private fun editOf(item: JsonObject): PeopleEdit? {
@@ -146,10 +157,10 @@ private fun editOf(item: JsonObject): PeopleEdit? {
 }
 
 /** 索引里记着的一条：电脑已经读到。[from]、[to] 是当时的名字。 */
-class DoneEdit(val id: String, val at: Long, val kind: EditKind, val from: String, val to: String, val video: String, val state: State, val source: String = "") {
+class DoneEdit(val id: String, val at: Long, val kind: EditKind, val from: String, val to: String, val video: String, val state: State, val source: String = "", val reversible: Boolean = true) {
     enum class State { OK, FAILED, UNDONE }
 
-    val canUndo: Boolean get() = kind != EditKind.UNDO && state == State.OK
+    val canUndo: Boolean get() = reversible && kind != EditKind.UNDO && state == State.OK
 }
 
 /** 索引里的 `edits`。没有这一项为 null：电脑上的程序还不会读改动。 */
@@ -162,7 +173,7 @@ internal fun doneEdits(element: JsonElement?): List<DoneEdit>? = (element as? Js
         else -> DoneEdit.State.FAILED
     }
     val at = (item["t"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0
-    DoneEdit(item["i"].text(), at, kind, item["a"].text(), item["b"].text(), item["v"].text(), state, item["d"].text())
+    DoneEdit(item["i"].text(), at, kind, item["a"].text(), item["b"].text(), item["v"].text(), state, item["d"].text(), (item["undoable"] as? JsonPrimitive)?.content != "false")
 }
 
 /** 电脑还没读到的改动，先照着显示。撤回的要等电脑。索引里已经有的不再算。 */
@@ -225,10 +236,30 @@ private fun List<Person>.without(video: String, person: String): List<Person> = 
 suspend fun PikPakClient.sendEdit(gate: ViewOnlyGate, edit: PeopleEdit) {
     val outgoing = edit.copy(source = edit.source.ifEmpty { peopleIndexSource() })
     val name = folderName(outgoing) ?: throw ViewOnlyException("没有改：名字太长")
-    val library = listFiles("").singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER }
-    val changes = library?.let { listFiles(it.id).singleOrNull { file -> file.isFolder && !file.trashed && file.name == CHANGES_FOLDER } }
-        ?: throw ViewOnlyException("没有改：网盘里要有且只有一个“$LIBRARY_FOLDER/$CHANGES_FOLDER”文件夹")
-    gate.permittingFolder(changes.id, name) { createFolder(changes.id, name) }
+    suspend fun ensure(parent: String, wanted: String): String {
+        val found = listFiles(parent).filter { !it.trashed && it.name == wanted }
+        if (found.isEmpty()) {
+            gate.permittingNewFolder(parent, wanted) {
+                try { createFolder(parent, wanted) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (listFiles(parent).none { !it.trashed && it.isFolder && it.name == wanted }) throw e
+                }
+            }
+        }
+        return listFiles(parent).singleOrNull { !it.trashed && it.isFolder && it.name == wanted }?.id
+            ?: throw ViewOnlyException("网盘改动目录重名或类型冲突")
+    }
+    val library = ensure("", LIBRARY_FOLDER)
+    val changes = ensure(library, CHANGES_FOLDER)
+    if (listFiles(changes).any { !it.trashed && it.isFolder && it.name == name }) return
+    gate.permittingFolder(changes, name) {
+        try { createFolder(changes, name) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (listFiles(changes).none { !it.trashed && it.isFolder && it.name == name }) throw e
+        }
+    }
 }
 
 /** 发出去、电脑还没读到的改动。存在应用私有目录，按账号分开。 */

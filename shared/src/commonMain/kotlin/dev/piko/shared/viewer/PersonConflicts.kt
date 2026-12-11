@@ -91,8 +91,14 @@ internal fun reviewPhoneIndexDraft(draft: PhoneIndexDraft, newId: Long, conflict
     val index = parsePeopleIndex(draft.text) ?: throw ImportProblem("预览索引无法读取")
     val reviewed = conflictReviews(draft.text)
     if (keepId == null) {
-        return makePhoneIndexDraft(newId, draft.owner, draft.base, index, draft.catalogDigest, reviewed + conflict.id)
+        val next = makePhoneIndexDraft(newId, draft.owner, draft.base, index, draft.catalogDigest, reviewed + conflict.id)
+        if (CLOUD_COMMANDS !in cloudRoot(draft.text)) return next
+        val root = cloudRoot(draft.text)
+        val merged = JsonObject(root + (CONFLICT_REVIEWS to cloudRoot(next.text).getValue(CONFLICT_REVIEWS)))
+        return next.copy(text = merged.toString(), preview = next.preview.copy(
+            unchanged = !cloudProjectionChanged(draft.base, merged), bytes = merged.toString().encodeToByteArray().size))
     }
+    if (CLOUD_COMMANDS in cloudRoot(draft.text)) throw ImportProblem("请先确认保留独立人物，再从人物页提交合并指令，以便跨端同步和撤回")
     if (keepId != conflict.first.id && keepId != conflict.second.id) throw ImportProblem("无效的合并目标")
     val keep = index.person(keepId) ?: throw ImportProblem("保留人物不存在")
     val dropId = if (keepId == conflict.first.id) conflict.second.id else conflict.first.id

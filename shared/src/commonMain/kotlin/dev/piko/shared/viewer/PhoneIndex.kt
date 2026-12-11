@@ -151,7 +151,7 @@ internal data class PhoneIndexDraft(
 
 internal fun makePhoneIndexDraft(id: Long, owner: String, base: PhoneIndexBase, index: PeopleIndex, catalogDigest: String,
     reviewed: Set<String> = conflictReviews(base.raw)): PhoneIndexDraft {
-    if (index.people.isEmpty() || index.files.isEmpty()) throw dev.piko.shared.viewer.imports.ImportProblem("没有可发布的完整人物索引，请核对片库范围和分类结果")
+    if (index.files.isEmpty() || (index.people.isEmpty() && CLOUD_COMMANDS !in cloudRoot(base.raw))) throw dev.piko.shared.viewer.imports.ImportProblem("没有可发布的完整人物索引，请核对片库范围和分类结果")
     val conflicts = personConflicts(index, base.index)
     val keptReviews = reviewed.intersect(conflicts.map { it.id }.toSet())
     val pending = conflicts.filterNot { it.id in keptReviews }
@@ -200,15 +200,19 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
     suspend fun publish(owner: String, draft: PhoneIndexDraft, catalogDigest: String, manual: Boolean = false): String = turn.withLock {
         context.requireClientPublisher(owner)
         val base = readBase(owner)
+        if (draft.base.signature != base.signature) throw CloudIndexConflict("云端索引已变化，请重新合并")
         requireCurrentIndexDraft(draft, owner, base, catalogDigest)
         if (draft.preview.unchanged) return@withLock "内容未变化，沿用云端索引"
         val drive = context.drive().takeIf { it.account == owner } ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
         val cloud = PikPakImportCloud(drive, context.gate())
         val library = base.folder ?: ImportFolders(cloud).ensure("/$LIBRARY_FOLDER")
-        // Recheck after folder creation, before choosing a new version name.
+        val lock = CloudPeoplePublicationLock(drive, context.gate(), library, context.now) { context.owner == owner && context.repository().currentAccount == owner }
+        try {
+        lock.acquire()
+        // Recheck after obtaining the exclusive publication claim.
         val checked = readBase(owner)
         if (checked.folder != library || checked.file != base.file || checked.name != base.name || checked.raw != base.raw)
-            throw dev.piko.shared.viewer.imports.ImportProblem("云端索引已更新，请重新生成")
+            throw CloudIndexConflict("云端索引已更新，请重新生成")
         val last = saved.value
         val prior = base.name?.removePrefix("people-")?.removeSuffix(PHONE_INDEX_SUFFIX)?.removeSuffix(".json")?.let { stampMillis(it) } ?: 0L
         var millis = maxOf(context.now(), last.at + 1_000, prior + 1_000, (base.index?.updated?.let { stampMillis(it) } ?: 0L) + 1_000)
@@ -227,7 +231,8 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         val repository = context.repository()
         if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
         val finalBase = readBase(owner)
-        if (finalBase.signature != checked.signature) throw dev.piko.shared.viewer.imports.ImportProblem("云端索引刚刚更新，请重新生成")
+        if (finalBase.signature != checked.signature) throw CloudIndexConflict("云端索引刚刚更新，请重新生成")
+        lock.assertHeld()
         context.requireClientPublisher(owner)
         val hash = gcidOf(bytes)
         val id = context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }
@@ -242,8 +247,11 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
             } + (id to IndexReceipt(name, bytes.size.toLong(), hash))
             state.copy(at = millis, ids = receipts.keys.toList(), digest = indexDigest(prepared), receipts = receipts)
         }
+        lock.assertHeld()
+        if (readBase(owner).file != id) throw CloudIndexConflict("其他端已经发布，重新合并云端指令")
         PikoLog.i("ViewerWork", "Phone index uploaded and verified: ${draft.preview.people} people, ${bytes.size} bytes")
         name
+        } finally { lock.release() }
     }
 
     /** Retain an owned, verified generation for 168 hours after a verified successor.

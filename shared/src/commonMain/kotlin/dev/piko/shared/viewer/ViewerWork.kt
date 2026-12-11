@@ -288,7 +288,7 @@ class ViewerWork(
         }
         try {
             val base = if (building) phoneIndex.readBase(owner) else null
-            val index = if (building) base?.index ?: PeopleIndex(emptyList(), updated = "19700102-000000")
+            val index = if (building) base?.let(::uneditedPeople) ?: PeopleIndex(emptyList(), updated = "19700102-000000")
                 else indexedPeople() ?: return@withLock LibraryScanPhase.WAITING_INDEX
             report(LibraryScanStage.SYNC_DIRECTORY, null)
             if (building) indexProgress.value = IndexProgress("正在同步完整网盘目录", 1, running = true)
@@ -329,7 +329,14 @@ class ViewerWork(
                     subtitled = view.videos.filter { (row, path) -> subtitleCopies.of(row, path).subtitles.isNotEmpty() }
                         .mapTo(HashSet()) { (row, _) -> row.id },
                 )
-                val draft = makePhoneIndexDraft(++indexSequence, owner, checkNotNull(base), current, indexCatalogDigest(view))
+                val cloudBase = checkNotNull(base)
+                val projected = projectCloudPeople(cloudBase, current, context.drive().cloudPeopleCommands(cloudBase.folder))
+                val shown = parsePeopleIndex(projected.toString()) ?: throw dev.piko.shared.viewer.imports.ImportProblem("人物索引投影失败")
+                val original = makePhoneIndexDraft(++indexSequence, owner, cloudBase, shown, indexCatalogDigest(view))
+                val draftRoot = cloudRoot(original.text)
+                val merged = kotlinx.serialization.json.JsonObject(projected + (CONFLICT_REVIEWS to draftRoot.getValue(CONFLICT_REVIEWS)))
+                val draft = original.copy(text = merged.toString(), preview = original.preview.copy(
+                    unchanged = !cloudProjectionChanged(cloudBase, merged), bytes = merged.toString().encodeToByteArray().size))
                 if (forceIndex || draft.preview.conflicts.isNotEmpty()) {
                     indexDraft = draft
                     val message = if (draft.preview.conflicts.isNotEmpty()) "发现同名人物冲突，等待人工审核" else "生成完成，等待确认上传"
@@ -351,6 +358,26 @@ class ViewerWork(
             LibraryScanPhase.FAILED
         } finally {
             if (building && indexProgress.value.running) indexProgress.value = IndexProgress("生成中断，请重新生成")
+        }
+    }
+
+    /** Apply every client's durable commands even when full library scans are disabled. */
+    suspend fun syncCloudEdits(owner: String) = turn.withLock {
+        if (context.owner != owner || account != owner) return@withLock
+        repeat(4) { attempt ->
+            try {
+                val base = phoneIndex.readBase(owner)
+                val unedited = uneditedPeople(base) ?: return@withLock
+                val waiting = context.drive().cloudPeopleCommands(base.folder)
+                val projected = projectCloudPeople(base, unedited, waiting)
+                val draft = cloudEditDraft(++indexSequence, owner, base, projected)
+                phoneIndex.publish(owner, draft, draft.catalogDigest)
+                reloadPublishedIndex(owner)
+                return@withLock
+            } catch (e: CloudIndexConflict) {
+                if (attempt == 3) throw e
+                kotlinx.coroutines.delay((attempt + 1) * 1500L)
+            }
         }
     }
 

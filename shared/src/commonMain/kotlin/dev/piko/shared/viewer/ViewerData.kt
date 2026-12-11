@@ -116,8 +116,11 @@ class ViewerData(
                 val owner = client()?.account ?: continue
                 try {
                     open(owner)
-                    if (client()?.account == owner && settings.flow.value.autoPeopleIndex) {
-                        ViewerBusy.holding { scanLibrary(manual = false) }
+                    if (client()?.account == owner) {
+                        ViewerBusy.holding {
+                            work?.syncCloudEdits(owner)
+                            if (settings.flow.value.autoPeopleIndex) scanLibrary(manual = false)
+                        }
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { failed(e) }
@@ -278,6 +281,7 @@ class ViewerData(
         people.open(account)
         val work = work ?: return@holding false
         work.imports.tick()
+        work.syncCloudEdits(account)
         if (settings.flow.value.autoPeopleIndex || settings.flow.value.libraryScanHours > 0) scanLibrary(manual = false) else work.refresh()
         true
     }
@@ -288,6 +292,7 @@ class ViewerData(
         open(account)
         people.open(account)
         val work = work ?: return@holding false
+        work.syncCloudEdits(account)
         if (settings.flow.value.autoPeopleIndex || settings.flow.value.libraryScanHours > 0) scanLibrary(manual = false) else work.refresh()
         work.pictures.make()
         work.faces.recognise()

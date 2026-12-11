@@ -1,0 +1,7 @@
+# Unified cloud people index (migration branch)
+
+All readers use `/_片库/people-YYYYMMDD-HHmmss.json` or the existing `-phone.json` form, schema version 1. Jasna is unchanged. Select by valid generation timestamp, then modified/created time, filename and ID. A corrupt newest generation must not silently select an older generation. Piko records the actual source platform, UTC publication time, method, base generation and changed IDs in the optional publication object. Operation folders keep the existing e1 protocol and add optional d (origin).
+
+This is an incremental migration, not a complete multi-writer rollout. Until the shared durable operation journal, replay including undo, conflict reconciliation and safe cross-client retention are implemented and verified, do not enable multiple authoritative publishers. Preserve all legacy fields and existing manual conflict review. Automatic publication remains opt-in. iOS cannot promise execution at an exact hourly interval while suspended; a running publisher is necessary.
+
+Required next phase: cloud-side durable operations with idempotent replay and acknowledgement, preserve pending edits from every origin, consolidate scanner differences, enforce one-hour publishing without no-op writes, and retain superseded cloud snapshots for at least 168 hours after confirmed replacement. Cleanup must be scoped to confirmed snapshot IDs only, never videos, subtitles, or the latest verified generation.

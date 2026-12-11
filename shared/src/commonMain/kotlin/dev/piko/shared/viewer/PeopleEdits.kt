@@ -88,6 +88,8 @@ data class PeopleEdit(
     /** 改的时候两边的名字，只给改动记录看，不发出去。 */
     val from: String = "",
     val to: String = "",
+    /** Origin of the cloud operation; empty for legacy commands. */
+    val source: String = "",
 )
 
 /** 手机上刚新建、电脑还没读到的人，编号是临时的，不能拿去再改。 */
@@ -121,6 +123,7 @@ internal fun editJson(edit: PeopleEdit): JsonObject = buildJsonObject {
     if (edit.video.isNotEmpty()) put("v", edit.video)
     if (edit.other.isNotEmpty()) put("w", edit.other)
     if (edit.undo.isNotEmpty()) put("u", edit.undo)
+    if (edit.source.isNotEmpty()) put("d", edit.source)
 }
 
 /** 写成文件夹名；名字太长放不下为 null。 */
@@ -138,7 +141,7 @@ private fun editOf(item: JsonObject): PeopleEdit? {
     return PeopleEdit(
         id, at, kind,
         person = item["p"].text(), into = item["q"].text(), name = item["n"].text(), video = item["v"].text(),
-        other = item["w"].text(), undo = item["u"].text(), from = item["a"].text(), to = item["b"].text(),
+        other = item["w"].text(), undo = item["u"].text(), from = item["a"].text(), to = item["b"].text(), source = item["d"].text(),
     )
 }
 
@@ -220,7 +223,8 @@ private fun List<Person>.without(video: String, person: String): List<Person> = 
  * 闸门只在这一刻放行“在这个文件夹里建这个名字的文件夹”。
  */
 suspend fun PikPakClient.sendEdit(gate: ViewOnlyGate, edit: PeopleEdit) {
-    val name = folderName(edit) ?: throw ViewOnlyException("没有改：名字太长")
+    val outgoing = edit.copy(source = edit.source.ifEmpty { peopleIndexSource() })
+    val name = folderName(outgoing) ?: throw ViewOnlyException("没有改：名字太长")
     val library = listFiles("").singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER }
     val changes = library?.let { listFiles(it.id).singleOrNull { file -> file.isFolder && !file.trashed && file.name == CHANGES_FOLDER } }
         ?: throw ViewOnlyException("没有改：网盘里要有且只有一个“$LIBRARY_FOLDER/$CHANGES_FOLDER”文件夹")

@@ -205,11 +205,9 @@ private fun JsonElement?.ids(): List<String> =
     (this as? JsonArray).orEmpty().map { it.text() }.filter { it.isNotBlank() }.distinct()
 
 /** 索引文件叫 `people-20261130-030000.json`，时间就在名字里，取最新的一份。 */
-internal fun newestPeopleFile(files: List<FileStat>, preferFormal: Boolean = false): FileStat? {
-    val valid = files.filter { !it.isFolder && !it.trashed && it.name.startsWith("people-") && it.name.endsWith(".json") && it.sizeBytes in 1..MAX_INDEX_BYTES }
-    return if (preferFormal) valid.maxWithOrNull(compareBy<FileStat> { !it.name.endsWith("-phone.json") }.thenBy { it.name })
-    else valid.maxByOrNull { it.name }
-}
+internal fun newestPeopleFile(files: List<FileStat>, preferFormal: Boolean = false): FileStat? =
+    selectPeopleGeneration(files)
+
 
 /** 读到的人物和来历。[raw] 是索引原文，拿去存在手机上；按文件夹列的没有原文，[problem] 说明为什么没用索引。 */
 class LoadedPeople(val index: PeopleIndex, val fileName: String = "", val raw: String? = null, val problem: LoadProblem? = null)
@@ -226,6 +224,7 @@ suspend fun loadPeople(client: PikPakClient, repository: PikoDriveRepository, kn
     var problem = LoadProblem.NO_INDEX
     if (file != null) {
         if (file.name == knownFile) return null
+        if (file.sizeBytes !in 1..MAX_INDEX_BYTES) return LoadedPeople(PeopleIndex(emptyList()), problem = LoadProblem.BAD_INDEX)
         val text = repository.readBytes(file.id).getOrThrow().decodeToString()
         val index = parsePeopleIndex(text)
         if (index != null && index.people.isNotEmpty()) return LoadedPeople(index, file.name, text)

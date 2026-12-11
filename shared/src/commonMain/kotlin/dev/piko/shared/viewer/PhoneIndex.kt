@@ -180,9 +180,9 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         val root = drive.listFiles("").filter { !it.trashed && it.name == LIBRARY_FOLDER }
         if (root.size > 1 || root.any { !it.isFolder }) throw dev.piko.shared.viewer.imports.ImportProblem("片库目录重名或类型冲突")
         val library = root.singleOrNull()?.id ?: return PhoneIndexBase(null, null, null, null)
-        val files = drive.listFiles(library).filter { !it.trashed && !it.isFolder && it.name.startsWith("people-") && it.name.endsWith(".json") }
-        val newest = files.maxByOrNull { it.name } ?: return PhoneIndexBase(library, null, null, null)
-        if (!INDEX_NAME.matches(newest.name) || files.count { it.name == newest.name } != 1 || newest.sizeBytes !in 1..PHONE_INDEX_MAX)
+        val files = drive.listFiles(library)
+        val newest = selectPeopleGeneration(files) ?: return PhoneIndexBase(library, null, null, null)
+        if (files.count { !it.trashed && !it.isFolder && it.name == newest.name } != 1 || newest.sizeBytes !in 1..PHONE_INDEX_MAX)
             throw dev.piko.shared.viewer.imports.ImportProblem("最新云端索引重名或大小异常，禁止覆盖")
         val repository = context.repository()
         if (repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
@@ -192,7 +192,7 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         return PhoneIndexBase(library, newest.id, newest.name, raw)
     }
 
-    suspend fun publish(owner: String, draft: PhoneIndexDraft, catalogDigest: String): String = turn.withLock {
+    suspend fun publish(owner: String, draft: PhoneIndexDraft, catalogDigest: String, manual: Boolean = false): String = turn.withLock {
         val base = readBase(owner)
         requireCurrentIndexDraft(draft, owner, base, catalogDigest)
         if (draft.preview.unchanged) return@withLock "内容未变化，沿用云端索引"
@@ -215,7 +215,8 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         val name = "people-$stamp$PHONE_INDEX_SUFFIX"
         val prepared = parsePeopleIndex(draft.text) ?: throw dev.piko.shared.viewer.imports.ImportProblem("预览文件无法读取")
         val root = Json.parseToJsonElement(draft.text) as JsonObject
-        val bytes = JsonObject(root + ("updated" to JsonPrimitive(stamp))).toString().encodeToByteArray()
+        val publication = peoplePublication(base.raw, root, peopleIndexSource(), context.now(), if (manual) "manual" else "hourly", base.name)
+        val bytes = JsonObject(root + ("updated" to JsonPrimitive(stamp)) + ("publication" to publication)).toString().encodeToByteArray()
         if (bytes.size.toLong() > PHONE_INDEX_MAX) throw dev.piko.shared.viewer.imports.ImportProblem("人物索引过大，无法上传")
         val repository = context.repository()
         if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)

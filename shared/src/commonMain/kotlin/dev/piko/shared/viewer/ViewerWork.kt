@@ -356,7 +356,7 @@ class ViewerWork(
         indexProgress.value = IndexProgress("正在检查网盘变化并上传", 4, running = true, preview = draft.preview)
         try {
             val latest = catalog.completeTreeView(owner) ?: throw dev.piko.shared.viewer.imports.ImportProblem("目录未同步完成，请重试")
-            val result = phoneIndex.publish(owner, draft, indexCatalogDigest(latest))
+            val result = phoneIndex.publish(owner, draft, indexCatalogDigest(latest), manual = true)
             indexDraft = null
             reloadPublishedIndex(owner)
             indexProgress.value = IndexProgress(result, 5)

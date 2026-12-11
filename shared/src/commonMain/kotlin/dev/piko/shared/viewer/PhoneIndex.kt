@@ -198,6 +198,7 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
     }
 
     suspend fun publish(owner: String, draft: PhoneIndexDraft, catalogDigest: String, manual: Boolean = false): String = turn.withLock {
+        context.requireClientPublisher(owner)
         val base = readBase(owner)
         requireCurrentIndexDraft(draft, owner, base, catalogDigest)
         if (draft.preview.unchanged) return@withLock "内容未变化，沿用云端索引"
@@ -227,6 +228,7 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
         val finalBase = readBase(owner)
         if (finalBase.signature != checked.signature) throw dev.piko.shared.viewer.imports.ImportProblem("云端索引刚刚更新，请重新生成")
+        context.requireClientPublisher(owner)
         val hash = gcidOf(bytes)
         val id = context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }
         if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)

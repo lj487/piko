@@ -107,6 +107,7 @@ class ViewerWork(
     val catalog = DriveCatalog.of(client, cache, RepositoryTree(repository), now)
     private val context = WorkContext(kept, scope, client, repository, people, now, web, tools, catalog, onProblem)
     val avbase = Avbase(cache, web, now)
+    private val metadata = CloudMetadata(context)
     val tpdb = Tpdb(web) { secrets?.read(TPDB_KEY) }
     val copies = DuplicateWork(context) { moved ->
         onMoved(moved)
@@ -307,8 +308,14 @@ class ViewerWork(
             report(LibraryScanStage.CLASSIFY, view.videos.size)
             val rules = peopleRules(index) ?: if (building) context.bookOf(organizationRules) else null
             if (building) indexProgress.value = IndexProgress("正在汇总人物、视频和字幕", 2, running = true)
+            context.processing.refresh(owner)
             var generated = show(index, view, rules)
             report(LibraryScanStage.LOOKUP, null)
+            if (tpdb.ready) {
+                try {
+                    if (askTpdb(view, index).matched > 0) generated = show(index, view, rules)
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
+            }
             if (building) indexProgress.value = IndexProgress("正在核对人物分类资料", 3, running = true)
             if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules) + unknownCodes(fresh, rules))) {
                 if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
@@ -522,8 +529,9 @@ class ViewerWork(
         val identified = mutableMapOf<String, List<AvbaseActor>>()
         val titleInfo = if (rules != null) context.infoIn(view, rules) else emptyMap()
         if (rules != null) {
+            val evidence = metadata.read()
             for (code in titleInfo.values.mapNotNull { it?.code }.distinct()) {
-                avbase.known(code)?.takeIf { it.found }?.let { work ->
+                weightedWork(code, avbase.known(code), evidence)?.takeIf { it.found }?.let { work ->
                     codes[code] = work.actors
                     identified[code] = work.cast.orEmpty()
                 }

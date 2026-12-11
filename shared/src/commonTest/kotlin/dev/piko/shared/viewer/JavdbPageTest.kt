@@ -10,6 +10,9 @@ class JavdbPageTest {
         assertEquals(listOf("A","B"), JavdbPage.detail(detail, "ABC-1")?.actors)
         assertNull(JavdbPage.detail(detail, "ABC-2"))
         assertNull(JavdbPage.detail("Access denied", "ABC-1"))
+        val clipboard = """<strong>Unrelated</strong><h2>Title</h2><a data-clipboard-text="ABC-001"></a><strong>演員:</strong><span class="value"><a>A</a></span>"""
+        assertEquals(listOf("A"), JavdbPage.detail(clipboard, "ABC-1")?.actors)
+        assertNull(JavdbPage.detail(clipboard, "ABC-2"))
     }
     @Test fun conflictFallsBack() {
         val a = MetadataEvidence("javdb","abc1",listOf("A"))

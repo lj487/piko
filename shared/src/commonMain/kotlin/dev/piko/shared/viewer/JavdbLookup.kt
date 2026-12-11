@@ -17,7 +17,8 @@ internal object JavdbPage {
     private val anchor = Regex("""<a\b([^>]*)>(.*?)</a\s*>""", options)
     private val href = Regex("""\bhref\s*=\s*["'](/v/[A-Za-z0-9]{1,64})["']""", RegexOption.IGNORE_CASE)
     private val strong = Regex("""<strong\b[^>]*>(.*?)</strong\s*>""", options)
-    private val fields = Regex("""<strong\b[^>]*>(.*?)</strong\s*>\s*<span\b[^>]*\bclass\s*=\s*["'][^"']*\bvalue\b[^"']*["'][^>]*>(.*?)</span\s*>""", options)
+    private val fields = Regex("""<strong\b[^>]*>([^<]{1,80})</strong\s*>\s*<span\b[^>]*\bclass\s*=\s*["'][^"']*\bvalue\b[^"']*["'][^>]*>(.*?)</span\s*>""", options)
+    private val clipboard = Regex("""<a\b[^>]*\bdata-clipboard-text\s*=\s*["']([A-Za-z0-9-]{2,41})["'][^>]*>""", RegexOption.IGNORE_CASE)
     private val valid = Regex("[A-Za-z0-9][A-Za-z0-9-]{1,40}")
     fun accepts(code: String) = valid.matches(code)
     private fun text(html: String) = tags.replace(html, "").replace("&nbsp;", " ").replace("&#39;", "'")
@@ -36,8 +37,9 @@ internal object JavdbPage {
         if (html.length > 2_000_000 || !accepts(code)) return null
         val rows = fields.findAll(html).toList()
         fun field(labels: Set<String>) = rows.singleOrNull { text(it.groupValues[1]).trimEnd(':', '：') in labels }?.groupValues?.get(2)
-        val number = field(setOf("番號", "番号", "ID", "Number"))?.let(::text) ?: return null
-        if (!accepts(number) || metadataCode(number) != metadataCode(code)) return null
+        val numbers = listOfNotNull(field(setOf("番號", "番号", "ID", "Number"))?.let(::text)) +
+            clipboard.findAll(html).map { it.groupValues[1] }.toList()
+        if (numbers.isEmpty() || numbers.any { !accepts(it) || metadataCode(it) != metadataCode(code) }) return null
         val cast = field(setOf("演員", "演员", "Actor", "Actors")) ?: return null
         val names = anchor.findAll(cast).map { text(it.groupValues[2]) }.filter { it.isNotBlank() && it.length <= 120 }.distinct().toList()
         return if (names.isEmpty()) null else MetadataEvidence("javdb", metadataCode(code), names)

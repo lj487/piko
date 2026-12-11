@@ -25,3 +25,5 @@ Edit-only sync is independent of automatic scan settings; successful checks are 
 
 ## Online JAVDB
 Bounded metadata-only search/detail adapter uses exact work-code checks on both pages. Selector reference: https://github.com/Ming0feng/metatube-sdk-go/tree/main/provider/javdb (Apache-2.0); independently implemented. Verified hits persist, failures back off, conflicting direct/cloud evidence falls back to AVBase. No login or access-control bypass. Live-network and Kotlin integration verification remain required.
+
+When Hub authority is explicitly selected, Viewer edit synchronization only reloads the published projection rather than repeatedly attempting to publish. The direct lookup also accepts an exact clipboard-code attribute, as used by the reference provider.

@@ -388,6 +388,12 @@ class ViewerWork(
         if (!force && lastCloudEditOwner == owner && lastCloudEditCheck?.let { context.now() - it in 0 until 3_600_000L } == true) return@withLock
         repeat(4) { attempt ->
             try {
+                if (!context.clientIsPublisher(owner)) {
+                    reloadPublishedIndex(owner)
+                    lastCloudEditOwner = owner
+                    lastCloudEditCheck = context.now()
+                    return@withLock
+                }
                 val base = phoneIndex.readBase(owner)
                 val unedited = uneditedPeople(base) ?: return@withLock
                 val waiting = context.drive().cloudPeopleCommands(base.folder, context.repository())

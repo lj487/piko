@@ -48,22 +48,27 @@ internal fun weightedWork(code: String, cached: CodeWork?, evidence: Map<String,
 internal const val PEOPLE_PUBLISHER_FILE = "people-publisher.json"
 
 /** Explicit cloud publisher selection. Absence preserves legacy client mode, not a distributed lock. */
-internal suspend fun WorkContext.requireClientPublisher(owner: String) {
+internal suspend fun WorkContext.clientIsPublisher(owner: String): Boolean {
     val drive = drive()
     check(drive.account == owner && this.owner == owner)
     val roots = drive.listFiles("").filter { !it.trashed && it.name == LIBRARY_FOLDER }
     check(roots.size <= 1 && roots.all { it.isFolder }) { "片库目录冲突" }
-    val root = roots.singleOrNull() ?: return
+    val root = roots.singleOrNull() ?: return true
     val matches = drive.listFiles(root.id).filter { !it.trashed && it.name == PEOPLE_PUBLISHER_FILE }
-    if (matches.isEmpty()) return
+    if (matches.isEmpty()) return true
     check(matches.size == 1 && !matches[0].isFolder && matches[0].sizeBytes in 1L..4096L) { "索引发布策略异常" }
     val repo = repository()
     check(repo.currentAccount == owner)
     val bytes = repo.readBytes(matches[0].id).getOrThrow()
     check(this.owner == owner && repo.currentAccount == owner && bytes.size.toLong() == matches[0].sizeBytes)
     val policy = Json.parseToJsonElement(bytes.decodeToString().trimStart('\uFEFF')) as? JsonObject
-    check((policy?.get("version") as? JsonPrimitive)?.intOrNull == 1 &&
-        (policy?.get("authority") as? JsonPrimitive)?.contentOrNull == "piko") { "云端已指定其他索引发布者或策略无效" }
+    val authority = (policy?.get("authority") as? JsonPrimitive)?.contentOrNull
+    check((policy?.get("version") as? JsonPrimitive)?.intOrNull == 1 && authority in setOf("piko", "hub")) { "索引发布策略无效" }
+    return authority == "piko"
+}
+
+internal suspend fun WorkContext.requireClientPublisher(owner: String) {
+    check(clientIsPublisher(owner)) { "云端已指定 Hub 发布索引" }
 }
 
 internal class CloudMetadata(private val context: WorkContext) {

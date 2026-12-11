@@ -22,3 +22,6 @@ Piko materializes NAME, JOIN, PUT, TAKE, HIDE and UNDO using the cloud e1 comman
 Long commands that exceed the legacy folder-name limit use immutable `/_片库/改动/edit-<id>.json` files, with byte/hash verification. The preview's explicitly selected merge is queued only after publish confirmation. Automatic scan and edit replay re-read the winning cloud generation and retry claim conflicts; local display growth cannot revive hidden people from a materialized cloud journal.
 
 Edit-only sync is independent of automatic scan settings; successful checks are throttled to one hour per account (manual refresh may bypass), and retention runs on this path too. Undo receipts contain the target ID and are shown in the history. The cloud edit journal remains durable even when historical snapshot retention removes old generations.
+
+## Online JAVDB
+Bounded metadata-only search/detail adapter uses exact work-code checks on both pages. Selector reference: https://github.com/Ming0feng/metatube-sdk-go/tree/main/provider/javdb (Apache-2.0); independently implemented. Verified hits persist, failures back off, conflicting direct/cloud evidence falls back to AVBase. No login or access-control bypass. Live-network and Kotlin integration verification remain required.

@@ -284,17 +284,26 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: piko-windows-*.msi
           path: dist
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: piko-windows-*.7z
           path: dist
           merge-multiple: true
+      - name: Attest Windows package provenance
+        if: github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            dist/*.msi
+            dist/*.7z
       - name: Publish Windows-only prerelease
         env:
           GH_TOKEN: ${{ github.token }}

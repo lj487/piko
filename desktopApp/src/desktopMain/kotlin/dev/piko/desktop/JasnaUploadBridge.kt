@@ -33,8 +33,8 @@ internal object JasnaUploadBridge {
     private const val scanTimeoutMs = 25_000L
     private const val TAG = "JasnaUploadBridge"
 
-    internal fun shouldResume(autoPaused: Boolean, previousState: String?): Boolean =
-        autoPaused || previousState == "accepted" || previousState == "lease_paused"
+    internal fun shouldResume(autoPaused: Boolean?, previousState: String?): Boolean =
+        autoPaused ?: (previousState == "accepted" || previousState == "lease_paused")
 
     @Serializable
     internal data class Request(
@@ -189,8 +189,8 @@ internal object JasnaUploadBridge {
                 UploadStatus.UPLOADING -> publish("uploading", task)
                 UploadStatus.PAUSED -> {
                     if (shouldResume(task.bridgeAutoPaused, previous?.state)) {
-                        manager.resume(id)
-                        publish("queued", task)
+                        manager.resumeForBridge(id, shouldResume(null, previous?.state))
+                        publish(if (manager.tasks.value[id]?.status?.isActive == true) "queued" else "paused", task)
                     } else publish("paused", task)
                 }
                 UploadStatus.FAILED -> {

@@ -76,6 +76,7 @@ class PictureWork internal constructor(
 ) {
     private val pictureState = MutableStateFlow(PictureProgress())
     private val making = Mutex()
+    private val candidateAttempts = mutableMapOf<String, Long>()
     val state: StateFlow<PictureProgress> = pictureState.asStateFlow()
     val canMake: Boolean get() = context.tools != null
     /** 这一轮做大头照用的认脸模型（130 MB）：要用时读一次，这一轮做完放掉。 */
@@ -98,6 +99,7 @@ class PictureWork internal constructor(
             val migrated = it.copy(posters = normalizeProcessedKeys(it.posters) { a, _ -> a })
             if (it.version < SAVED_VERSION) migrated.copy(later = emptyMap(), version = SAVED_VERSION) else migrated
         }
+        candidateAttempts.clear()
         pictureState.value = PictureProgress()
         recount()
         localState.value = saved.value.chosen.values.mapNotNull { hash -> context.kept.pathOf(headKey(hash))?.let { hash to it } }.toMap()
@@ -189,7 +191,7 @@ class PictureWork internal constructor(
                     pictureState.update { it.copy(stage = "生成并校验图片") }
                     val bytes = task.make()
                     if (context.owner != owner) break
-                    if (bytes != null && validPicture(tools, bytes)) {
+                    if (bytes != null && validArtworkUpload(tools, bytes)) {
                         pictureState.update { it.copy(generated = it.generated + 1, stage = "上传并核验文件") }
                         stageAndUpload(owner, task.key, bytes, uploadNow = tools.onWifi && (asked || tools.resting))
                         if (!tools.onWifi || (!asked && !tools.resting)) break
@@ -221,6 +223,7 @@ class PictureWork internal constructor(
                 recount()
                 pictureState.update { it.copy(waiting = todo.size - done, made = it.made + if (ok) 1 else 0, failed = it.failed + if (why.isNotEmpty()) 1 else 0, why = why.ifEmpty { it.why }) }
             }
+            if (!retryOnly && context.owner == owner && tools.onWifi && (asked || tools.resting)) backfillCandidates(owner)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -454,7 +457,7 @@ class PictureWork internal constructor(
     suspend fun useHead(person: String, bytes: ByteArray) = withContext(Dispatchers.Default) {
         val owner = context.owner ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
         val tools = context.tools ?: throw ImportProblem("没有图片解码工具")
-        require(PERSON_PICTURE_KEY.matches(person) && validPicture(tools, bytes))
+        require(PERSON_PICTURE_KEY.matches(person) && validArtworkUpload(tools, bytes))
         requireOwner(owner)
         val hash = gcidOf(bytes)
         val before = saved.value.chosen[person]
@@ -491,6 +494,81 @@ class PictureWork internal constructor(
         }
     }
 
+
+    private fun prepareCandidate(bytes: ByteArray): ByteArray? {
+        val tools = context.tools ?: return null
+        return try {
+            tools.open(bytes)?.using { it.candidateHead() }?.takeIf { validArtworkUpload(tools, it) }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }
+
+    private suspend fun publishCandidate(owner: String, source: String, bytes: ByteArray) {
+        try {
+            requireOwner(owner)
+            if (context.processing.get(CANDIDATE_KIND, source) != null) return
+            val hash = gcidOf(bytes)
+            put("$CANDIDATE_FOLDER/${hash.take(2)}", "$hash.jpg", bytes, hash, owner)
+            context.processing.publish(owner, listOf(ProcessingRecord(CANDIDATE_KIND, source, listOf(hash))))
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
+    }
+
+    /** Bounded migration of existing posters without video extraction. */
+    private suspend fun backfillCandidates(owner: String) {
+        val index = context.people.state.value.index ?: return
+        val now = context.now()
+        val sources = index.posters.entries.mapNotNull { (id, raw) ->
+            val mark = processedVideoKey(raw) ?: return@mapNotNull null
+            val video = index.files[id]?.hash?.let(::processedVideoKey) ?: return@mapNotNull null
+            mark to video
+        }.distinctBy { it.first }.filter { (mark, _) ->
+            context.processing.get(CANDIDATE_KIND, mark) == null &&
+                (candidateAttempts[mark] ?: Long.MIN_VALUE) < now - 86_400_000L
+        }.take(4)
+        for ((mark, video) in sources) {
+            requireOwner(owner)
+            if (context.tools?.onWifi != true) return
+            candidateAttempts[mark] = now
+            try {
+                val parent = pictureDirectory(owner, listOf(LIBRARY_FOLDER, COVERS_FOLDER, video.take(2)), false) ?: continue
+                val file = pictureFile(context.drive().listFiles(parent), "$video.jpg") ?: continue
+                if (file.hash.uppercase() != mark || file.sizeBytes !in 2_000L..2_000_000L) continue
+                val bytes = context.repository().readBytes(file.id).getOrThrow()
+                requireOwner(owner)
+                if (bytes.size.toLong() != file.sizeBytes || gcidOf(bytes) != mark) continue
+                prepareCandidate(bytes)?.let { publishCandidate(owner, mark, it) }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
+        }
+    }
+
+    /** Pre-cropped quality candidates; their identity has NOT been verified. */
+    suspend fun preparedHeads(person: Person, onFound: suspend (HeadShot) -> Unit): Int = withContext(Dispatchers.Default) {
+        val owner = context.owner ?: return@withContext 0
+        val tools = context.tools ?: return@withContext 0
+        val index = context.people.state.value.index ?: return@withContext 0
+        fun marks() = index.ownFirst(person).mapNotNull { id -> index.posters[id]?.let(::processedVideoKey) }
+            .distinct().mapNotNull { context.processing.get(CANDIDATE_KIND, it)?.values?.singleOrNull() }.distinct().take(12)
+        var hashes = marks()
+        if (hashes.isEmpty()) {
+            context.processing.refresh(owner)
+            hashes = marks()
+        }
+        var shown = 0
+        for (hash in hashes) {
+            requireOwner(owner)
+            try {
+                val parent = pictureDirectory(owner, listOf(LIBRARY_FOLDER, COVERS_FOLDER, CANDIDATE_FOLDER, hash.take(2)), false) ?: continue
+                val file = pictureFile(context.drive().listFiles(parent), "$hash.jpg") ?: continue
+                if (file.hash.uppercase() != hash || file.sizeBytes !in 2_000L..2_000_000L) continue
+                val bytes = context.repository().readBytes(file.id).getOrThrow()
+                requireOwner(owner)
+                if (bytes.size.toLong() != file.sizeBytes || gcidOf(bytes) != hash || !validArtworkUpload(tools, bytes)) continue
+                onFound(HeadShot(bytes, 1.0, 0.55))
+                shown++
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
+        }
+        shown
+    }
+
     private fun stagedKey(owner: String, key: String) = "picture-stage-${accountKey(owner)}-$key.b64"
 
     private fun requireOwner(owner: String) {
@@ -500,6 +578,7 @@ class PictureWork internal constructor(
     /** Persist and read back the exact image before any cloud write. */
     private suspend fun stageAndUpload(owner: String, key: String, bytes: ByteArray, uploadNow: Boolean = true) {
         requireOwner(owner)
+        require(validArtworkUpload(context.tools ?: throw ImportProblem("没有图片解码工具"), bytes))
         val hash = gcidOf(bytes)
         val encoded = Base64.encode(bytes)
         context.kept.write(stagedKey(owner, key), encoded)
@@ -525,8 +604,10 @@ class PictureWork internal constructor(
         if (existing != null) {
             registerUploaded(owner, key, existing)
         } else {
+            val candidate = if (!key.startsWith("p")) prepareCandidate(bytes) else null
             put(pictureFolder(key), "$key.jpg", bytes, hash, owner)
             registerUploaded(owner, key, hash)
+            if (candidate != null) publishCandidate(owner, hash, candidate)
         }
         syncPicture(owner, key, saved.value.unsent[key] ?: throw ImportProblem("待同步记录丢失"), verifiedThisRun = true)
     }
@@ -578,7 +659,7 @@ class PictureWork internal constructor(
             attempt {
                 val bytes = context.kept.read(stagedKey(owner, key))?.let { runCatching { Base64.decode(it) }.getOrNull() }
                 val tools = context.tools ?: return@attempt
-                if (bytes == null || !validPicture(tools, bytes) || gcidOf(bytes) != hash) {
+                if (bytes == null || !validArtworkUpload(tools, bytes) || gcidOf(bytes) != hash) {
                     saved.changeForDurably(owner) { it.copy(staged = it.staged - key) }
                     context.kept.delete(stagedKey(owner, key))
                 } else {
@@ -631,7 +712,8 @@ class PictureWork internal constructor(
         requireOwner(owner)
         val drive = context.drive()
         val gate = context.gate()
-        val there = pictureDirectory(owner, listOf(LIBRARY_FOLDER, COVERS_FOLDER, folder), true) ?: throw ImportProblem("封面目录不可用")
+        require(validArtworkUpload(context.tools ?: throw ImportProblem("没有图片解码工具"), bytes))
+        val there = pictureDirectory(owner, listOf(LIBRARY_FOLDER, COVERS_FOLDER) + folder.split("/"), true) ?: throw ImportProblem("封面目录不可用")
         val existing = pictureFile(drive.listFiles(there), file)
         val id = if (existing != null) {
             requirePictureMatch(existing, hash, bytes.size.toLong())

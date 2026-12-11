@@ -224,8 +224,11 @@ fun main(args: Array<String>) {
     val platform = DesktopPikoPlatform(settings, motionScale)
     val services = createServices(settings, preferences)
     if (WinRTSupport.isWindows && !isAotTraining) {
+        PikoLog.i("JasnaBridge", "Starting Windows download and upload bridge services")
         JasnaDownloadBridge.start(services)
         JasnaUploadBridge.start(services)
+    } else if (WinRTSupport.isWindows) {
+        PikoLog.i("JasnaBridge", "Bridge disabled during AOT training")
     }
     val invalidTorrentNotices = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     // 外面送来的链接交给添加链接面板，四条路进来：启动参数、后来的进程转交、macOS 的 openURI 与 openFiles。

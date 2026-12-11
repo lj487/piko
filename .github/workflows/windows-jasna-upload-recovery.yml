@@ -7,6 +7,10 @@ on:
     paths:
       - '.github/workflows/windows-jasna-upload-recovery.yml'
       - 'desktopApp/src/desktopMain/kotlin/dev/piko/desktop/JasnaUploadBridge.kt'
+      - 'desktopApp/src/desktopMain/kotlin/dev/piko/desktop/JasnaDownloadBridge.kt'
+      - 'desktopApp/proguard-rules.pro'
+      - 'desktopApp/build.gradle.kts'
+      - '.github/scripts/verify-jasna-bridge-package.ps1'
       - 'desktopApp/src/desktopTest/kotlin/dev/piko/desktop/JasnaUploadBridgeTest.kt'
       - 'shared/src/commonMain/kotlin/dev/piko/shared/upload/**'
   push:
@@ -28,20 +32,13 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - name: Derive isolated hotfix version from stable tags
+      - name: Set Windows 1.2.0 release version
         id: version
         shell: bash
         run: |
           set -euo pipefail
-          last=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
-          if [[ -z "$last" ]]; then
-            base=$(sed -n 's/.*desktopPackageVersion = releaseVersion.getOrElse("\([0-9.]*\)").*/\1/p' desktopApp/build.gradle.kts)
-            [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            last="v$base"
-          fi
-          IFS=. read -r major minor patch <<< "${last#v}"
-          test "$patch" -lt 999
-          printf 'name=%s.%s.%s\n' "$major" "$minor" "$((patch+1))" >> "$GITHUB_OUTPUT"
+          # Windows-only 1.2 release requested; do not modify the regular update channel.
+          printf 'name=1.2.0\n' >> "$GITHUB_OUTPUT"
   windows:
     needs: [version]
     permissions:
@@ -60,6 +57,7 @@ jobs:
     env:
       # Gradle 把 ORG_GRADLE_PROJECT_ 前缀的环境变量读作项目属性；带了它才是发布构建，见 build.gradle.kts
       ORG_GRADLE_PROJECT_pikoDesktopVersion: ${{ needs.version.outputs.name }}
+      ORG_GRADLE_PROJECT_pikoJasnaStandalone: 'true'
       VERSION: ${{ needs.version.outputs.name }}
       SIGNING_POLICY: test-signing
     steps:
@@ -73,6 +71,8 @@ jobs:
           distribution: zulu
 
       - uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-disabled: true
 
       # 常规发版时 x64 已由并行的 test / desktop-unit 跑过；这里仅在 arm64（暴露 ARM64 WinRT 与原生库问题）
       # 或 windows-only 单独演练时运行。
@@ -246,6 +246,10 @@ jobs:
               throw 'Different or missing launcher in MSI'
           }
           Write-Host "MSI and portable archive match launcher SHA256 $expected"
+          $builtJar = Join-Path (Split-Path $Launcher) 'app/desktopApp-desktop.jar'
+          $jarHash = (Get-FileHash -LiteralPath $builtJar -Algorithm SHA256).Hash
+          & .github/scripts/verify-jasna-bridge-package.ps1 -AppDir "$portable/Piko" -ExpectedJarHash $jarHash -Work "$Work/portable-smoke"
+          & .github/scripts/verify-jasna-bridge-package.ps1 -AppDir $installed[0].Directory.FullName -ExpectedJarHash $jarHash -Work "$Work/msi-smoke"
 
       # - name: Signing request links
       #   if: always()
@@ -263,7 +267,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: windows-signing-logs-${{ matrix.arch }}
-          path: ${{ runner.temp }}/verify-packages/*.log
+          path: ${{ runner.temp }}/verify-packages/**/*.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -316,11 +320,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="windows-jasna-upload-20261211-${GITHUB_SHA:0:12}"
+          tag="windows-jasna-${VERSION}-${GITHUB_SHA:0:12}"
           test "$(find dist -name '*.msi' | wc -l)" -eq 2
           test "$(find dist -name '*.7z' | wc -l)" -eq 2
           (cd dist && sha256sum *.msi *.7z > SHA256SUMS.txt)
           gh release create "$tag" dist/*.msi dist/*.7z dist/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "Piko Windows $VERSION - Jasna upload recovery" \
-            --notes "Windows x64 and arm64 manual-install hotfix; normal multi-platform update channel unchanged. Packages use the repository's existing Windows build and verification recipe. No other platforms are released."
+            --notes "Windows x64 and arm64 standalone Jasna hotfix. The regular in-app update channel is disabled in these packages. Both extracted packages must contain matching bridge JARs and produce live heartbeats before release. No other platforms are released."

@@ -63,16 +63,29 @@ internal object JasnaUploadBridge {
     fun start(services: PikoServices) {
         val root = Path.of(System.getenv("PIKO_BATCH_ROOT") ?: "D:\\jasna\\batches")
             .toAbsolutePath().normalize().resolve(".piko-bridge")
+        PikoLog.i(TAG, "Upload bridge initialized")
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            var lastState = ""
+            fun state(value: String) {
+                if (lastState != value) {
+                    PikoLog.i(TAG, "Upload bridge: $value")
+                    lastState = value
+                }
+            }
             while (isActive) {
                 try {
                     if (Files.isDirectory(root) && Files.isRegularFile(root.resolve("enabled"))) {
                         FileChannel.open(root.resolve("upload.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
-                            channel.tryLock()?.use { serve(root.toRealPath(), services) }
+                            val lock = channel.tryLock()
+                            if (lock == null) state("waiting for lock")
+                            else lock.use {
+                                state("lock acquired")
+                                serve(root.toRealPath(), services)
+                            }
                         }
-                    }
+                    } else state("waiting for enabled directory")
                 } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { PikoLog.w(TAG, "Upload bridge loop: ${e.javaClass.simpleName}") }
+                catch (e: Exception) { state("startup/loop failure: ${e.javaClass.simpleName}") }
                 delay(2_000)
             }
         }
@@ -85,9 +98,17 @@ internal object JasnaUploadBridge {
         val ready = root.resolve("upload-ready.json")
         val lastScan = AtomicLong(System.nanoTime())
         val heartbeat = launch {
+            var failures = 0
             while (isActive) {
                 if (Files.isRegularFile(root.resolve("enabled")))
-                    runCatching { write(ready, "{\"version\":1,\"scanAgeMs\":${(System.nanoTime() - lastScan.get()) / 1_000_000L}}") }
+                    runCatching { write(ready, "{\"version\":1,\"scanAgeMs\":${(System.nanoTime() - lastScan.get()) / 1_000_000L}}") }.onSuccess {
+                        if (failures != 0) PikoLog.i(TAG, "Heartbeat recovered")
+                        failures = 0
+                    }.onFailure { e ->
+                        failures++
+                        if (failures == 1) PikoLog.w(TAG, "Heartbeat write failed: ${e.javaClass.simpleName}")
+                        if (failures >= 15) throw java.io.IOException("Bridge heartbeat failed repeatedly")
+                    }
                 delay(2_000)
             }
         }

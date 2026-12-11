@@ -159,3 +159,7 @@
     long getPtr*(...);
     org.openani.mediamp.mpv.EventListener eventListener;
 }
+
+# Keep the Windows Jasna bridge entry points, generated coroutine classes and serializers.
+-keep class dev.piko.desktop.JasnaDownloadBridge** { *; }
+-keep class dev.piko.desktop.JasnaUploadBridge** { *; }

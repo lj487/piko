@@ -72,19 +72,31 @@ internal object JasnaDownloadBridge {
     fun start(services: PikoServices) {
         val root = Path.of(System.getenv("PIKO_BATCH_ROOT") ?: "D:\\jasna\\batches")
             .toAbsolutePath().normalize().resolve(".piko-bridge")
+        PikoLog.i("JasnaBridge", "Download bridge initialized")
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            var lastState = ""
+            fun state(value: String) {
+                if (lastState != value) {
+                    PikoLog.i("JasnaBridge", "Download bridge: $value")
+                    lastState = value
+                }
+            }
             while (isActive) {
                 try {
                     if (Files.isDirectory(root) && Files.isRegularFile(root.resolve("enabled"))) {
                         FileChannel.open(root.resolve("bridge.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
                             val lock = channel.tryLock()
-                            if (lock != null) lock.use { serve(root.toRealPath(), services) }
+                            if (lock == null) state("waiting for lock")
+                            else lock.use {
+                                state("lock acquired")
+                                serve(root.toRealPath(), services)
+                            }
                         }
-                    }
+                    } else state("waiting for enabled directory")
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    // No raw paths, session information, or URLs in protocol errors.
+                } catch (e: Exception) {
+                    state("startup/loop failure: ${e.javaClass.simpleName}")
                 }
                 delay(2_000)
             }
@@ -96,10 +108,18 @@ internal object JasnaDownloadBridge {
         Files.createDirectories(jobs)
         require(jobs.toRealPath().parent == root)
         val heartbeat = launch {
+            var failures = 0
             while (isActive) {
                 if (Files.isRegularFile(root.resolve("enabled"))) {
                     runCatching { write(root.resolve("ready.json"), codec.encodeToString(Ready.serializer(), Ready(serviceWait =
-                        (services.downloadManager as? PikoDownloadCoordinator)?.bridgeRecoveryEnabled() == true))) }
+                        (services.downloadManager as? PikoDownloadCoordinator)?.bridgeRecoveryEnabled() == true))) }.onSuccess {
+                        if (failures != 0) PikoLog.i("JasnaBridge", "Heartbeat recovered")
+                        failures = 0
+                    }.onFailure { e ->
+                        failures++
+                        if (failures == 1) PikoLog.w("JasnaBridge", "Heartbeat write failed: ${e.javaClass.simpleName}")
+                        if (failures >= 15) throw java.io.IOException("Bridge heartbeat failed repeatedly")
+                    }
                 }
                 delay(2_000)
             }
@@ -114,11 +134,12 @@ internal object JasnaDownloadBridge {
                     if (!keyPattern.matches(dir.fileName.toString())) continue
                     try {
                         if (dir.toRealPath().parent != jobs) continue
-                        process(dir, enabled, services, listings)
+                        if (withTimeoutOrNull(30_000) { process(dir, enabled, services, listings); true } != true)
+                            PikoLog.w("JasnaBridge", "Download bridge request timed out")
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        // A corrupt/incomplete handoff must not interrupt the desktop queue.
+                    } catch (e: Exception) {
+                        PikoLog.w("JasnaBridge", "Download bridge request: ${e.javaClass.simpleName}")
                     }
                 }
                 delay(1_000)
@@ -338,7 +359,15 @@ internal object JasnaDownloadBridge {
         val temp = Files.createTempFile(path.parent, ".bridge-", ".tmp")
         try {
             Files.writeString(temp, content)
-            Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            for (attempt in 0..4) {
+                try {
+                    Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    return
+                } catch (e: java.nio.file.FileSystemException) {
+                    if (attempt == 4) throw e
+                    Thread.sleep(25L * (attempt + 1))
+                }
+            }
         } finally {
             Files.deleteIfExists(temp)
         }

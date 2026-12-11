@@ -120,9 +120,10 @@ class ViewOnlyGate {
         require(ids.isNotEmpty() && ids.none { it.isBlank() })
         return permitting("index-trash", { request ->
             val body = request.json
-            val requested = (body?.get("ids") as? JsonArray)?.mapNotNull { it.text() }
+            val array = body?.get("ids") as? JsonArray
+            val requested = array?.mapNotNull { it.text() }
             request.drive(POST, "/drive/v1/files:batchTrash") && body?.keys == setOf("ids") &&
-                !requested.isNullOrEmpty() && requested.size == (body["ids"] as JsonArray).size &&
+                array != null && !requested.isNullOrEmpty() && requested.size == array.size &&
                 requested.distinct().size == requested.size && requested.all { it in ids }
         }, { request -> request.where(POST, "/drive/v1/files:batchTrash") + "ids" }, block)
     }

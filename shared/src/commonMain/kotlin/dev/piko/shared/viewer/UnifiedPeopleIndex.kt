@@ -48,7 +48,25 @@ internal fun peoplePublication(beforeRaw: String?, after: JsonObject, source: St
         put("at", Instant.fromEpochMilliseconds(now).toString())
         put("method", method)
         base?.let { put("base", it) }
-        put("people", changes(personRows(before), personRows(after)))
+        val oldPeople = personRows(before)
+        val newPeople = personRows(after)
+        put("people", changes(oldPeople, newPeople))
+        putJsonArray("peopleDetails") {
+            (oldPeople.keys + newPeople.keys).distinct().sorted()
+                .filter { oldPeople[it] != newPeople[it] }.take(100).forEach { id ->
+                    val old = oldPeople[id] as? JsonObject
+                    val new = newPeople[id] as? JsonObject
+                    addJsonObject {
+                        put("id", id)
+                        old?.get("name")?.let { put("beforeName", it) }
+                        new?.get("name")?.let { put("afterName", it) }
+                        putJsonArray("fields") {
+                            (old.orEmpty().keys + new.orEmpty().keys).distinct().sorted()
+                                .filter { old?.get(it) != new?.get(it) }.forEach { add(it) }
+                        }
+                    }
+                }
+        }
         for (key in listOf("files", "posters")) {
             put(key, changes((before[key] as? JsonObject).orEmpty(), (after[key] as? JsonObject).orEmpty()))
         }

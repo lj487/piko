@@ -585,6 +585,14 @@ class PikoUploadCoordinator(
 
     fun pauseForBridge(taskId: String) = pauseInternal(taskId, bridge = true)
 
+    fun resumeForBridge(taskId: String, legacyAllowed: Boolean) {
+        update(taskId) {
+            if (it.expectedGcid != null && it.status == UploadStatus.PAUSED && (it.bridgeAutoPaused ?: legacyAllowed))
+                it.copy(status = UploadStatus.QUEUED, errorMessage = null, queuedAtMs = nowMs(), bridgeAutoPaused = false)
+            else it
+        }
+    }
+
     private fun pauseInternal(taskId: String, bridge: Boolean) {
         var paused = false
         var snapshot: UploadTask? = null
@@ -593,7 +601,7 @@ class PikoUploadCoordinator(
                 paused = true
                 snapshot = it
                 it.copy(status = UploadStatus.PAUSED, speedBytesPerSec = 0L, bridgeAutoPaused = bridge && it.expectedGcid != null)
-            } else if (!bridge && it.status == UploadStatus.PAUSED && it.bridgeAutoPaused) {
+            } else if (!bridge && it.status == UploadStatus.PAUSED && it.expectedGcid != null && it.bridgeAutoPaused != false) {
                 it.copy(bridgeAutoPaused = false)
             } else {
                 it
@@ -628,7 +636,7 @@ class PikoUploadCoordinator(
             val updated = tasks.mapValues { (id, task) ->
                 if (id in ids && task.status.isActive) {
                     localPaused++
-                    task.copy(status = UploadStatus.PAUSED, speedBytesPerSec = 0L)
+                    task.copy(status = UploadStatus.PAUSED, speedBytesPerSec = 0L, bridgeAutoPaused = if (task.expectedGcid != null) false else task.bridgeAutoPaused)
                 } else task
             }
             pausedCount = localPaused
@@ -672,7 +680,7 @@ class PikoUploadCoordinator(
             val updated = tasks.mapValues { (_, task) ->
                 if (task.status.isActive) {
                     localPaused++
-                    task.copy(status = UploadStatus.PAUSED, speedBytesPerSec = 0L)
+                    task.copy(status = UploadStatus.PAUSED, speedBytesPerSec = 0L, bridgeAutoPaused = if (task.expectedGcid != null) false else task.bridgeAutoPaused)
                 } else task
             }
             pausedCount = localPaused
@@ -824,7 +832,7 @@ class PikoUploadCoordinator(
         val gcid: String?,
         val uploadId: String?,
         val settledBytes: Long,
-        val bridgeAutoPaused: Boolean,
+        val bridgeAutoPaused: Boolean?,
         val bridgeSubmissionRequested: Boolean,
     )
 

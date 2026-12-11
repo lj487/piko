@@ -571,7 +571,7 @@ class PikoUploadCoordinator(
         update(taskId) {
             if (it.status == UploadStatus.PAUSED || it.status == UploadStatus.FAILED) {
                 resumed = true
-                it.copy(status = UploadStatus.QUEUED, errorMessage = null, queuedAtMs = nowMs())
+                it.copy(status = UploadStatus.QUEUED, errorMessage = null, queuedAtMs = nowMs(), bridgeAutoPaused = false)
             } else {
                 it
             }
@@ -581,14 +581,20 @@ class PikoUploadCoordinator(
         }
     }
 
-    fun pause(taskId: String) {
+    fun pause(taskId: String) = pauseInternal(taskId, bridge = false)
+
+    fun pauseForBridge(taskId: String) = pauseInternal(taskId, bridge = true)
+
+    private fun pauseInternal(taskId: String, bridge: Boolean) {
         var paused = false
         var snapshot: UploadTask? = null
         update(taskId) {
             if (it.status.isActive) {
                 paused = true
                 snapshot = it
-                it.copy(status = UploadStatus.PAUSED, speedBytesPerSec = 0L)
+                it.copy(status = UploadStatus.PAUSED, speedBytesPerSec = 0L, bridgeAutoPaused = bridge && it.expectedGcid != null)
+            } else if (!bridge && it.status == UploadStatus.PAUSED && it.bridgeAutoPaused) {
+                it.copy(bridgeAutoPaused = false)
             } else {
                 it
             }
@@ -747,7 +753,7 @@ class PikoUploadCoordinator(
         val task = newTask(account, uri, parentId, parentName) ?: return false
         if (task.size != size) return false
         val frozen = task.copy(taskId = taskId, fileName = name, status = UploadStatus.PAUSED,
-            expectedGcid = expectedGcid.uppercase())
+            expectedGcid = expectedGcid.uppercase(), bridgeAutoPaused = true)
         val accepted = sourceLock.withLock {
             if (_tasks.value.values.any { it.taskId == taskId ||
                     (it.account == account && it.parentId == parentId && it.fileName.equals(name, true)) }) false
@@ -798,6 +804,7 @@ class PikoUploadCoordinator(
         val restored = withCredentials.map { task ->
             when {
                 task.status == UploadStatus.COMPLETED -> task.copy(speedBytesPerSec = 0L)
+                task.status.isActive && task.expectedGcid != null -> task.copy(status = UploadStatus.PAUSED, processedBytes = 0L, speedBytesPerSec = 0L, bridgeAutoPaused = true)
                 task.status.isActive -> task.copy(status = UploadStatus.QUEUED, processedBytes = 0L, speedBytesPerSec = 0L)
                 else -> task.copy(processedBytes = 0L, speedBytesPerSec = 0L)
             }
@@ -817,6 +824,8 @@ class PikoUploadCoordinator(
         val gcid: String?,
         val uploadId: String?,
         val settledBytes: Long,
+        val bridgeAutoPaused: Boolean,
+        val bridgeSubmissionRequested: Boolean,
     )
 
     /**
@@ -834,6 +843,8 @@ class PikoUploadCoordinator(
                         gcid = task.gcid,
                         uploadId = task.session?.uploadId,
                         settledBytes = if (task.status.isActive) 0L else task.processedBytes,
+                        bridgeAutoPaused = task.bridgeAutoPaused,
+                        bridgeSubmissionRequested = task.bridgeSubmissionRequested,
                     )
                 }
             }
@@ -936,7 +947,7 @@ class PikoUploadCoordinator(
                         autoPaused = true
                         prevStage = it.status
                         prevSize = it.size
-                        it.copy(status = UploadStatus.PAUSED, processedBytes = syncedBytes, speedBytesPerSec = 0L)
+                        it.copy(status = UploadStatus.PAUSED, processedBytes = syncedBytes, speedBytesPerSec = 0L, bridgeAutoPaused = it.expectedGcid != null)
                     }
                     it.status == UploadStatus.PAUSED && it.queuedAtMs == initialQueuedAtMs && syncedBytes != it.processedBytes -> {
                         it.copy(processedBytes = syncedBytes, speedBytesPerSec = 0L)

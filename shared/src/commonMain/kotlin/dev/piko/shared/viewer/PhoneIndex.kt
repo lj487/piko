@@ -237,6 +237,7 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         context.requireClientPublisher(owner)
         // Review commands become durable only after the user confirms the draft.
         for (command in draft.pendingCommands) drive.sendEdit(context.gate(), command, repository)
+        if (readBase(owner).signature != checked.signature) throw CloudIndexConflict("云端索引已更新，请重新合并")
         lock.assertHeld()
         val hash = gcidOf(bytes)
         val id = context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }

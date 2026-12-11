@@ -378,8 +378,12 @@ class ViewerWork(
     }
 
     /** Apply every client's durable commands even when full library scans are disabled. */
-    suspend fun syncCloudEdits(owner: String) = turn.withLock {
+    private var lastCloudEditOwner = ""
+    private var lastCloudEditCheck: Long? = null
+
+    suspend fun syncCloudEdits(owner: String, force: Boolean = false) = turn.withLock {
         if (context.owner != owner || account != owner) return@withLock
+        if (!force && lastCloudEditOwner == owner && lastCloudEditCheck?.let { context.now() - it in 0 until 3_600_000L } == true) return@withLock
         repeat(4) { attempt ->
             try {
                 val base = phoneIndex.readBase(owner)
@@ -389,6 +393,11 @@ class ViewerWork(
                 val draft = cloudEditDraft(++indexSequence, owner, base, projected)
                 phoneIndex.publish(owner, draft, draft.catalogDigest)
                 reloadPublishedIndex(owner)
+                lastCloudEditOwner = owner
+                lastCloudEditCheck = context.now()
+                try { phoneIndex.cleanup(owner) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { context.note(e) }
                 return@withLock
             } catch (e: CloudIndexConflict) {
                 if (attempt == 3) throw e

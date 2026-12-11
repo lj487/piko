@@ -182,7 +182,7 @@ fun parsePeopleIndex(text: String): PeopleIndex? {
         edits = doneEdits(root["edits"]),
         files = (root["files"] as? JsonObject).orEmpty().mapNotNull { (id, value) -> indexedVideo(value)?.let { id to it } }.toMap(),
         ops = root["ops"].ids().toSet(),
-        cloudManaged = CLOUD_COMMANDS in root,
+        cloudManaged = (root[CLOUD_COMMANDS] as? JsonArray)?.isNotEmpty() == true,
     )
 }
 

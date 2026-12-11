@@ -160,6 +160,7 @@ private fun replayPeople(index: PeopleIndex, commands: List<PeopleEdit>): Replay
             put("a", a); put("b", dest); put("v", op.video); put("s", state)
             put("d", op.source.ifBlank { "legacy" })
             put("undoable", op.kind != EditKind.UNDO)
+            if (op.kind == EditKind.UNDO) put("u", op.undo)
         }
     }
     return Replay(rows.values.filter { it.videoIds.isNotEmpty() }, receipts)

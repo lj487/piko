@@ -162,7 +162,7 @@ private fun editOf(item: JsonObject): PeopleEdit? {
 }
 
 /** 索引里记着的一条：电脑已经读到。[from]、[to] 是当时的名字。 */
-class DoneEdit(val id: String, val at: Long, val kind: EditKind, val from: String, val to: String, val video: String, val state: State, val source: String = "", val reversible: Boolean = true) {
+class DoneEdit(val id: String, val at: Long, val kind: EditKind, val from: String, val to: String, val video: String, val state: State, val source: String = "", val reversible: Boolean = true, val undoTarget: String = "") {
     enum class State { OK, FAILED, UNDONE }
 
     val canUndo: Boolean get() = reversible && kind != EditKind.UNDO && state == State.OK
@@ -178,7 +178,7 @@ internal fun doneEdits(element: JsonElement?): List<DoneEdit>? = (element as? Js
         else -> DoneEdit.State.FAILED
     }
     val at = (item["t"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0
-    DoneEdit(item["i"].text(), at, kind, item["a"].text(), item["b"].text(), item["v"].text(), state, item["d"].text(), (item["undoable"] as? JsonPrimitive)?.content != "false")
+    DoneEdit(item["i"].text(), at, kind, item["a"].text(), item["b"].text(), item["v"].text(), state, item["d"].text(), (item["undoable"] as? JsonPrimitive)?.content != "false", item["u"].text())
 }
 
 /** 电脑还没读到的改动，先照着显示。撤回的要等电脑。索引里已经有的不再算。 */

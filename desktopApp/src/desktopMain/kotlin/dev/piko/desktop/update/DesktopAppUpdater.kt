@@ -1080,6 +1080,10 @@ class DesktopAppUpdater private constructor(
 
         /** Flatpak 里返回 null：更新由 flatpak 负责，应用自己也写不进 /app。 */
         fun create(): DesktopAppUpdater? {
+            if (System.getProperty("piko.jasna.standalone") == "true") {
+                PikoLog.i("Update", "Jasna standalone build: normal update channel disabled")
+                return null
+            }
             if (isLinux && LinuxDesktop.isFlatpak) return null
             // jpackage 启动器写进这两个属性；gradle run 时都没有
             val version = System.getProperty("jpackage.app-version")

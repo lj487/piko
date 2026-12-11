@@ -68,7 +68,7 @@ data class UploadTask(
     val expectedGcid: String? = null,
     val bridgeSubmissionRequested: Boolean = false,
     /** Only bridge-owned/system-paused tasks may be resumed by a renewed lease. */
-    val bridgeAutoPaused: Boolean = false,
+    val bridgeAutoPaused: Boolean? = null,
 ) {
     val progress: Float
         get() = if (size > 0) (processedBytes.toFloat() / size).coerceIn(0f, 1f) else 0f

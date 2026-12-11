@@ -42,6 +42,7 @@ import dev.piko.shared.i18n.tr
 import dev.piko.shared.viewer.FaceAngle
 import dev.piko.shared.viewer.FaceMatch
 import dev.piko.shared.viewer.FaceOption
+import dev.piko.shared.viewer.HeadShot
 import dev.piko.shared.viewer.Person
 import dev.piko.shared.viewer.ShotCheck
 import dev.piko.shared.viewer.ViewOnlyException
@@ -63,6 +64,7 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
     val choices by data.settings.flow.collectAsStateWithLifecycle()
     var round by remember(person.id) { mutableIntStateOf(0) }
     val options = remember(person.id) { mutableStateListOf<FaceOption>() }
+    val prepared = remember(person.id) { mutableStateListOf<HeadShot>() }
     var busy by remember(person.id) { mutableStateOf(true) }
     var problem by remember(person.id) { mutableStateOf<String?>(null) }
     var looked by remember(person.id) { mutableStateOf(0 to 0) }
@@ -73,7 +75,10 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
         problem = null
         looked = 0 to 0
         try {
-            work.faceOptions(
+            val count = if (round == 0) work.preparedHeads(person) { shot ->
+                withContext(Dispatchers.Main) { prepared += shot }
+            } else 0
+            if (count == 0 || round > 0) work.faceOptions(
                 person,
                 round,
                 onProgress = { done, total -> withContext(Dispatchers.Main) { looked = done to total } },
@@ -88,6 +93,7 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
         busy = false
     }
     val picked = remember(options.size, choices.faceMatch, choices.faceAngle) { pickFaces(options.toList(), choices.faceMatch, choices.faceAngle) }
+    val shown = remember(prepared.size, picked.shots) { prepared.toList() + picked.shots }
     val title = tr("给「${person.name}」换头像", "New portrait for “${person.name}”", "「${person.name}」の顔写真", "'${person.name}' 프로필 사진", "給「${person.name}」換頭像")
     PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
         val sheet = this
@@ -102,9 +108,11 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
                 }
             }
             val progress = if (busy && looked.second > 0) tr("（看了 ${looked.first}/${looked.second}）", " (${looked.first}/${looked.second} looked at)", "（${looked.first}/${looked.second}）", "(${looked.first}/${looked.second})", "（看了 ${looked.first}/${looked.second}）") else ""
+            if (prepared.isNotEmpty()) Note(tr("前 ${prepared.size} 张为云端预处理候选（仅质量合格，身份未核实），点选前请确认本人。再找一批可实时搜索。", "First ${prepared.size} are cloud-prepared quality candidates (identity not verified). Confirm before selecting; Find more searches live.", "先頭 ${prepared.size} 枚は画質のみ確認済みです。本人か確認してください。", "처음 ${prepared.size}장은 품질만 확인된 후보입니다. 본인인지 확인하세요.", "前 ${prepared.size} 張為雲端預處理候選（僅品質合格，身分未核實），請先確認本人。"))
             Note(
                 when {
                     problem != null -> problem.orEmpty()
+                    !busy && prepared.isNotEmpty() && picked.shots.isEmpty() -> tr("已读取预处理候选，无需重新抽帧", "Prepared candidates loaded without video extraction", "候補を読み込みました", "후보를 불러왔습니다", "已讀取預處理候選，無需重新擷取")
                     !busy && picked.shots.isEmpty() && options.isNotEmpty() -> tr(
                         "找到 ${options.size} 张脸，按现在的「像不像」「角度」没有合适的；放宽一点，或者再找一批",
                         "${options.size} faces found, none fit the current match and angle. Loosen them or find more",
@@ -143,7 +151,7 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 160.dp),
         ) {
-            items(picked.shots) { shot ->
+            items(shown) { shot ->
                 val picture = remember(shot) { runCatching { shot.bytes.decodeToImageBitmap() }.getOrNull() } ?: return@items
                 Image(
                     picture,
@@ -152,7 +160,7 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
                     modifier = Modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)).clickable {
                         sheet.hideThen {
                             data.useHead(person.id, shot) { failure ->
-                                onNotice(failure ?: tr("换好了，电脑一两分钟内读到", "Changed. The computer reads it within a minute or two", "変更しました。パソコンが1～2分で読み取ります", "바꿨습니다. 컴퓨터가 1~2분 안에 읽습니다", "換好了，電腦一兩分鐘內讀到"))
+                                onNotice(failure ?: tr("换好了，已提交云端修改", "Changed. Cloud edit submitted", "変更しました。パソコンが1～2分で読み取ります", "바꿨습니다. 컴퓨터가 1~2분 안에 읽습니다", "換好了，電腦一兩分鐘內讀到"))
                             }
                         }
                     },

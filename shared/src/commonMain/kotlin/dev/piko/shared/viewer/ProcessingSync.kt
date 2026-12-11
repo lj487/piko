@@ -24,12 +24,12 @@ internal data class ProcessingRecord(val kind: String, val key: String, val valu
     fun checked(): ProcessingRecord? {
         val normalized = when (kind) {
             "head" -> key.takeIf { personKey.matches(it) }
-            "face", "poster", "oshash" -> processedVideoKey(key)
+            "face", "poster", "oshash", CANDIDATE_KIND -> processedVideoKey(key)
             else -> null
         } ?: return null
         val good = when (kind) {
             "face" -> values.size <= 64 && values.all { personKey.matches(it) }
-            "poster", "head" -> values.size == 1 && processedVideoKey(values.single()) == values.single()
+            "poster", "head", CANDIDATE_KIND -> values.size == 1 && processedVideoKey(values.single()) == values.single()
             "oshash" -> values.size == 1 && osKey.matches(values.single())
             else -> false
         }
@@ -168,7 +168,8 @@ internal class ProcessingSync(private val context: WorkContext) {
             val existing = drive.listFiles(root).filter { it.isFolder && !it.trashed && it.name == PROCESSING_FOLDER }
             require(existing.size <= 1) { "duplicate processing directory" }
             val folder = existing.singleOrNull()?.id ?: PikPakImportCloud(drive, gate).mkdir(root, PROCESSING_FOLDER)
-            for (batch in pending.chunked(256)) {
+            // Isolate candidates so older readers can still read legacy batches.
+            for (batch in pending.groupBy { it.kind == CANDIDATE_KIND }.values.flatMap { it.chunked(256) }) {
                 if (context.owner != owner) return@withLock
                 val data = Json.encodeToString(ProcessingBatch.serializer(), ProcessingBatch(records = batch)).encodeToByteArray()
                 require(data.size <= PROCESSING_MAX)

@@ -43,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -1072,16 +1073,48 @@ class PikoUploadCoordinator(
             uploadStarted = TimeSource.Monotonic.markNow()
             update(taskId) { it.copy(status = UploadStatus.UPLOADING, session = session, processedBytes = 0L) }
             try {
-                withPartBuffer(session) {
-                    client.continueUpload(
-                        session,
-                        open = { offset ->
-                            ThrottledSource(sources.open(task.sourceUri, offset), limiter) { read ->
-                                transmittedBytes.update { it + read }
+                coroutineScope {
+                    val transfer = async {
+                        withPartBuffer(session) {
+                            client.continueUpload(
+                                session,
+                                open = { offset ->
+                                    ThrottledSource(sources.open(task.sourceUri, offset), limiter) { read ->
+                                        transmittedBytes.update { it + read }
+                                    }
+                                },
+                                onProgress = { progress.value = it },
+                            )
+                        }
+                    }
+                    // Bridge-managed tasks must not hold a worker indefinitely
+                    // while waiting for the last OSS part / completion response.
+                    // Cancellation preserves the durable upload session; never
+                    // abandon or create a second remote file on a timeout.
+                    val watchdog = if (task.expectedGcid != null) launch {
+                        var lastProgress = progress.value
+                        var lastTransmitted = transmittedBytes.value
+                        var lastActivity = TimeSource.Monotonic.markNow()
+                        while (transfer.isActive) {
+                            delay(15_000)
+                            val currentProgress = progress.value
+                            val currentTransmitted = transmittedBytes.value
+                            if (currentProgress != lastProgress || currentTransmitted != lastTransmitted) {
+                                lastProgress = currentProgress
+                                lastTransmitted = currentTransmitted
+                                lastActivity = TimeSource.Monotonic.markNow()
+                            } else if (lastActivity.elapsedNow() >= 10.minutes && transfer.isActive) {
+                                PikoLog.w(TAG, "Jasna upload stalled for 10 minutes; preserving session: task=$taskId, bytes=$currentProgress/${task.size}")
+                                transfer.cancel(CancellationException("Jasna upload inactivity timeout"))
+                                break
                             }
-                        },
-                        onProgress = { progress.value = it },
-                    )
+                        }
+                    } else null
+                    try {
+                        transfer.await()
+                    } finally {
+                        watchdog?.cancel()
+                    }
                 }
                 break
             } catch (e: PikPakException) {

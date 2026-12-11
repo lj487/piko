@@ -102,7 +102,7 @@ class ViewerData(
 
     /** 手动改的人物，等电脑读。 */
     val edits = PeopleEdits(kept, now) { edit ->
-        signedIn().sendEdit(ViewerMode.gate ?: throw ViewOnlyException(), edit)
+        signedIn().sendEdit(ViewerMode.gate ?: throw ViewOnlyException(), edit, repository())
     }
 
     init {

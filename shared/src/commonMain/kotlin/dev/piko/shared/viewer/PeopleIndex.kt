@@ -88,6 +88,7 @@ class PeopleIndex(
     val files: Map<String, IndexedVideo> = emptyMap(),
     /** 电脑上的程序会读哪几种改动；旧的索引没有这一项。 */
     val ops: Set<String> = emptySet(),
+    internal val cloudManaged: Boolean = false,
 ) {
     private val byId: Map<String, Person> by lazy { people.associateBy { it.id } }
     private val owners: Map<String, Person> by lazy {
@@ -134,7 +135,7 @@ class PeopleIndex(
         recent: List<String> = this.recent,
         subtitled: Set<String>? = this.subtitled,
         files: Map<String, IndexedVideo> = this.files,
-    ) = PeopleIndex(people, posters, updated, recent, subtitled, edits, files, ops)
+    ) = PeopleIndex(people, posters, updated, recent, subtitled, edits, files, ops, cloudManaged)
 
     /** 去掉 [gone] 这些视频；没有视频了的人也去掉。 */
     fun without(gone: Set<String>): PeopleIndex {
@@ -181,6 +182,7 @@ fun parsePeopleIndex(text: String): PeopleIndex? {
         edits = doneEdits(root["edits"]),
         files = (root["files"] as? JsonObject).orEmpty().mapNotNull { (id, value) -> indexedVideo(value)?.let { id to it } }.toMap(),
         ops = root["ops"].ids().toSet(),
+        cloudManaged = CLOUD_COMMANDS in root,
     )
 }
 

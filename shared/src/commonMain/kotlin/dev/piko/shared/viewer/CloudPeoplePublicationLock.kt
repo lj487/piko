@@ -54,7 +54,7 @@ internal class CloudPeoplePublicationLock(
     suspend fun release() = withContext(NonCancellable) {
         val mine = id ?: return@withContext
         try {
-            if (stillOwner() && claims().singleOrNull()?.let { it.id == mine && it.isFolder } == true && drive.listFiles(mine).isEmpty())
+            if (stillOwner() && claims().any { it.id == mine && it.isFolder } && drive.listFiles(mine).isEmpty())
                 gate.permittingIndexTrash(setOf(mine)) { drive.batchTrash(listOf(mine)) }
         } catch (e: Exception) {
             PikoLog.i("ViewerWork", "People publication lock release failed; lease will expire")

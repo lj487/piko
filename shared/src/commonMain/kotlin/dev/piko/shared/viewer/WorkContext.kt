@@ -39,12 +39,12 @@ internal class WorkContext(
     fun drive(): PikPakClient = client() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
     fun importCloud(account: String? = null): ImportCloud? =
         client()?.takeIf { account == null || it.account == account }?.let { PikPakImportCloud(it, gate()) }
-    fun reason(e: Exception): String = (e as? ImportProblem)?.message ?: (e as? ViewOnlyException)?.errorDescription ?: problemOf(e).label
+    fun reason(e: Exception): String = (e as? CloudIndexConflict)?.message ?: (e as? ImportProblem)?.message ?: (e as? ViewOnlyException)?.errorDescription ?: problemOf(e).label
 
     /** 说给人听，也记一笔。 */
     fun note(e: Exception) = onProblem(problemOf(e))
 
-    suspend fun send(edit: PeopleEdit) = drive().sendEdit(gate(), edit)
+    suspend fun send(edit: PeopleEdit) = drive().sendEdit(gate(), edit, repository())
     fun editId(): String = newEditId(now())
 
     /** 现取的下载链接，会过期。 */

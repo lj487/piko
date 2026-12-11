@@ -99,6 +99,10 @@ class PeopleStore(
             // 已经有索引时，不让“网盘里暂时没有”或“读不懂”把它换成文件夹
             val keep = loaded == null || (loaded.raw == null && before.index != null && !before.index.fromFolders)
             turn.withLock {
+                if (!keep && loaded.raw != null && loaded.index.cloudManaged) {
+                    grow = { it }
+                    displayOnly = { it }
+                }
                 states.value = if (keep) {
                     shown(before.plain, before.fileName, now(), problem = loaded?.problem)
                 } else {

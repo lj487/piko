@@ -1,6 +1,7 @@
 package dev.piko.shared.viewer
 
 import dev.piko.shared.data.PikoCacheStore
+import dev.piko.shared.data.PikoDriveRepository
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.createFolder
 import io.github.nihildigit.pikpak.listFiles
@@ -107,7 +108,7 @@ private val FOLDER_NAME = Regex("e1-[A-Za-z0-9_-]{8,240}")
 
 /** 编号：时间加随机，同一条改动重发还是这一个。 */
 fun newEditId(nowMillis: Long, random: Random = Random): String =
-    nowMillis.toString(36) + random.nextInt(36 * 36 * 36).toString(36).padStart(3, '0')
+    nowMillis.toString(36) + buildString { repeat(8) { append("0123456789abcdefghijklmnopqrstuvwxyz"[random.nextInt(36)]) } }
 
 /** 名字两头去空白、中间的空白并成一个；空的、太长的、有控制字符的为 null。 */
 fun cleanPersonName(name: String): String? = name.trim().replace(Regex("\\s+"), " ")
@@ -132,15 +133,19 @@ fun folderName(edit: PeopleEdit): String? =
 
 fun isEditFolderName(name: String): Boolean = FOLDER_NAME.matches(name)
 
+internal val CLOUD_EDIT_FILE = Regex("edit-([0-9a-z]{6,20})\\.json")
+internal const val CLOUD_EDIT_MAX = 64L * 1024
+
+internal fun parseCloudEditText(raw: String): PeopleEdit? = runCatching {
+    val item = Json.parseToJsonElement(raw) as? JsonObject ?: return null
+    val edit = editOf(item) ?: return null
+    if (!Regex("[0-9a-z]{6,20}").matches(edit.id) || edit.at <= 0) return null
+    if (edit.kind == EditKind.UNDO && edit.undo.isEmpty()) edit.copy(undo = edit.other, other = "") else edit
+}.getOrNull()
+
 internal fun parseCloudEditFolder(name: String): PeopleEdit? {
     if (!isEditFolderName(name)) return null
-    return runCatching {
-        val raw = UNPADDED.decode(name.removePrefix("e1-")).decodeToString()
-        val item = Json.parseToJsonElement(raw) as? JsonObject ?: return null
-        val edit = editOf(item) ?: return null
-        if (!Regex("[0-9a-z]{6,20}").matches(edit.id) || edit.at <= 0) return null
-        if (edit.kind == EditKind.UNDO && edit.undo.isEmpty()) edit.copy(undo = edit.other) else edit
-    }.getOrNull()
+    return runCatching { parseCloudEditText(UNPADDED.decode(name.removePrefix("e1-")).decodeToString()) }.getOrNull()
 }
 
 private fun JsonElement?.text(): String = (this as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
@@ -233,9 +238,10 @@ private fun List<Person>.without(video: String, person: String): List<Person> = 
  * 在 [CHANGES_FOLDER] 里建一个空文件夹，名字就是改动。文件夹不在、有重名都拒绝，什么也不建。
  * 闸门只在这一刻放行“在这个文件夹里建这个名字的文件夹”。
  */
-suspend fun PikPakClient.sendEdit(gate: ViewOnlyGate, edit: PeopleEdit) {
+suspend fun PikPakClient.sendEdit(gate: ViewOnlyGate, edit: PeopleEdit, repository: PikoDriveRepository? = null) {
     val outgoing = edit.copy(source = edit.source.ifEmpty { peopleIndexSource() })
-    val name = folderName(outgoing) ?: throw ViewOnlyException("没有改：名字太长")
+    val name = folderName(outgoing)
+    if (name == null && (outgoing.kind !in cloudKinds || repository == null)) throw ViewOnlyException("没有改：名字太长")
     suspend fun ensure(parent: String, wanted: String): String {
         val found = listFiles(parent).filter { !it.trashed && it.name == wanted }
         if (found.isEmpty()) {
@@ -252,6 +258,32 @@ suspend fun PikPakClient.sendEdit(gate: ViewOnlyGate, edit: PeopleEdit) {
     }
     val library = ensure("", LIBRARY_FOLDER)
     val changes = ensure(library, CHANGES_FOLDER)
+    if (name == null) {
+        val repo = checkNotNull(repository)
+        check(repo.currentAccount == account)
+        val fileName = "edit-${outgoing.id}.json"
+        val bytes = editJson(outgoing).toString().encodeToByteArray()
+        val hash = gcidOf(bytes)
+        suspend fun verify(): Boolean {
+            val found = listFiles(changes).filter { !it.trashed && it.name == fileName }
+            if (found.isEmpty()) return false
+            val row = found.singleOrNull()?.takeUnless { it.isFolder }
+                ?: throw ViewOnlyException("人物改动文件重名")
+            check(repo.currentAccount == account)
+            if (row.sizeBytes != bytes.size.toLong() || !repo.readBytes(row.id).getOrThrow().contentEquals(bytes))
+                throw ViewOnlyException("人物改动编号冲突")
+            return true
+        }
+        if (verify()) return
+        try {
+            gate.permittingEditCommand(changes, fileName, bytes.size.toLong(), hash) {
+                repo.uploadBytes(changes, fileName, bytes).getOrThrow()
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { if (!verify()) throw e }
+        if (!verify()) throw ViewOnlyException("人物改动上传后核验失败")
+        return
+    }
     if (listFiles(changes).any { !it.trashed && it.isFolder && it.name == name }) return
     gate.permittingFolder(changes, name) {
         try { createFolder(changes, name) }

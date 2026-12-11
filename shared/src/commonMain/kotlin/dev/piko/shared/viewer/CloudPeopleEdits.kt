@@ -1,6 +1,7 @@
 package dev.piko.shared.viewer
 
 import io.github.nihildigit.pikpak.PikPakClient
+import dev.piko.shared.data.PikoDriveRepository
 import io.github.nihildigit.pikpak.listFiles
 import kotlinx.serialization.json.*
 import dev.piko.shared.viewer.imports.ImportProblem
@@ -36,13 +37,27 @@ internal fun uneditedPeople(base: PhoneIndexBase): PeopleIndex? {
         ?: throw ImportProblem("人物修改基线损坏")
 }
 
-internal suspend fun PikPakClient.cloudPeopleCommands(library: String?): List<PeopleEdit> {
+internal suspend fun PikPakClient.cloudPeopleCommands(library: String?, repository: PikoDriveRepository): List<PeopleEdit> {
     if (library == null) return emptyList()
     val folders = listFiles(library).filter { !it.trashed && it.name == CHANGES_FOLDER }
     if (folders.isEmpty()) return emptyList()
     if (folders.size != 1 || !folders.single().isFolder) throw ImportProblem("网盘改动目录重名或类型冲突")
-    return listFiles(folders.single().id).filter { it.isFolder && !it.trashed }
-        .mapNotNull { parseCloudEditFolder(it.name) }.filter { it.kind in cloudKinds }
+    val listed = listFiles(folders.single().id).filter { !it.trashed }
+    val foldersOps = listed.filter { it.isFolder }.mapNotNull { parseCloudEditFolder(it.name) }.filter { it.kind in cloudKinds }
+    val filesOps = listed.filter { !it.isFolder && CLOUD_EDIT_FILE.matches(it.name) }.map { row ->
+        if (listed.count { it.name == row.name } != 1 || row.sizeBytes !in 1..CLOUD_EDIT_MAX)
+            throw ImportProblem("人物改动文件重名或大小异常")
+        check(repository.currentAccount == account)
+        val bytes = repository.readBytes(row.id).getOrThrow()
+        check(repository.currentAccount == account)
+        if (bytes.size.toLong() != row.sizeBytes || (row.hash.isNotBlank() && !gcidOf(bytes).equals(row.hash, true)))
+            throw ImportProblem("人物改动文件内容核验失败")
+        val op = parseCloudEditText(bytes.decodeToString()) ?: throw ImportProblem("人物改动文件无法读取")
+        if (op.kind !in cloudKinds || op.id != CLOUD_EDIT_FILE.matchEntire(row.name)?.groupValues?.get(1))
+            throw ImportProblem("人物改动文件编号异常")
+        op
+    }
+    return foldersOps + filesOps
 }
 
 /** Conflict policy: deterministic order by time and ID; duplicate IDs with different payloads

@@ -197,6 +197,12 @@ class ViewOnlyGate {
         return uploadPermit("index", parentId, name, size, hash, block)
     }
 
+    /** Long edit commands use the same cloud queue and a tightly scoped immutable JSON upload. */
+    internal suspend fun <T> permittingEditCommand(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && CLOUD_EDIT_FILE.matches(name) && size in 1..CLOUD_EDIT_MAX)
+        return uploadPermit("edit-command", parentId, name, size, hash, block)
+    }
+
     /** 共享处理记录：只放行内容寻址的小型 JSON 文件。目录由 ProcessingSync 核实。 */
     internal suspend fun <T> permittingProcessing(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
         require(parentId.isNotBlank() && processingFileName(hash) == name && processedVideoKey(hash) == hash && size in 1..PROCESSING_MAX.toLong())

@@ -278,7 +278,21 @@ class ViewerWork(
 
     // ---- 新视频进人物 ----
 
-    internal suspend fun scanCompleteTree(owner: String, generateIndex: Boolean = false, forceIndex: Boolean = false, report: (LibraryScanStage, Int?) -> Unit = { _, _ -> }): LibraryScanPhase = turn.withLock {
+    internal suspend fun scanCompleteTree(owner: String, generateIndex: Boolean = false, forceIndex: Boolean = false, report: (LibraryScanStage, Int?) -> Unit = { _, _ -> }): LibraryScanPhase {
+        repeat(3) { attempt ->
+            try { return scanCompleteTreeOnce(owner, generateIndex, forceIndex, report) }
+            catch (e: CloudIndexConflict) {
+                if (forceIndex || attempt == 2) {
+                    indexProgress.value = IndexProgress(context.reason(e))
+                    return LibraryScanPhase.FAILED
+                }
+                kotlinx.coroutines.delay((attempt + 1) * 1500L + kotlin.random.Random.nextLong(1000L))
+            }
+        }
+        return LibraryScanPhase.FAILED
+    }
+
+    private suspend fun scanCompleteTreeOnce(owner: String, generateIndex: Boolean, forceIndex: Boolean, report: (LibraryScanStage, Int?) -> Unit): LibraryScanPhase = turn.withLock {
         if (context.owner != owner || account != owner) return@withLock LibraryScanPhase.FAILED
         // A pending manual draft is never silently uploaded or replaced by an automatic scan.
         val building = generateIndex && (forceIndex || indexDraft == null)
@@ -330,7 +344,7 @@ class ViewerWork(
                         .mapTo(HashSet()) { (row, _) -> row.id },
                 )
                 val cloudBase = checkNotNull(base)
-                val projected = projectCloudPeople(cloudBase, current, context.drive().cloudPeopleCommands(cloudBase.folder))
+                val projected = projectCloudPeople(cloudBase, current, context.drive().cloudPeopleCommands(cloudBase.folder, context.repository()))
                 val shown = parsePeopleIndex(projected.toString()) ?: throw dev.piko.shared.viewer.imports.ImportProblem("人物索引投影失败")
                 val original = makePhoneIndexDraft(++indexSequence, owner, cloudBase, shown, indexCatalogDigest(view))
                 val draftRoot = cloudRoot(original.text)
@@ -353,6 +367,8 @@ class ViewerWork(
             if (context.owner == owner) LibraryScanPhase.COMPLETED else LibraryScanPhase.FAILED
         } catch (e: CancellationException) {
             throw e
+        } catch (e: CloudIndexConflict) {
+            throw e
         } catch (e: Exception) {
             if (building) indexProgress.value = IndexProgress(context.reason(e))
             LibraryScanPhase.FAILED
@@ -368,7 +384,7 @@ class ViewerWork(
             try {
                 val base = phoneIndex.readBase(owner)
                 val unedited = uneditedPeople(base) ?: return@withLock
-                val waiting = context.drive().cloudPeopleCommands(base.folder)
+                val waiting = context.drive().cloudPeopleCommands(base.folder, context.repository())
                 val projected = projectCloudPeople(base, unedited, waiting)
                 val draft = cloudEditDraft(++indexSequence, owner, base, projected)
                 phoneIndex.publish(owner, draft, draft.catalogDigest)
@@ -376,7 +392,7 @@ class ViewerWork(
                 return@withLock
             } catch (e: CloudIndexConflict) {
                 if (attempt == 3) throw e
-                kotlinx.coroutines.delay((attempt + 1) * 1500L)
+                kotlinx.coroutines.delay((attempt + 1) * 1500L + kotlin.random.Random.nextLong(1000L))
             }
         }
     }
@@ -407,7 +423,7 @@ class ViewerWork(
         if (owner != account || owner != context.owner) return@withLock
         val draft = indexDraft?.takeIf { it.preview.id == draftId } ?: return@withLock
         try {
-            val next = reviewPhoneIndexDraft(draft, ++indexSequence, conflictId, keepId)
+            val next = reviewPhoneIndexDraft(draft, ++indexSequence, conflictId, keepId, context.now() / 1000)
             indexDraft = next
             val message = if (next.preview.conflicts.isEmpty()) "审核完成，等待确认上传" else "剩余 ${next.preview.conflicts.size} 对人物待审核"
             indexProgress.value = IndexProgress(message, 4, preview = next.preview)
@@ -579,8 +595,10 @@ class ViewerWork(
             return dress(personNames.applyConfirmedDisplay(current.index.growing(current.videos)).present(view).recognised(recognised))
         }
         val rendered = render(index)
-        context.people.grow(local = { if (index.updated == "19700102-000000") rendered else it.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
-            if (plain === index) rendered else render(plain)
+        // An authoritative cloud projection must not be modified by a local-only growth pass:
+        // it could revive hidden or detached people. The next complete scan republishes its baseline.
+        context.people.grow(local = { plain -> if (plain.cloudManaged) plain else if (index.updated == "19700102-000000") rendered else plain.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
+            if (plain.cloudManaged) plain else if (plain === index) rendered else render(plain)
         }
         return rendered
     }

@@ -147,6 +147,7 @@ internal data class PhoneIndexDraft(
     val base: PhoneIndexBase,
     val catalogDigest: String,
     val text: String,
+    val pendingCommands: List<PeopleEdit> = emptyList(),
 )
 
 internal fun makePhoneIndexDraft(id: Long, owner: String, base: PhoneIndexBase, index: PeopleIndex, catalogDigest: String,
@@ -234,6 +235,9 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         if (finalBase.signature != checked.signature) throw CloudIndexConflict("云端索引刚刚更新，请重新生成")
         lock.assertHeld()
         context.requireClientPublisher(owner)
+        // Review commands become durable only after the user confirms the draft.
+        for (command in draft.pendingCommands) drive.sendEdit(context.gate(), command, repository)
+        lock.assertHeld()
         val hash = gcidOf(bytes)
         val id = context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }
         if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)

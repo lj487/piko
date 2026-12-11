@@ -55,7 +55,7 @@ data class ViewerChoices(
 
 /** 默认清晰度可以选的。 */
 val QUALITIES = listOf(0, 1080, 720, 480)
-val LIBRARY_SCAN_HOURS = listOf(0, 6, 12, 24, 48)
+val LIBRARY_SCAN_HOURS = listOf(0, 1, 6, 12, 24, 48)
 
 /** 存在应用私有目录的一个文件里，不上传、不同步。按账号分开。 */
 class ViewerSettings(private val store: PikoCacheStore, private val scope: CoroutineScope) {

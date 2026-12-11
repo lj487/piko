@@ -11,6 +11,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -106,6 +108,22 @@ class ViewerData(
     init {
         // 改网盘放开到哪一步，跟着这个账号的设置走
         scope.launch { settings.flow.collect { ViewerMode.gate?.writes = it.writes } }
+        // Running clients can publish hourly even without a platform wake callback.
+        // Auto publishing is opt-in until durable multi-writer replay is available.
+        if (work != null) scope.launch(Dispatchers.Default) {
+            while (isActive) {
+                delay(60_000L)
+                val owner = client()?.account ?: continue
+                try {
+                    open(owner)
+                    if (client()?.account == owner && settings.flow.value.autoPeopleIndex) {
+                        ViewerBusy.holding { scanLibrary(manual = false) }
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { failed(e) }
+                delay(59 * 60_000L)
+            }
+        }
     }
 
     private fun signedIn(): PikPakClient = client() ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
@@ -188,7 +206,7 @@ class ViewerData(
         open(owner)
         if (client()?.account != owner) return
         val buildIndex = generate || settings.flow.value.autoPeopleIndex
-        scan.run(owner, settings.flow.value.libraryScanHours, manual, writeIndex = buildIndex) {
+        scan.run(owner, if (settings.flow.value.autoPeopleIndex) 1 else settings.flow.value.libraryScanHours, manual, writeIndex = buildIndex) {
             val driveRepository = repository()
             people.open(owner, force = true) { known ->
                 if (driveRepository.currentAccount != owner) error("Scan account changed")
@@ -260,7 +278,7 @@ class ViewerData(
         people.open(account)
         val work = work ?: return@holding false
         work.imports.tick()
-        if (settings.flow.value.libraryScanHours > 0) scanLibrary(manual = false) else work.refresh()
+        if (settings.flow.value.autoPeopleIndex || settings.flow.value.libraryScanHours > 0) scanLibrary(manual = false) else work.refresh()
         true
     }
 
@@ -270,7 +288,7 @@ class ViewerData(
         open(account)
         people.open(account)
         val work = work ?: return@holding false
-        if (settings.flow.value.libraryScanHours > 0) scanLibrary(manual = false) else work.refresh()
+        if (settings.flow.value.autoPeopleIndex || settings.flow.value.libraryScanHours > 0) scanLibrary(manual = false) else work.refresh()
         work.pictures.make()
         work.faces.recognise()
         people.loadCovers()
@@ -359,6 +377,7 @@ class ViewerData(
                 person = person, into = into, name = name, video = video, undo = undo,
                 from = index?.person(person)?.name.orEmpty(),
                 to = name.ifEmpty { index?.person(into)?.name.orEmpty() },
+                source = peopleIndexSource(),
             ),
         )
         people.edited(edits.pending.value)

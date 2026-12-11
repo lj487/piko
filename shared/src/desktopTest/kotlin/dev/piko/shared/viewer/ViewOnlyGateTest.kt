@@ -50,6 +50,18 @@ class ViewOnlyGateTest {
     ) = allows(method, protocol, host, path, hasQuery, body)
 
     @Test
+    fun `retention permission only allows verified index ids`() = runBlocking {
+        val gate = ViewOnlyGate()
+        val path = "/drive/v1/files:batchTrash"
+        gate.permittingIndexTrash(setOf("old-index")) {
+            assertTrue(gate.ask("POST", drive, path, """{"ids":["old-index"]}"""))
+            assertFalse(gate.ask("POST", drive, path, """{"ids":["old-index","video"]}"""))
+            assertFalse(gate.ask("POST", drive, "/drive/v1/files:batchDelete", """{"ids":["old-index"]}"""))
+        }
+        assertFalse(gate.ask("POST", drive, path, """{"ids":["old-index"]}"""))
+    }
+
+    @Test
     fun `reading and signing in go through`() {
         val gate = ViewOnlyGate()
         for (path in listOf(

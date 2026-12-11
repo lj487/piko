@@ -115,6 +115,18 @@ class ViewOnlyGate {
         }, block)
     }
 
+    /** Narrow permission for retention cleanup of pre-verified index IDs only. */
+    internal suspend fun <T> permittingIndexTrash(ids: Set<String>, block: suspend () -> T): T {
+        require(ids.isNotEmpty() && ids.none { it.isBlank() })
+        return permitting("index-trash", { request ->
+            val body = request.json
+            val requested = (body?.get("ids") as? JsonArray)?.mapNotNull { it.text() }
+            request.drive(POST, "/drive/v1/files:batchTrash") && body?.keys == setOf("ids") &&
+                !requested.isNullOrEmpty() && requested.size == (body["ids"] as JsonArray).size &&
+                requested.distinct().size == requested.size && requested.all { it in ids }
+        }, { request -> request.where(POST, "/drive/v1/files:batchTrash") + "ids" }, block)
+    }
+
     /** [block] 里只许在 [parentId] 里建名叫 [name] 的文件夹。[name] 只能是一条改动。 */
     suspend fun <T> permittingFolder(parentId: String, name: String, block: suspend () -> T): T {
         require(parentId.isNotBlank() && isEditFolderName(name))

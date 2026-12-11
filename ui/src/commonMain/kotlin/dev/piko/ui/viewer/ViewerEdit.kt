@@ -439,10 +439,10 @@ private fun EditLog(data: ViewerData, index: PeopleIndex, onDismiss: () -> Unit,
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp).padding(vertical = 8.dp)) {
             items(waiting, key = { it.id }) { edit ->
-                PickRow(Icons.Outlined.History, describe(edit), tr("等电脑读", "Waiting", "待機中", "대기 중", "等電腦讀")) {}
+                PickRow(Icons.Outlined.History, describe(edit), "${tr("待同步", "Waiting", "待機中", "대기 중", "待同步")} · ${editOrigin(edit.source, edit.at)}") {}
             }
             items(done.filter { it.kind != EditKind.UNDO && it.id !in waiting.map { w -> w.id } }, key = { "done-${it.id}" }) { edit ->
-                PickRow(Icons.Outlined.Edit, describe(edit), edit.state.label) { if (edit.canUndo) sheet.hideThen { onUndo(edit) } }
+                PickRow(Icons.Outlined.Edit, describe(edit), "${edit.state.label} · ${editOrigin(edit.source, edit.at)}") { if (edit.canUndo) sheet.hideThen { onUndo(edit) } }
             }
         }
     }
@@ -454,6 +454,9 @@ private val DoneEdit.State.label: String
         DoneEdit.State.FAILED -> tr("没对上", "No match", "該当なし", "일치 없음", "沒對上")
         DoneEdit.State.UNDONE -> tr("已撤回", "Undone", "取り消し済み", "되돌림", "已撤回")
     }
+
+private fun editOrigin(source: String, seconds: Long): String =
+    "${source.ifBlank { "legacy" }} · ${runCatching { kotlin.time.Instant.fromEpochMilliseconds(seconds * 1000).toString() }.getOrDefault("—")}"
 
 private fun describe(edit: DoneEdit): String = describe(edit.kind, edit.from, edit.to)
 

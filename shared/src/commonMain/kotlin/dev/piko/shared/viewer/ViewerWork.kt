@@ -335,6 +335,7 @@ class ViewerWork(
                     indexProgress.value = IndexProgress(result, 5)
                 }
             }
+            if (!forceIndex && generateIndex && context.owner == owner) phoneIndex.cleanup(owner)
             if (context.owner == owner) LibraryScanPhase.COMPLETED else LibraryScanPhase.FAILED
         } catch (e: CancellationException) {
             throw e

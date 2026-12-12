@@ -1,0 +1,24 @@
+name: Unified metadata and edit contract
+on:
+  push:
+    branches: ['feature/javdb-hub-takeover-20261212']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shared:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: NihilDigit/pikpak-kotlin
+          path: pikpak-kotlin
+      - run: echo "pikpak.sdk.dir=pikpak-kotlin" >> local.properties
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v5
+      - run: ./gradlew :shared:desktopTest --tests '*JavdbPageTest*' --tests '*UnifiedMetadataTest*' --tests '*CloudPeopleEditsTest*' --no-daemon --stacktrace

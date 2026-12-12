@@ -108,6 +108,7 @@ class ViewerWork(
     private val context = WorkContext(kept, scope, client, repository, people, now, web, tools, catalog, onProblem)
     val avbase = Avbase(cache, web, now)
     private val metadata = CloudMetadata(context)
+    private val javdb = JavdbLookup(cache, web, now)
     val tpdb = Tpdb(web) { secrets?.read(TPDB_KEY) }
     val copies = DuplicateWork(context) { moved ->
         onMoved(moved)
@@ -332,6 +333,7 @@ class ViewerWork(
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
             }
             if (building) indexProgress.value = IndexProgress("正在核对人物分类资料", 3, running = true)
+            if (rules != null && context.owner == owner && lookupJavdb(view, rules)) generated = show(index, view, rules)
             if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules) + unknownCodes(fresh, rules))) {
                 if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
                 generated = show(index, view, rules)
@@ -387,6 +389,12 @@ class ViewerWork(
         if (!force && lastCloudEditOwner == owner && lastCloudEditCheck?.let { context.now() - it in 0 until 3_600_000L } == true) return@withLock
         repeat(4) { attempt ->
             try {
+                if (!context.clientIsPublisher(owner)) {
+                    reloadPublishedIndex(owner)
+                    lastCloudEditOwner = owner
+                    lastCloudEditCheck = context.now()
+                    return@withLock
+                }
                 val base = phoneIndex.readBase(owner)
                 val unedited = uneditedPeople(base) ?: return@withLock
                 val waiting = context.drive().cloudPeopleCommands(base.folder, context.repository(), cloudCommands(base.raw).mapTo(HashSet()) { it.id })
@@ -481,6 +489,7 @@ class ViewerWork(
                 val unknown = unknownCodes(fresh, rules).filter { avbase.known(it) == null }
                 val legacy = fresh.asSequence().filter { it.path.startsWith("/日本番号/") }
                     .mapNotNull { rules.javName(stemOf(it.row.name))?.code }.distinct().toList().filter { avbase.needsIdentity(it) }
+                learned = lookupJavdb(view, rules) || learned
                 learned = lookUpAvbase(repairCodes(view, rules) + unknown + legacy) || learned
             }
             if (owner != context.owner) return
@@ -523,6 +532,9 @@ class ViewerWork(
         }
         return verified
     }
+
+    private suspend fun lookupJavdb(view: CatalogView, rules: ImportRules): Boolean =
+        javdb.lookup(context.infoIn(view, rules).values.mapNotNull { it?.code }.distinct())
 
     private suspend fun lookUpAvbase(codes: List<String>): Boolean {
         var found = false
@@ -583,7 +595,7 @@ class ViewerWork(
         val identified = mutableMapOf<String, List<AvbaseActor>>()
         val titleInfo = if (rules != null) context.infoIn(view, rules) else emptyMap()
         if (rules != null) {
-            val evidence = metadata.read()
+            val evidence = mergeOnlineEvidence(metadata.read(), javdb.evidence())
             for (code in titleInfo.values.mapNotNull { it?.code }.distinct()) {
                 weightedWork(code, avbase.known(code), evidence)?.takeIf { it.found }?.let { work ->
                     codes[code] = work.actors

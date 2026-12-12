@@ -49,6 +49,28 @@ class CloudPeopleEditsTest {
         assertEquals("A", r.person("p1")!!.name)
         assertFalse(r.edits!!.single().canUndo)
     }
+    @Test fun newScanCannotReviveHiddenPeople() {
+        val hide = PeopleEdit("edit011", 1, EditKind.HIDE, person="p1")
+        val first = project(base(), hide)
+        val source = base(first.toString())
+        val plain = uneditedPeople(source)!!
+        val expanded = plain.changed(people = plain.people.map {
+            if (it.id == "p1") it.changed(videoIds = it.videoIds + "v3") else it
+        }, files = plain.files + ("v3" to IndexedVideo("new", 10, "", "h3")))
+        val next = projectCloudPeople(source, expanded, emptyList())
+        assertNull(result(next).person("p1"))
+        val undo = PeopleEdit("edit012", 2, EditKind.UNDO, undo="edit011")
+        val restored = result(project(base(next.toString()), undo))
+        assertEquals(listOf("v1", "v3"), restored.person("p1")!!.videoIds)
+        assertEquals("edit011", restored.edits!!.first { it.id == "edit012" }.undoTarget)
+    }
+
+    @Test fun longNamesUseLosslessJsonCommand() {
+        val edit = PeopleEdit("edit013", 123, EditKind.NAME, person="p1", name="长".repeat(60), source="windows")
+        assertNull(folderName(edit))
+        assertEquals(edit, parseCloudEditText(editJson(edit).toString()))
+    }
+
     @Test fun queueFolderRoundTripsOrigin() {
         val edit = PeopleEdit("edit010", 123, EditKind.NAME, person="p1",name="New",source="ios")
         assertEquals(edit, parseCloudEditFolder(folderName(edit)!!))

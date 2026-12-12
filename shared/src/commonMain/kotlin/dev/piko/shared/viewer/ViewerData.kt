@@ -102,7 +102,7 @@ class ViewerData(
 
     /** 手动改的人物，等电脑读。 */
     val edits = PeopleEdits(kept, now) { edit ->
-        signedIn().sendEdit(ViewerMode.gate ?: throw ViewOnlyException(), edit)
+        signedIn().sendEdit(ViewerMode.gate ?: throw ViewOnlyException(), edit, repository())
     }
 
     init {
@@ -252,6 +252,11 @@ class ViewerData(
         workedAt = now()
         busy = scope.launch(Dispatchers.Default) {
             ViewerBusy.holding {
+                if (force) {
+                    try { client()?.account?.let { work.syncCloudEdits(it, force = true) } }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { failed(e) }
+                }
                 work.refresh()
                 people.loadCovers()
                 work.imports.tick()
@@ -281,7 +286,9 @@ class ViewerData(
         people.open(account)
         val work = work ?: return@holding false
         work.imports.tick()
-        work.syncCloudEdits(account)
+        try { work.syncCloudEdits(account) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failed(e) }
         if (settings.flow.value.autoPeopleIndex || settings.flow.value.libraryScanHours > 0) scanLibrary(manual = false) else work.refresh()
         true
     }
@@ -292,7 +299,9 @@ class ViewerData(
         open(account)
         people.open(account)
         val work = work ?: return@holding false
-        work.syncCloudEdits(account)
+        try { work.syncCloudEdits(account) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failed(e) }
         if (settings.flow.value.autoPeopleIndex || settings.flow.value.libraryScanHours > 0) scanLibrary(manual = false) else work.refresh()
         work.pictures.make()
         work.faces.recognise()

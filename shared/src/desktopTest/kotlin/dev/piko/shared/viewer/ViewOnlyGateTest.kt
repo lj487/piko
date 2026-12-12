@@ -578,29 +578,26 @@ class ViewOnlyGateTest {
     private val edit = PeopleEdit("edit0001", 1_800_000_000, EditKind.NAME, person = "p1", name = "新名字")
 
     @Test
-    fun `an edit is one empty folder in the changes folder and nothing else`() = runBlocking {
+    fun `edits without upload repository cannot fall back to folder writes`() = runBlocking {
         val cloud = Cloud(library + folder("lib", "_片库") + folder("changes", "改动", "lib"))
-        runCatching { cloud.client.sendEdit(cloud.gate, edit) }                     // 假云盘不回文件夹的 id，发出去就够了
-        assertEquals(1, cloud.writes.size)
-        assertTrue(cloud.writes.single().startsWith("POST /drive/v1/files {"), cloud.writes.single())
-        assertTrue("\"parent_id\":\"changes\"" in cloud.writes.single() && "\"name\":\"${folderName(edit)}\"" in cloud.writes.single())
+        assertFailsWith<ViewOnlyException> { cloud.client.sendEdit(cloud.gate, edit) }
+        assertFailsWith<ViewOnlyException> { cloud.client.sendEdit(cloud.gate, edit.copy(name = "长".repeat(60))) }
+        assertEquals(emptyList(), cloud.writes.toList())
         assertFailsWith<ViewOnlyException> { cloud.client.createFolder("changes", "e1-abcdefgh") }
         cloud.client.close()
     }
 
     @Test
-    fun `no edit without exactly one changes folder, or with a name that does not fit`() = runBlocking {
-        for (files in listOf(library, library + folder("lib", "_片库"), library + folder("lib", "_片库") + folder("lib2", "_片库") + folder("changes", "改动", "lib"),
-            library + folder("lib", "_片库") + folder("c1", "改动", "lib") + folder("c2", "改动", "lib"))) {
-            val cloud = Cloud(files)
-            assertFailsWith<ViewOnlyException> { cloud.client.sendEdit(cloud.gate, edit) }
-            assertEquals(emptyList(), cloud.writes.toList())
-            cloud.client.close()
-        }
-        val cloud = Cloud(library + folder("lib", "_片库") + folder("changes", "改动", "lib"))
-        assertFailsWith<ViewOnlyException> { cloud.client.sendEdit(cloud.gate, edit.copy(name = "长".repeat(60))) }
-        assertEquals(emptyList(), cloud.writes.toList())
-        cloud.client.close()
+    fun `upload coordination election ignores completed and expired claims`() {
+        fun claim(id: String, time: String, type: String = "claim") =
+            FileStat(kind = "drive#file", id = "$type-$id", name = "people-publish-$type-$id.json", createdTime = time, size = "50")
+        val now = kotlin.time.Instant.parse("2026-12-12T01:05:00Z").toEpochMilliseconds()
+        val first = claim("claim001", "2026-12-12T01:00:00Z")
+        val second = claim("claim002", "2026-12-12T01:00:01Z")
+        val expired = claim("claim003", "2026-12-12T00:00:00Z")
+        assertEquals("claim001", activePublicationWinner(listOf(second, first, expired), now))
+        val done = claim("claim001", "2026-12-12T01:01:00Z", "done")
+        assertEquals("claim002", activePublicationWinner(listOf(first, second, expired, done), now))
     }
 
     @Test

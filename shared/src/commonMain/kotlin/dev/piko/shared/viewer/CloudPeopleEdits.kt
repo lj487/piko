@@ -1,6 +1,7 @@
 package dev.piko.shared.viewer
 
 import io.github.nihildigit.pikpak.PikPakClient
+import dev.piko.shared.data.PikoDriveRepository
 import io.github.nihildigit.pikpak.listFiles
 import kotlinx.serialization.json.*
 import dev.piko.shared.viewer.imports.ImportProblem
@@ -10,7 +11,7 @@ import dev.piko.shared.viewer.imports.ImportProblem
 internal const val CLOUD_COMMANDS = "cloudEditCommands"
 internal const val CLOUD_BASE = "cloudEditBasePeople"
 internal const val CLOUD_LEGACY = "cloudLegacyEdits"
-internal val cloudKinds = setOf(EditKind.NAME, EditKind.JOIN, EditKind.PUT, EditKind.TAKE, EditKind.HIDE, EditKind.UNDO)
+internal val cloudKinds = setOf(EditKind.NAME, EditKind.JOIN, EditKind.PUT, EditKind.TAKE, EditKind.HIDE, EditKind.UNDO, EditKind.LOOK)
 
 internal fun cloudRoot(raw: String?): JsonObject = raw?.let {
     Json.parseToJsonElement(it.trimStart('\uFEFF')) as? JsonObject ?: throw ImportProblem("云端人物索引格式错误")
@@ -36,13 +37,51 @@ internal fun uneditedPeople(base: PhoneIndexBase): PeopleIndex? {
         ?: throw ImportProblem("人物修改基线损坏")
 }
 
-internal suspend fun PikPakClient.cloudPeopleCommands(library: String?): List<PeopleEdit> {
+internal suspend fun PikPakClient.cloudPeopleCommands(library: String?, repository: PikoDriveRepository, verifiedIds: Set<String> = emptySet()): List<PeopleEdit> {
     if (library == null) return emptyList()
-    val folders = listFiles(library).filter { !it.trashed && it.name == CHANGES_FOLDER }
-    if (folders.isEmpty()) return emptyList()
-    if (folders.size != 1 || !folders.single().isFolder) throw ImportProblem("网盘改动目录重名或类型冲突")
-    return listFiles(folders.single().id).filter { it.isFolder && !it.trashed }
-        .mapNotNull { parseCloudEditFolder(it.name) }.filter { it.kind in cloudKinds }
+    val root = listFiles(library).filter { !it.trashed }
+    val folders = root.filter { it.name == CHANGES_FOLDER }
+    if (folders.size > 1 || folders.any { !it.isFolder }) throw ImportProblem("网盘改动目录重名或类型冲突")
+    val legacy = folders.singleOrNull()?.let { listFiles(it.id).filter { row -> !row.trashed } }.orEmpty()
+    val foldersOps = legacy.filter { it.isFolder }.mapNotNull { parseCloudEditFolder(it.name) }.filter { it.kind in cloudKinds }
+    // A retry or migration may have the same command in both locations. Read every copy
+    // and let combinedCloudCommands reject differing payloads for the same ID.
+    val filesOps = (root + legacy).filter { !it.isFolder && CLOUD_EDIT_FILE.matches(it.name) }.map { row ->
+        if (row.sizeBytes !in 1..CLOUD_EDIT_MAX)
+            throw ImportProblem("人物改动文件重名或大小异常")
+        check(repository.currentAccount == account)
+        val bytes = repository.readBytes(row.id).getOrThrow()
+        check(repository.currentAccount == account)
+        if (bytes.size.toLong() != row.sizeBytes || (row.hash.isNotBlank() && !gcidOf(bytes).equals(row.hash, true)))
+            throw ImportProblem("人物改动文件内容核验失败")
+        val op = parseCloudEditText(bytes.decodeToString()) ?: throw ImportProblem("人物改动文件无法读取")
+        if (op.id != CLOUD_EDIT_FILE.matchEntire(row.name)?.groupValues?.get(1))
+            throw ImportProblem("人物改动文件编号异常")
+        op
+    }
+    val commands = foldersOps + filesOps.filter { it.kind in cloudKinds }
+    val looks = commands.filter { it.kind == EditKind.LOOK && it.id !in verifiedIds }
+    if (looks.isNotEmpty()) {
+        val cover = root.filter { it.name == COVERS_FOLDER }.singleOrNull()?.takeIf { it.isFolder }
+            ?: throw ImportProblem("头像目录不存在或重名")
+        val head = listFiles(cover.id).filter { !it.trashed && it.name == HEADS_FOLDER }.singleOrNull()?.takeIf { it.isFolder }
+            ?: throw ImportProblem("头像目录不存在或重名")
+        val images = listFiles(head.id).filter { !it.trashed }
+        for (op in looks) {
+            if (!Regex("p[0-9a-f]{16}").matches(op.person) || processedVideoKey(op.video) != op.video)
+                throw ImportProblem("头像修改参数无效")
+            val names = setOf("${op.person}-${op.video.take(8).lowercase()}.jpg", "${op.person}.jpg")
+            val matches = images.filter { it.name in names && !it.isFolder && it.hash.equals(op.video, true) }
+            val image = matches.singleOrNull() ?: throw ImportProblem("头像修改图片不存在或重名")
+            if (image.sizeBytes !in 2_000L..2_000_000L) throw ImportProblem("头像图片大小异常")
+            check(repository.currentAccount == account)
+            val bytes = repository.readBytes(image.id).getOrThrow()
+            check(repository.currentAccount == account)
+            if (bytes.size.toLong() != image.sizeBytes || gcidOf(bytes) != op.video || !jpegSignature(bytes))
+                throw ImportProblem("头像图片核验失败")
+        }
+    }
+    return commands
 }
 
 /** Conflict policy: deterministic order by time and ID; duplicate IDs with different payloads
@@ -120,6 +159,11 @@ private fun replayPeople(index: PeopleIndex, commands: List<PeopleEdit>): Replay
                 }
                 EditKind.JOIN -> if (who == null || rows[into] == null || from == into) false else { merge(from, into); true }
                 EditKind.HIDE -> if (who == null) false else { rows.remove(from); true }
+                EditKind.LOOK -> if (who == null || processedVideoKey(op.video) != op.video) false else {
+                    rows[from] = who.changed(avatarHash = op.video)
+                    dest = who.name
+                    true
+                }
                 EditKind.TAKE -> take(from, op.video)
                 EditKind.PUT -> {
                     val name = cleanPersonName(op.name)
@@ -145,6 +189,7 @@ private fun replayPeople(index: PeopleIndex, commands: List<PeopleEdit>): Replay
             put("a", a); put("b", dest); put("v", op.video); put("s", state)
             put("d", op.source.ifBlank { "legacy" })
             put("undoable", op.kind != EditKind.UNDO)
+            if (op.kind == EditKind.UNDO) put("u", op.undo)
         }
     }
     return Replay(rows.values.filter { it.videoIds.isNotEmpty() }, receipts)

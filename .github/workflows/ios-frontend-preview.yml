@@ -1,0 +1,39 @@
+name: iOS Frontend Preview
+
+on:
+  pull_request:
+    branches: [migration/ipa-fast-build]
+    paths:
+      - 'ui*/**'
+      - '.github/workflows/ios-frontend-preview.yml'
+      - '.github/workflows/ipa-fast.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  action-layout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Verify compact menu does not lose actions
+        uses: ./.github/actions/run-gradle
+        with:
+          command: ./gradlew :ui-core:desktopTest --tests '*ActionLayoutTest*' -Ppiko.enableAndroid=false --no-daemon --stacktrace
+  simulator:
+    uses: ./.github/workflows/ios-native.yml
+  ipa:
+    needs: [action-layout, simulator]
+    uses: ./.github/workflows/ipa-fast.yml
+    with:
+      version: '1.2.0'
+      version-code: '12001'
+      configuration: Debug
+      publish: false

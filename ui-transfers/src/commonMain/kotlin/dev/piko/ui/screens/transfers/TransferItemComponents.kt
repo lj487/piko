@@ -623,6 +623,7 @@ internal fun TransferTaskDetailsPane(
                     tier = action.tier,
                     shortLabel = action.shortLabel,
                     pending = action.pending,
+                    role = action.role,
                 )
             },
         if (LocalPointerSource.current.isTouchLike && !checkboxActive) ({ onCloseDetails(); onEnterSelection(current.key) }) else null,

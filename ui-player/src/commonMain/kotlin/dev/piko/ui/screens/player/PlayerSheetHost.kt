@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.piko.shared.i18n.tr
+import dev.piko.ui.components.LocalCompactIosActions
 import dev.piko.ui.components.connectedToggleShapes
 import dev.piko.ui.components.wheelStaysInSheet
 import dev.piko.ui.i18n.stringResource
@@ -129,7 +130,28 @@ internal fun PlayerSheetHost(
             val height = if (fixedHeight) Modifier.fillMaxHeight(EPISODE_SHEET_HEIGHT_FRACTION) else Modifier
             Column(height.wheelStaysInSheet()) {
                 val parentSheet = sheet.parentSheet()
-                if (parentSheet != null) {
+                val compact = LocalCompactIosActions.current
+                if (compact) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (parentSheet != null) {
+                            IconButton(onClick = { onSelectTab(parentSheet) }, shapes = IconButtonDefaults.shapes()) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("返回", "Back", "戻る", "뒤로", "返回"))
+                            }
+                        }
+                        Text(sheet.sheetTitle(), style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        IconButton(onClick = onDismiss, shapes = IconButtonDefaults.shapes()) {
+                            Icon(Icons.Filled.Close, contentDescription = tr("关闭面板", "Close panel", "パネルを閉じる", "패널 닫기", "關閉面板"))
+                        }
+                    }
+                    if (parentSheet == null && availableTabs.size > 1 && sheet in availableTabs) {
+                        PlayerSheetTabStrip(tabs = availableTabs, selected = sheet, onSelect = onSelectTab,
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+                    }
+                } else if (parentSheet != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 24.dp, bottom = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,

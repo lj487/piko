@@ -32,7 +32,12 @@ class DownloadAttemptGenerationTest {
     private val blockSize = 256 * 1024
 
     @Test
-    fun pauseThenImmediateResumeNeverLetsCancelledPredecessorOverwriteNewAttempt() = smoke { scope ->
+    fun pauseThenImmediateResumeNeverLetsCancelledPredecessorOverwriteNewAttempt() = runPauseResumeRegression(false)
+
+    @Test
+    fun repeatedPauseResumeKeepsOriginalCleanupBarrier() = runPauseResumeRegression(true)
+
+    private fun runPauseResumeRegression(repeatPause: Boolean) = smoke { scope ->
         val payload = ByteArray(blockSize * 2) { ((it * 7 + 1) % 251).toByte() }
         val attempt1InCdn = CompletableDeferred<Unit>()
         val holdAttempt1Cdn = CompletableDeferred<Unit>()
@@ -85,19 +90,30 @@ class DownloadAttemptGenerationTest {
             coordinator.startDownload("f1")
             assertTrue(coordinator.tasks.value["f1"]?.status in setOf(DownloadStatus.PENDING, DownloadStatus.DOWNLOADING),
                 "Resume must synchronously leave PAUSED")
-            // Subscribe after the synchronous resume transition; never record the pre-resume replay.
-            val observer = scope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
-                coordinator.tasks.collect { map ->
-                    map["f1"]?.status?.let { statusesAfterResume.add(it) }
-                }
-            }
-
             // Attempt 2 must be claimed and active even while attempt 1 is still parked in catch(CancellationException).
             awaitUntil("second attempt claimed DOWNLOADING while predecessor is still exiting") {
                 coordinator.tasks.value["f1"]?.status == DownloadStatus.DOWNLOADING &&
                     coordinator.taskExecutor.isJobActive("f1")
             }
 
+            if (repeatPause) {
+                // Attempt 2 is waiting on attempt 1; cancel it and claim attempt 3.
+                coordinator.pauseDownload("f1")
+                assertEquals(DownloadStatus.PAUSED, coordinator.tasks.value["f1"]?.status)
+                coordinator.startDownload("f1")
+                awaitUntil("third attempt claimed while original predecessor is still exiting") {
+                    coordinator.tasks.value["f1"]?.status == DownloadStatus.DOWNLOADING &&
+                        coordinator.taskExecutor.isJobActive("f1")
+                }
+                assertEquals(1, cdnCalls.get(), "No successor may start its transfer while the predecessor is held")
+            }
+            // Subscribe after the final synchronous resume transition; never record the pre-resume replay.
+            val observer = scope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                coordinator.tasks.collect { map ->
+                    map["f1"]?.status?.let { statusesAfterResume.add(it) }
+                }
+            }
+            assertEquals(DownloadStatus.DOWNLOADING, coordinator.tasks.value["f1"]?.status)
             // Now let attempt 1 execute its CancellationException state publication and finally cleanup.
             holdAttempt1Cdn.complete(Unit)
             releasePredecessor.complete(Unit)

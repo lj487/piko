@@ -380,7 +380,9 @@ internal class DownloadTaskExecutor(
         } else DownloadControl.canBridgeResume(task)
         val started = withPikoLock(attemptLock) {
         val task = store.tasks.value[taskId] ?: return false
-        if (isJobActive(taskId)) return false
+        // Pause can publish PAUSED before its captured predecessor is cancelled.
+        // Allow resume to queue in that window; the pump waits until the old job is inactive.
+        if (isJobActive(taskId) && task.status != DownloadStatus.PAUSED && task.status != DownloadStatus.FAILED) return false
         if (bridge && !canResume(task)) return false
         if (!store.belongsToCurrent(task)) {
             if (!bridge) store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null, failureCode = null) }

@@ -204,6 +204,52 @@ jobs:
             ui/build/reports/tests/
           if-no-files-found: ignore
 
+  migration-windows-regression:
+    needs: [changes]
+    if: github.event_name == 'pull_request' && github.base_ref == 'migration/upstream-stage3-cache'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: zulu
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Repeat published-SDK download and proxy regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $failed = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            .\gradlew.bat :shared:desktopTest --rerun --tests '*DownloadAttemptGenerationTest*' --tests '*ProxyLoopbackReplayTest*' '-Ppiko.enableAndroid=false' --no-daemon --stacktrace `
+              '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
+              '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
+            $status = $LASTEXITCODE
+            $dest = "migration-regression/attempt-$attempt"
+            New-Item -ItemType Directory -Force $dest | Out-Null
+            if (Test-Path shared/build/test-results) { Copy-Item shared/build/test-results "$dest/xml" -Recurse -Force }
+            if (Test-Path shared/build/reports/tests) { Copy-Item shared/build/reports/tests "$dest/html" -Recurse -Force }
+            if ($status -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - name: Upload all regression reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: migration-regression-${{ matrix.arch }}
+          path: migration-regression/
+          if-no-files-found: error
+          retention-days: 7
+
   # WinRT、窗口过程、更新清单与 Windows 原生库的用例只能在 Windows 上跑
   desktop-unit:
     needs: [changes]

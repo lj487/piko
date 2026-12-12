@@ -206,7 +206,7 @@ jobs:
 
   migration-windows-regression:
     needs: [changes]
-    if: github.event_name == 'pull_request' && github.base_ref == 'migration/upstream-stage3-cache'
+    if: github.event_name == 'pull_request' && (github.base_ref == 'migration/upstream-stage3-cache' || github.base_ref == 'migration/upstream-stage4-transfers')
     strategy:
       fail-fast: false
       matrix:
@@ -217,6 +217,8 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
+    env:
+      GRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE: 'true'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -230,7 +232,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $failed = $false
           for ($attempt = 1; $attempt -le 3; $attempt++) {
-            .\gradlew.bat :shared:desktopTest --rerun --tests '*DownloadAttemptGenerationTest*' --tests '*ProxyLoopbackReplayTest*' '-Ppiko.enableAndroid=false' --no-daemon --stacktrace `
+            .\gradlew.bat :shared:desktopTest --rerun --tests '*DownloadAttemptGenerationTest*' --tests '*ProxyLoopbackReplayTest*' '-Ppiko.enableAndroid=false' --no-daemon --stacktrace '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true' `
               '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
               '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
             $status = $LASTEXITCODE

@@ -1,5 +1,6 @@
 package dev.piko.ui.components
 
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEvent
@@ -99,6 +100,27 @@ fun layoutActions(actions: List<SheetAction>, quickLimit: Int = QuickLimit): Act
     val quick = rest.filter { it.tier == ActionTier.Quick }.take(quickLimit)
     val standard = rest.filter { it !in quick }
     return ActionLayout(quick, sectionsOf(standard), properties, danger)
+}
+
+/** iOS opts in at its root; other platforms keep their existing behavior. */
+val LocalCompactIosActions = staticCompositionLocalOf { false }
+
+data class CompactActionSections(
+    val primary: List<List<SheetAction>>,
+    val advanced: List<List<SheetAction>>,
+)
+
+/** Only fold explicitly low-frequency management actions in long menus.
+ * Keep quick actions, open/organize, properties and destructive actions reachable as before.
+ */
+fun compactActionSections(layout: ActionLayout): CompactActionSections {
+    val total = layout.quick.size + layout.sections.sumOf { it.size } + layout.properties.size
+    if (total <= FlatLimit) return CompactActionSections(layout.sections, emptyList())
+    val (advanced, primary) = layout.sections.partition { section ->
+        section.isNotEmpty() && section.all { it.group == ActionGroup.Manage && it.role == SheetActionRole.Default && !it.pending }
+    }
+    if (advanced.isEmpty() || primary.isEmpty()) return CompactActionSections(layout.sections, emptyList())
+    return CompactActionSections(primary, advanced)
 }
 
 private fun sectionsOf(actions: List<SheetAction>): List<List<SheetAction>> = actions.groupBy { it.group }.values.toList()

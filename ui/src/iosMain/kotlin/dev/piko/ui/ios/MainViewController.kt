@@ -3,6 +3,8 @@
 package dev.piko.ui.ios
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import dev.piko.ui.components.LocalCompactIosActions
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -162,12 +164,14 @@ private fun IosRoot(
     LaunchedEffect(interfaceStyle) {
         IosHostBridge.setUserInterfaceStyle(interfaceStyle)
     }
-    PikoApp(
-        services = services,
-        platform = platform,
-        appearance = appearance,
-        videoPlayer = videoPlayer,
-    )
+    CompositionLocalProvider(LocalCompactIosActions provides true) {
+        PikoApp(
+            services = services,
+            platform = platform,
+            appearance = appearance,
+            videoPlayer = videoPlayer,
+        )
+    }
 }
 
 private const val DEFAULT_KEYCHAIN_SERVICE = "dev.piko.pikpak.ios"

@@ -15,6 +15,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -26,6 +30,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import dev.piko.shared.i18n.tr
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -111,7 +120,7 @@ fun ItemDetailsContent(
                 }
             }
         }
-        DetailActions(layoutActions(actions), onAction = onAction)
+        DetailActions(layoutActions(actions), onAction = onAction, identity = title to subtitle)
     }
 
 }
@@ -128,7 +137,10 @@ fun DetailHeading(title: String, subtitle: String? = null) {
 }
 
 @Composable
-fun DetailActions(layout: ActionLayout, onAction: (() -> Unit) -> Unit) {
+fun DetailActions(layout: ActionLayout, onAction: (() -> Unit) -> Unit, identity: Any? = null) {
+    val compact = LocalCompactIosActions.current
+    val sections = if (compact) compactActionSections(layout) else CompactActionSections(layout.sections, emptyList())
+    var expanded by remember(identity, compact, sections.advanced.map { group -> group.map { it.label } }) { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .padding(horizontal = 16.dp)
@@ -139,7 +151,18 @@ fun DetailActions(layout: ActionLayout, onAction: (() -> Unit) -> Unit) {
             // 面板是 surfaceContainerLow，与下面的分段同取高两级
             ActionIconRow(layout.quick, onAction = { onAction(it.onClick) }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
         }
-        layout.sections.forEach { section -> SheetActionGroup(section, onAction) }
+        sections.primary.forEach { section -> SheetActionGroup(section, onAction) }
+        if (sections.advanced.isNotEmpty()) {
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text(
+                    if (expanded) tr("收起更多操作", "Hide more actions", "その他の操作を閉じる", "추가 작업 접기", "收起更多操作")
+                    else tr("更多操作", "More actions", "その他の操作", "추가 작업", "更多操作"),
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
+            }
+            if (expanded) sections.advanced.forEach { section -> SheetActionGroup(section, onAction) }
+        }
         if (layout.properties.isNotEmpty()) SheetActionGroup(layout.properties, onAction)
         if (layout.danger.isNotEmpty()) SheetActionGroup(layout.danger, onAction)
     }

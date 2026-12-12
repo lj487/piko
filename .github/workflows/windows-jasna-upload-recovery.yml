@@ -3,7 +3,7 @@ name: Windows Jasna upload recovery
 # its update channel remain unchanged. Build on PR; publish only from main.
 on:
   pull_request:
-    branches: [main, migration/upstream-stage3-cache]
+    branches: [main, migration/upstream-stage3-cache, migration/upstream-stage4-transfers]
     paths:
       - '.github/workflows/windows-jasna-upload-recovery.yml'
       - 'desktopApp/src/desktopMain/kotlin/dev/piko/desktop/JasnaUploadBridge.kt'
@@ -63,6 +63,7 @@ jobs:
       ORG_GRADLE_PROJECT_pikoJasnaStandalone: 'true'
       VERSION: ${{ needs.version.outputs.name }}
       SIGNING_POLICY: test-signing
+      GRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE: 'true'
     steps:
       - uses: actions/checkout@v5
 
@@ -83,7 +84,7 @@ jobs:
         id: test
         shell: pwsh
         run: |
-          .\gradlew.bat :shared:desktopTest :desktopApp:desktopTest '-Ppiko.enableAndroid=false' --no-daemon --stacktrace `
+          .\gradlew.bat :shared:desktopTest :desktopApp:desktopTest '-Ppiko.enableAndroid=false' --no-daemon --stacktrace '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true' `
             '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
             '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
           if ($LASTEXITCODE -ne 0) {
@@ -97,7 +98,7 @@ jobs:
                 Copy-Item "$module/build/test-results" "$module/build/test-results-attempt1" -Recurse -Force
               }
             }
-            .\gradlew.bat :shared:desktopTest :desktopApp:desktopTest '-Ppiko.enableAndroid=false' --no-daemon --stacktrace --rerun-tasks `
+            .\gradlew.bat :shared:desktopTest :desktopApp:desktopTest '-Ppiko.enableAndroid=false' --no-daemon --stacktrace '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true' --rerun-tasks `
               '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
               '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
           }

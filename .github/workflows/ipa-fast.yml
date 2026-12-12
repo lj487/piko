@@ -21,20 +21,6 @@ on:
         description: Publish a separate unsigned iOS prerelease
         type: boolean
         default: false
-  workflow_call:
-    inputs:
-      version:
-        type: string
-        default: '1.2.0'
-      version-code:
-        type: string
-        default: '12000'
-      configuration:
-        type: string
-        default: Release
-      publish:
-        type: boolean
-        default: false
   pull_request:
     branches: [migration/upstream-stage4-transfers]
     paths:

@@ -319,6 +319,7 @@ compose.desktop {
         // 应用内更新据此在 Windows Installer 的登记里认出自己是不是 MSI 装的，见 DesktopAppUpdater
         jvmArgs += "-Dpiko.upgrade-code=$msiUpgradeUuid"
         if (shellId != "Piko") jvmArgs += "-Dpiko.shell-id=$shellId"
+        if (providers.gradleProperty("pikoJasnaStandalone").orNull == "true") jvmArgs += "-Dpiko.jasna.standalone=true"
         if (releaseVersion.isPresent) jvmArgs += "-Dpiko.release-build=true"
         // 本机不带版本号打的包与 :desktopApp:run 一样用 ~/.piko-dev：否则它与装着的正式版共用 ~/.piko 与单实例锁，
         // 版本号又默认 1.0.0，日志里分不出是谁。CI 的打包与安装冒烟都传版本号，不受影响

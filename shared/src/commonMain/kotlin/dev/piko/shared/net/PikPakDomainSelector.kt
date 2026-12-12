@@ -41,6 +41,7 @@ class PikPakDomainSelector(
     private val preferences: PikoUserPreferences,
     private val scope: CoroutineScope,
     private val cacheStore: PikoCacheStore? = null,
+    private val highAvailabilityRefresh: (suspend (PikPakClient) -> Unit)? = null,
 ) {
     private val _probes = MutableStateFlow<Map<PikPakDomain, DomainProbe>>(emptyMap())
 
@@ -107,6 +108,11 @@ class PikPakDomainSelector(
         _active.value = client.domain
         _probing.value = true
         scope.launch {
+            val refresh = highAvailabilityRefresh
+            if (refresh != null) {
+                refresh(client)
+                return@launch
+            }
             runCatching { client.fetchHighAvailabilityConfig() }
                 .onSuccess { ha ->
                     if (ha != null) {

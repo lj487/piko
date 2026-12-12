@@ -153,14 +153,18 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
                     is FileWriteCommand.Trash -> confirmed.takeIf { it.isNotEmpty() && !ViewerMode.active }?.let { DriveChangeJournal.Change.Trash(it.toList(), command.title) }
                     else -> null
                 }
-                withContext(Dispatchers.Default + NonCancellable) {
-                    settleRemaining(useRecordedOutcomes = true)
+                // Do not advertise an undo while this mutation still owns its active
+                // conflict guard. Finish confirmed projections and rollback failed
+                // chunks first. Back on the presentation dispatcher, release the guard
+                // and publish the inverse without suspending between the two.
+                // Dependent mutation completions also return to this dispatcher.
+                withContext(NonCancellable) {
+                    withContext(Dispatchers.Default) {
+                        settleRemaining(useRecordedOutcomes = true)
+                    }
+                    _active.update { it - id }
+                    inverse?.let { access.recordChange(it); undoIds += it.id }
                 }
-                // Do not expose an undo while its own mutation is still blocking it.
-                // Finalize the projection first; release and publish on the execution
-                // dispatcher without a suspension between these two operations.
-                _active.update { it - id }
-                inverse?.let { access.recordChange(it); undoIds += it.id }
                 val completion = when {
                     failed.isEmpty() -> FileWriteCompletion.SUCCEEDED
                     confirmed.isEmpty() -> FileWriteCompletion.FAILED

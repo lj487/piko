@@ -17,6 +17,7 @@ import java.nio.file.Path
  *    退回 `~/.piko`，见 [portableFallback]。机密由 DPAPI 按当前 Windows 用户加密，拷到别的机器或换个用户要重新登录，其余数据照旧。
  *    不按 Windows 用户分目录：便携版常随 U 盘换机器用，换一台机器 SID 就变，分了目录设置与缓存便跟不过去；
  *    两个用户同时开同一份数据由单实例锁挡下，见 SingleInstance。
+ *    从系统临时目录启动的便携版使用独立的 `~/.piko-portable`，不自动复制或合并旧数据。
  * 3. `~/.piko`，与旧版相同，已安装的用户升级后照旧读得到原来的数据。
  *
  * 下载目录的默认值（`~/Downloads/Piko`）不跟着走：那是用户的文件，不是程序的数据。
@@ -25,7 +26,7 @@ object PikoHome {
     private class Resolved(val root: Path, val isDefault: Boolean, val portableFallback: PortableFallback? = null)
 
     /** 便携目录 [portableData] 写不进，数据改放在了 [root]。[problem] 为写入探测异常（含本机或 UNC 路径，落盘经 PikoLog.redact 脱敏）。 */
-    class PortableFallback(val portableData: Path, val problem: Throwable)
+    class PortableFallback(val portableData: Path, val problem: Throwable, val temporaryLaunch: Boolean = false)
 
     private val resolved: Resolved by lazy { resolve() }
 
@@ -92,6 +93,18 @@ object PikoHome {
         }
         val default = Path.of(System.getProperty("user.home"), ".piko")
         val portable = portableRoot() ?: return Resolved(default, isDefault = true)
+        // Archive viewers may launch each update from a different, disposable TEMP folder.
+        // Never create a fresh account/cache namespace in such a folder. Keep this profile
+        // separate from MSI and existing fixed-directory portable profiles.
+        val tempRoots = listOfNotNull(System.getProperty("java.io.tmpdir"), System.getenv("TEMP"), System.getenv("TMP"))
+            .filter { it.isNotBlank() }.map { Path.of(it) }
+        if (isTemporaryPortableDirectory(portable.parent, tempRoots)) {
+            val stable = temporaryPortableRoot(Path.of(System.getProperty("user.home")))
+            writeProblem(stable)?.let { throw IllegalStateException("Stable portable data directory is not writable", it) }
+            return Resolved(stable, isDefault = false, portableFallback = PortableFallback(
+                portable, IllegalStateException("Portable launcher is in a temporary directory"), temporaryLaunch = true,
+            ))
+        }
         val problem = writeProblem(portable) ?: return Resolved(portable, isDefault = false)
         return Resolved(default, isDefault = true, portableFallback = PortableFallback(portable, problem))
     }
@@ -101,6 +114,22 @@ object PikoHome {
         val launcher = System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() } ?: return null
         val appDirectory = Path.of(launcher).toAbsolutePath().normalize().parent ?: return null
         return appDirectory.resolve("data").takeIf { Files.exists(appDirectory.resolve(PORTABLE_MARKER)) }
+    }
+
+    /** Stable profile for temporary archive launches, not shared with the MSI profile. */
+    internal fun temporaryPortableRoot(userHome: Path): Path =
+        userHome.toAbsolutePath().normalize().resolve(".piko-portable")
+
+    /** Compare path components, not prefixes; also resolve existing junctions/symlinks. */
+    internal fun isTemporaryPortableDirectory(appDirectory: Path, tempRoots: List<Path>): Boolean {
+        fun variants(path: Path): Set<Path> {
+            val absolute = path.toAbsolutePath().normalize()
+            return setOf(absolute, runCatching { absolute.toRealPath() }.getOrDefault(absolute))
+        }
+        val candidates = variants(appDirectory)
+        return tempRoots.any { root ->
+            variants(root).any { temp -> candidates.any { it.startsWith(temp) } }
+        }
     }
 
     /** 建得出目录、写得进文件时为 null。 */

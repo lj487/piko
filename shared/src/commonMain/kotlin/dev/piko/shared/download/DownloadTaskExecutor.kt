@@ -5,6 +5,7 @@ package dev.piko.shared.download
 
 import dev.piko.data.auth.DownloadConcurrencyDefaults
 import dev.piko.data.auth.PikoUserPreferences
+import dev.piko.download.DownloadControl
 import dev.piko.download.DownloadStatus
 import dev.piko.download.DownloadTask
 import dev.piko.shared.data.LeasedFile
@@ -58,6 +59,8 @@ internal class DownloadTaskExecutor(
     private val mediaRepository: PikoMediaRepository?,
     private val fileCachePool: PikoFileCachePool,
     private val store: DownloadQueueStore,
+    private val failureClassifier: ((Throwable) -> String?)? = null,
+    private val pressurePolicy: DownloadPressurePolicy? = null,
 ) {
     private val jobs = MutableStateFlow<Map<String, Job>>(emptyMap())
     private val limiter = BandwidthLimiter()
@@ -281,7 +284,14 @@ internal class DownloadTaskExecutor(
                     var claimed = false
                     store.updateTask(next.taskId) {
                         claimed = it.status == DownloadStatus.PENDING && store.belongsToCurrent(it)
-                        if (claimed) it.copy(status = DownloadStatus.DOWNLOADING) else it
+                        if (claimed) {
+                            val hold = pressurePolicy?.holdReason(store.currentAccount())
+                            if (hold != null && !it.isSegment) {
+                                claimed = false
+                                it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L, controlSource = hold,
+                                    pressureResumeBridge = if (pressurePolicy?.automaticBridgeRecovery == true) DownloadControl.isBridgeOwned(it) else null)
+                            } else it.copy(status = DownloadStatus.DOWNLOADING)
+                        } else it
                     }
                     if (claimed) {
                         launchDownload(next.taskId)
@@ -320,15 +330,83 @@ internal class DownloadTaskExecutor(
         }
     }
 
-    fun startDownload(taskId: String) {
-        val task = store.tasks.value[taskId] ?: return
-        if (jobs.value[taskId]?.isActive == true) return
+    fun startDownload(taskId: String, bridge: Boolean = false, pressureRecovery: Boolean = false): Boolean {
+        fun canResume(task: DownloadTask): Boolean = if (pressureRecovery) {
+            pressurePolicy?.automaticBridgeRecovery == true && DownloadControl.canBridgePressureResume(task)
+        } else DownloadControl.canBridgeResume(task)
+        val task = store.tasks.value[taskId] ?: return false
+        if (jobs.value[taskId]?.isActive == true) return false
+        if (bridge && !canResume(task)) return false
         if (!store.belongsToCurrent(task)) {
-            store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null) }
-            return
+            if (!bridge) store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null, failureCode = null) }
+            return false
         }
-        store.updateTask(taskId) { it.copy(status = DownloadStatus.PENDING, errorMessage = null) }
-        pumpQueue()
+        val hold = pressurePolicy?.holdReason(store.currentAccount())
+        if (hold != null && !task.isSegment) {
+            PikoLog.i(DOWNLOAD_LOG_TAG, "Download start blocked by pressure cooldown: task=${logDownloadTask(taskId)}, reason=$hold")
+            return false
+        }
+        var started = false
+        store.updateTask(taskId) {
+            started = !bridge || canResume(it)
+            if (!started) it else it.copy(status = DownloadStatus.PENDING, errorMessage = null, failureCode = null, pressureResumeBridge = null,
+                controlSource = if (pressurePolicy != null) {
+                    if (bridge) DownloadControl.BRIDGE else DownloadControl.USER
+                } else it.controlSource)
+        }
+        if (started) pumpQueue()
+        return started
+    }
+
+    fun bridgeRecoveryEnabled(): Boolean = pressurePolicy?.automaticBridgeRecovery == true
+    fun bridgeRecoveryDelaySeconds(): Long = pressurePolicy?.recoveryDelaySeconds(store.currentAccount()) ?: 0
+    fun claimBridgeProbe(key: String): Boolean = pressurePolicy?.claimBridgeProbe(store.currentAccount(), key) == true
+    fun finishBridgeProbe(key: String, success: Boolean) { pressurePolicy?.finishBridgeProbe(store.currentAccount(), key, success) }
+
+    fun bridgePressureReason(): String? = pressurePolicy?.holdReason(store.currentAccount())
+
+    fun recordBridgeMetadataFailure(code: String?) {
+        pressurePolicy?.recordFailure(store.currentAccount(), code)
+    }
+
+    fun pauseBridgeDownload(taskId: String): Boolean {
+        var paused = false
+        store.updateTask(taskId) {
+            paused = store.belongsToCurrent(it) && DownloadControl.canBridgePause(it)
+            if (paused) it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L,
+                controlSource = DownloadControl.LEASE) else it
+        }
+        if (paused) {
+            store.clearInterruptedTask(taskId)
+            jobs.value[taskId]?.cancel()
+            PikoLog.i(DOWNLOAD_LOG_TAG, "Download paused: task=${logDownloadTask(taskId)}, reason=lease")
+        }
+        return paused
+    }
+
+    // Pause existing whole-file work for this account without deleting data or
+    // scheduling a replacement request. Windows bridge-owned tasks may recover via an explicit recovery probe.
+    private suspend fun pauseForPressure(account: String, code: String, failedTaskId: String) {
+        queueLock.withLock {
+            var pausedIds = emptySet<String>()
+            store.updateTasks { tasks ->
+                pausedIds = tasks.values.filter {
+                    it.taskId != failedTaskId && (it.account == account || it.account.isEmpty() && store.currentAccount() == account) && !it.isSegment && !it.converting &&
+                        (it.status == DownloadStatus.PENDING || it.status == DownloadStatus.DOWNLOADING)
+                }.map { it.taskId }.toSet()
+                tasks.mapValues { (id, task) ->
+                    if (id in pausedIds) task.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L,
+                        controlSource = code, pressureResumeBridge = if (pressurePolicy?.automaticBridgeRecovery == true) DownloadControl.isBridgeOwned(task) else null) else task
+                }
+            }
+            store.clearInterruptedTasks(pausedIds)
+            pausedIds.forEach { id ->
+                if (store.tasks.value[id]?.let { it.status == DownloadStatus.PAUSED && it.controlSource == code } == true) {
+                    jobs.value[id]?.cancel()
+                }
+            }
+            PikoLog.i(DOWNLOAD_LOG_TAG, "Download pressure protection: reason=$code, paused=${pausedIds.size}")
+        }
     }
 
     fun pauseBatchInternal(batchId: String, log: Boolean) {
@@ -342,7 +420,8 @@ internal class DownloadTaskExecutor(
                 tasks[id]?.takeIf { it.status == DownloadStatus.PENDING || it.status == DownloadStatus.DOWNLOADING }
                     ?.let {
                         pausedCount++
-                        id to it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L)
+                        id to it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L,
+                            controlSource = if (log && pressurePolicy != null) DownloadControl.USER else it.controlSource)
                     }
             }
         }
@@ -356,13 +435,15 @@ internal class DownloadTaskExecutor(
         val ids = store.batchTaskIds(batchId)
         val batch = ids.firstNotNullOfOrNull { store.tasks.value[it]?.batch }
         var resumedCount = 0
+        val hold = pressurePolicy?.holdReason(store.currentAccount())
         store.updateTasks { tasks ->
             resumedCount = 0
             tasks + ids.mapNotNull { id ->
-                tasks[id]?.takeIf { (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED) && store.belongsToCurrent(it) }
+                tasks[id]?.takeIf { (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED) && store.belongsToCurrent(it) && (hold == null || it.isSegment) }
                     ?.let {
                         resumedCount++
-                        id to it.copy(status = DownloadStatus.PENDING, errorMessage = null)
+                        id to it.copy(status = DownloadStatus.PENDING, errorMessage = null, failureCode = null,
+                            controlSource = if (pressurePolicy != null) DownloadControl.USER else it.controlSource)
                     }
             }
         }
@@ -402,10 +483,12 @@ internal class DownloadTaskExecutor(
                 current.converting -> "stage=remux, progress=${((current.progressFraction ?: 0f) * 100).toInt()}%"
                 else -> "bytes=${current.downloadedBytes}/${current.totalBytes}"
             }
-            PikoLog.d(DOWNLOAD_LOG_TAG, "Paused download: task=${logDownloadTask(taskId)}, ${logFile(current.fileId, current.fileName)}, $progressDetail")
+            PikoLog.d(DOWNLOAD_LOG_TAG, "Paused download: task=${logDownloadTask(taskId)}, ${logFile(current.fileId, current.fileName)}, $progressDetail" +
+                if (pressurePolicy != null) ", reason=user" else "")
         }
         jobs.value[taskId]?.cancel()
-        store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L) }
+        store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L,
+            controlSource = if (log && pressurePolicy != null) DownloadControl.USER else it.controlSource) }
     }
 
     fun pauseAll() {
@@ -415,7 +498,8 @@ internal class DownloadTaskExecutor(
             .map { it.taskId }
         if (ids.isNotEmpty()) PikoLog.i(DOWNLOAD_LOG_TAG, "Paused all active downloads: count=${ids.size}")
         store.updateTasks { tasks ->
-            tasks + ids.mapNotNull { id -> tasks[id]?.let { id to it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L) } }
+            tasks + ids.mapNotNull { id -> tasks[id]?.let { id to it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L,
+                controlSource = if (pressurePolicy != null) DownloadControl.USER else it.controlSource) } }
         }
         ids.forEach { jobs.value[it]?.cancel() }
     }
@@ -457,7 +541,7 @@ internal class DownloadTaskExecutor(
     private fun launchDownload(taskId: String) {
         val task = store.tasks.value[taskId] ?: return
         if (!store.belongsToCurrent(task)) {
-            store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null) }
+            store.updateTask(taskId) { it.copy(status = DownloadStatus.PAUSED, errorMessage = null, failureCode = null) }
             return
         }
         if (task.isSegment) {
@@ -509,7 +593,7 @@ internal class DownloadTaskExecutor(
                 sparseCache = true,
                 downloadedBytes = entry.store.heldBytes.value,
                 status = DownloadStatus.DOWNLOADING,
-                errorMessage = null,
+                errorMessage = null, failureCode = null,
             )
             store.updateTask(taskId) {
                 it.copy(
@@ -517,7 +601,7 @@ internal class DownloadTaskExecutor(
                     sparseCache = true,
                     downloadedBytes = entry.store.heldBytes.value,
                     status = DownloadStatus.DOWNLOADING,
-                    errorMessage = null,
+                    errorMessage = null, failureCode = null,
                 )
             }
             val taskStorage = store.storageFor(task)
@@ -620,13 +704,16 @@ internal class DownloadTaskExecutor(
                         status = DownloadStatus.PAUSED,
                         speedBytesPerSec = 0L,
                         downloadedBytes = lease?.entry?.store?.heldBytes?.value ?: it.downloadedBytes,
-                        errorMessage = null,
+                        errorMessage = null, failureCode = null,
                         converting = false,
                         progressFraction = null,
                     )
                 }
             } else {
                 val converting = store.tasks.value[taskId]?.converting == true
+                val failureCode = failureClassifier?.invoke(e)
+                val account = task.account.ifEmpty { store.currentAccount() }
+                val hold = if (converting) null else pressurePolicy?.recordFailure(account, failureCode)
                 PikoLog.w(
                     DOWNLOAD_LOG_TAG,
                     "Download failed: task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}, " +
@@ -640,11 +727,13 @@ internal class DownloadTaskExecutor(
                         status = DownloadStatus.FAILED,
                         speedBytesPerSec = 0L,
                         downloadedBytes = lease?.entry?.store?.heldBytes?.value ?: it.downloadedBytes,
-                        errorMessage = e.message,
+                        errorMessage = e.message ?: if (failureClassifier != null) e::class.simpleName else null,
+                        failureCode = failureCode,
                         converting = false,
                         progressFraction = null,
                     )
                 }
+                if (hold != null) pauseForPressure(account, hold, taskId)
             }
         } finally {
             val currentLease = lease
@@ -779,7 +868,7 @@ internal class DownloadTaskExecutor(
         }
         launchTracked(task.taskId) {
             val repo = mediaRepository
-            store.updateTask(task.taskId) { it.copy(status = DownloadStatus.DOWNLOADING, progressFraction = 0f, errorMessage = null) }
+            store.updateTask(task.taskId) { it.copy(status = DownloadStatus.DOWNLOADING, progressFraction = 0f, errorMessage = null, failureCode = null) }
             val chosen = try {
                 if (task.qualityCap > 0 || task.quality != null) chooseSegmentQuality(task) else task
             } catch (e: CancellationException) {

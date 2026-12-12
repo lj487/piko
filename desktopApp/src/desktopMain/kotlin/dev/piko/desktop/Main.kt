@@ -239,6 +239,13 @@ fun main(args: Array<String>) {
     CoroutineScope(Dispatchers.Default).launch { preferences.einkModeFlow.collect { motionScale.einkReduced = it } }
     val platform = DesktopPikoPlatform(settings, motionScale)
     val services = createServices(settings, preferences)
+    if (WinRTSupport.isWindows && !isAotTraining) {
+        PikoLog.i("JasnaBridge", "Starting Windows download and upload bridge services")
+        JasnaDownloadBridge.start(services)
+        JasnaUploadBridge.start(services)
+    } else if (WinRTSupport.isWindows) {
+        PikoLog.i("JasnaBridge", "Bridge disabled during AOT training")
+    }
     val invalidTorrentNotices = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     // 外面送来的链接交给添加链接面板，四条路进来：启动参数、后来的进程转交、macOS 的 openURI 与 openFiles。
     // 记一行日志，只记哪一类、从哪条路来，不记链接本身：安装冒烟据此确认系统真把链接交给了 Piko
@@ -953,6 +960,8 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
         segmentDownloader = DesktopPikoSegmentDownloader(),
         mediaRepository = mediaRepository,
         cacheStore = cacheStore,
+        failureClassifier = { DownloadFailures.fromThrowable(it).code },
+        pressurePolicy = DesktopDownloadPressurePolicy(),
     )
     val initialCacheSnapshot = preferences.currentSnapshot
     val cacheManager = dev.piko.shared.media.cache.createJvmCacheManager(
@@ -983,6 +992,8 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
         clientManager = clientManager,
         mediaRepository = mediaRepository,
         downloadManager = downloadManager,
+        offlinePollPolicy = DesktopOfflinePollPolicy,
+        highAvailabilityRefresh = DesktopHaConfigRefresh { client -> clientManager.currentClient.value === client }::refresh,
         uploadSources = DesktopPikoUploadSources(),
         localFileAccess = { changed -> DesktopLocalFileAccess(appScope, changed) },
         cacheStore = cacheStore,
@@ -1087,7 +1098,11 @@ private fun installLog(isSelfTest: Boolean = false) {
         }
     }
     PikoHome.portableFallback?.let {
-        PikoLog.w("App", "Portable data directory is not writable; falling back to user home", it.problem)
+        if (it.temporaryLaunch) {
+            PikoLog.i("App", "Temporary portable launcher; using stable separate portable profile (no automatic migration)")
+        } else {
+            PikoLog.w("App", "Portable data directory is not writable; falling back to user home", it.problem)
+        }
     }
     MpvLogBridge.install()
     val previous = Thread.getDefaultUncaughtExceptionHandler()

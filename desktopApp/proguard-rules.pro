@@ -163,3 +163,6 @@
 # Viewer plugin engine uses reflection for built-ins.
 -keep class org.mozilla.javascript.** { *; }
 -dontwarn org.mozilla.javascript.**
+# Keep the Windows Jasna bridge entry points, generated coroutine classes and serializers.
+-keep class dev.piko.desktop.JasnaDownloadBridge** { *; }
+-keep class dev.piko.desktop.JasnaUploadBridge** { *; }

@@ -175,10 +175,12 @@ class FileMutationContractTest {
         withTimeout(5000) { repeat(2) { started.receive() } }
         awaitUntil("all selected files disappear before either response") { f1.drive.displayedFiles.none { it.id in ids } }
         assertTrue(f1.nodes.none { it.trashed })
+        assertTrue(f1.repo.changes.state.value.available.isEmpty(), "Undo must not be advertised while a trash batch is in flight")
         repeat(2) { permits.send(Unit) }
         awaitUntil("both batches committed") { (f1.repo.changes.latest.value as? DriveChangeJournal.Change.Trash)?.ids?.size == 1000 }
         assertEquals(2, f1.server.count("POST /drive/v1/files:batchTrash"))
         assertEquals(1, f1.repo.changes.state.value.available.size)
+        assertEquals(ActionAvailability.Available, f1.drive.fileActions.undoAvailability(f1.repo.changes.state.value.available.single()))
         assertFalse(f1.drive.isSelectionMode)
         val f1Inverse = assertIs<DriveChangeJournal.Change.Trash>(f1.repo.changes.state.value.available.single())
         assertEquals(1000, f1Inverse.ids.size)
@@ -199,7 +201,7 @@ class FileMutationContractTest {
         assertEquals(500, f2Inverse.ids.size)
         assertTrue(f2.drive.fileActions.session.mutations.active.value.isEmpty(), "undo published before mutation settled")
         assertEquals(ActionAvailability.Available, f2.drive.fileActions.undoAvailability(f2Inverse))
-        assertIs<FileCommandResult.Accepted>(f2.drive.fileActions.undo(f2Inverse.id))
+        assertTrue(f2.drive.undoLast())
         awaitUntil("undo affects only committed files") { f2.nodes.none { it.trashed } && f2.drive.displayedFiles.size == 1001 }
     }
 

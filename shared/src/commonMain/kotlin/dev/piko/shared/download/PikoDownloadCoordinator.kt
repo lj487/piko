@@ -89,6 +89,9 @@ class PikoDownloadCoordinator(
     /** 片段抽取经它开本机代理会话读源文件。缺省时退回任务里存下的直链。 */
     mediaRepository: PikoMediaRepository? = null,
     cacheStore: PikoCacheStore? = null,
+    /** Optional platform diagnostics. Mobile callers retain the original behavior. */
+    failureClassifier: ((Throwable) -> String?)? = null,
+    pressurePolicy: DownloadPressurePolicy? = null,
 ) : DownloadService {
     override val fileCachePool: PikoFileCachePool =
         mediaRepository?.fileCachePool ?: PikoFileCachePool(scope) { storage.cacheTarget(it) }
@@ -110,6 +113,8 @@ class PikoDownloadCoordinator(
         mediaRepository = mediaRepository,
         fileCachePool = fileCachePool,
         store = queueStore,
+        failureClassifier = failureClassifier,
+        pressurePolicy = pressurePolicy,
     )
 
     override val tasks: StateFlow<Map<String, DownloadTask>> get() = queueStore.tasks
@@ -239,6 +244,17 @@ class PikoDownloadCoordinator(
         taskExecutor.startDownload(taskId)
     }
 
+    /** Lease actions are distinct from explicit user controls. */
+    fun startBridgeDownload(taskId: String): Boolean = taskExecutor.startDownload(taskId, bridge = true)
+    fun startBridgeRecoveryDownload(taskId: String): Boolean = taskExecutor.startDownload(taskId, bridge = true, pressureRecovery = true)
+    fun bridgeRecoveryEnabled(): Boolean = taskExecutor.bridgeRecoveryEnabled()
+    fun bridgeRecoveryDelaySeconds(): Long = taskExecutor.bridgeRecoveryDelaySeconds()
+    fun claimBridgeProbe(key: String): Boolean = taskExecutor.claimBridgeProbe(key)
+    fun finishBridgeProbe(key: String, success: Boolean) = taskExecutor.finishBridgeProbe(key, success)
+    fun pauseBridgeDownload(taskId: String): Boolean = taskExecutor.pauseBridgeDownload(taskId)
+    fun bridgePressureReason(): String? = taskExecutor.bridgePressureReason()
+    fun recordBridgeMetadataFailure(code: String?) = taskExecutor.recordBridgeMetadataFailure(code)
+
     override fun enqueueSegment(
         file: FileStat,
         startMillis: Long,
@@ -284,4 +300,14 @@ class PikoDownloadCoordinator(
     /** 返回删文件的协程，整批取消时等它们删完再收拾空文件夹。 */
     override fun cancelDownload(taskId: String): Job? =
         taskExecutor.cancelDownloadInternal(taskId, log = true)
+}
+
+/** Optional desktop policy: terminal service pressure stops new transfers until explicit user action. */
+interface DownloadPressurePolicy {
+    val automaticBridgeRecovery: Boolean get() = false
+    fun recoveryDelaySeconds(account: String): Long = 0
+    fun claimBridgeProbe(account: String, key: String): Boolean = false
+    fun finishBridgeProbe(account: String, key: String, success: Boolean) {}
+    fun recordFailure(account: String, code: String?): String?
+    fun holdReason(account: String): String?
 }

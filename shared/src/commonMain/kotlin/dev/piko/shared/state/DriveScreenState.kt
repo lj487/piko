@@ -501,7 +501,7 @@ class DriveScreenState(
         val change = driveRepo.changes.state.value.available.lastOrNull() ?: return false
         return when (val result = fileActions.undo(change.id)) {
             is FileCommandResult.Accepted -> true
-            is FileCommandResult.Rejected -> { _messages.tryEmit(result.reason); true }
+            is FileCommandResult.Rejected -> { _messages.tryEmit(result.reason); false }
         }
     }
 

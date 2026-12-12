@@ -88,6 +88,8 @@ class PikoServices(
     durableDatabaseFactory: PikoTreeDatabaseFactory? = null,
     val storyboardCache: dev.piko.shared.media.storyboard.StoryboardCache = dev.piko.shared.media.storyboard.InMemoryStoryboardCache(),
     cacheManager: dev.piko.shared.media.cache.PikoCacheManager? = null,
+    private val offlinePollPolicy: dev.piko.shared.state.OfflinePollPolicy? = null,
+    highAvailabilityRefresh: (suspend (io.github.nihildigit.pikpak.PikPakClient) -> Unit)? = null,
 ) {
     val memoryGovernor = dev.piko.shared.memory.PikoMemoryGovernor.Shared
     val workloadGovernor = dev.piko.shared.runtime.PikoWorkloadGovernor.Shared
@@ -194,6 +196,7 @@ class PikoServices(
                     driveRepository, uploadManager, instantSaveRecords, account, archiveExtractSession,
                     folderVaultSession, listsServerWork = true, fileWrites = fileWrites,
                     receiving = receivingActivity,
+                    offlinePollPolicy = offlinePollPolicy,
                 )
             }
             return requireNotNull(taskCenterState)
@@ -378,7 +381,7 @@ class PikoServices(
     }
 
     /** API 走哪个根域名：用户固定的，或登录后测速自动挑的（冷启动先沿用上次测通的域名），见 PikPakDomainSelector。 */
-    val domainSelector = PikPakDomainSelector(clientManager, preferences, backgroundScope, cacheStore).also { it.start() }
+    val domainSelector = PikPakDomainSelector(clientManager, preferences, backgroundScope, cacheStore, highAvailabilityRefresh).also { it.start() }
 
     val uploadManager = PikoUploadCoordinator(clientManager, preferences, uploadSources, driveRepository, backgroundScope)
 

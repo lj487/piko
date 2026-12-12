@@ -5,6 +5,7 @@ import dev.piko.shared.viewer.imports.ImportFolders
 import dev.piko.shared.viewer.imports.PikPakImportCloud
 import dev.piko.shared.viewer.imports.sha1
 import io.github.nihildigit.pikpak.listFiles
+import io.github.nihildigit.pikpak.batchTrash
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Instant
@@ -39,7 +40,11 @@ internal const val PHONE_INDEX_MAX = 8L * 1024 * 1024
 
 /** 手机写过的：最后一次什么时候、哪些文件、写的内容的指纹。 */
 @Serializable
-internal data class PhonePublished(val at: Long = 0, val ids: List<String> = emptyList(), val digest: String = "")
+internal data class PhonePublished(val at: Long = 0, val ids: List<String> = emptyList(), val digest: String = "",
+    val receipts: Map<String, IndexReceipt> = emptyMap())
+
+@Serializable
+internal data class IndexReceipt(val name: String, val size: Long, val hash: String, val retiredAt: Long = 0)
 
 /** 索引原文是不是手机写的。 */
 internal fun isPhoneIndex(text: String): Boolean =
@@ -142,11 +147,12 @@ internal data class PhoneIndexDraft(
     val base: PhoneIndexBase,
     val catalogDigest: String,
     val text: String,
+    val pendingCommands: List<PeopleEdit> = emptyList(),
 )
 
 internal fun makePhoneIndexDraft(id: Long, owner: String, base: PhoneIndexBase, index: PeopleIndex, catalogDigest: String,
     reviewed: Set<String> = conflictReviews(base.raw)): PhoneIndexDraft {
-    if (index.people.isEmpty() || index.files.isEmpty()) throw dev.piko.shared.viewer.imports.ImportProblem("没有可发布的完整人物索引，请核对片库范围和分类结果")
+    if (index.files.isEmpty() || (index.people.isEmpty() && CLOUD_COMMANDS !in cloudRoot(base.raw))) throw dev.piko.shared.viewer.imports.ImportProblem("没有可发布的完整人物索引，请核对片库范围和分类结果")
     val conflicts = personConflicts(index, base.index)
     val keptReviews = reviewed.intersect(conflicts.map { it.id }.toSet())
     val pending = conflicts.filterNot { it.id in keptReviews }
@@ -180,9 +186,9 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         val root = drive.listFiles("").filter { !it.trashed && it.name == LIBRARY_FOLDER }
         if (root.size > 1 || root.any { !it.isFolder }) throw dev.piko.shared.viewer.imports.ImportProblem("片库目录重名或类型冲突")
         val library = root.singleOrNull()?.id ?: return PhoneIndexBase(null, null, null, null)
-        val files = drive.listFiles(library).filter { !it.trashed && !it.isFolder && it.name.startsWith("people-") && it.name.endsWith(".json") }
-        val newest = files.maxByOrNull { it.name } ?: return PhoneIndexBase(library, null, null, null)
-        if (!INDEX_NAME.matches(newest.name) || files.count { it.name == newest.name } != 1 || newest.sizeBytes !in 1..PHONE_INDEX_MAX)
+        val files = drive.listFiles(library)
+        val newest = selectPeopleGeneration(files) ?: return PhoneIndexBase(library, null, null, null)
+        if (newest.sizeBytes !in 1..PHONE_INDEX_MAX)
             throw dev.piko.shared.viewer.imports.ImportProblem("最新云端索引重名或大小异常，禁止覆盖")
         val repository = context.repository()
         if (repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
@@ -192,20 +198,26 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         return PhoneIndexBase(library, newest.id, newest.name, raw)
     }
 
-    suspend fun publish(owner: String, draft: PhoneIndexDraft, catalogDigest: String): String = turn.withLock {
+    suspend fun publish(owner: String, draft: PhoneIndexDraft, catalogDigest: String, manual: Boolean = false): String = turn.withLock {
+        context.requireClientPublisher(owner)
         val base = readBase(owner)
+        if (draft.base.signature != base.signature) throw CloudIndexConflict("云端索引已变化，请重新合并")
         requireCurrentIndexDraft(draft, owner, base, catalogDigest)
         if (draft.preview.unchanged) return@withLock "内容未变化，沿用云端索引"
         val drive = context.drive().takeIf { it.account == owner } ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
-        val cloud = PikPakImportCloud(drive, context.gate())
-        val library = base.folder ?: ImportFolders(cloud).ensure("/$LIBRARY_FOLDER")
-        // Recheck after folder creation, before choosing a new version name.
+        val library = base.folder ?: throw dev.piko.shared.viewer.imports.ImportProblem("请先准备唯一的网盘 /$LIBRARY_FOLDER 目录")
+        val lock = CloudPeoplePublicationLock(drive, context.gate(), context.repository(), library, context.now) { context.owner == owner && context.repository().currentAccount == owner }
+        try {
+        lock.acquire()
+        // Recheck after winning the upload-only publication election.
         val checked = readBase(owner)
         if (checked.folder != library || checked.file != base.file || checked.name != base.name || checked.raw != base.raw)
-            throw dev.piko.shared.viewer.imports.ImportProblem("云端索引已更新，请重新生成")
+            throw CloudIndexConflict("云端索引已更新，请重新生成")
         val last = saved.value
         val prior = base.name?.removePrefix("people-")?.removeSuffix(PHONE_INDEX_SUFFIX)?.removeSuffix(".json")?.let { stampMillis(it) } ?: 0L
         var millis = maxOf(context.now(), last.at + 1_000, prior + 1_000, (base.index?.updated?.let { stampMillis(it) } ?: 0L) + 1_000)
+        // Jasna accepts second-resolution names only. Spread simultaneous writers over seconds.
+        millis += kotlin.random.Random.nextLong(0L, 8L) * 1_000L
         val names = drive.listFiles(library).filter { !it.trashed }.mapTo(HashSet()) { it.name }
         var stamp = stampOf(millis)
         while ("people-$stamp$PHONE_INDEX_SUFFIX" in names) {
@@ -215,22 +227,88 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         val name = "people-$stamp$PHONE_INDEX_SUFFIX"
         val prepared = parsePeopleIndex(draft.text) ?: throw dev.piko.shared.viewer.imports.ImportProblem("预览文件无法读取")
         val root = Json.parseToJsonElement(draft.text) as JsonObject
-        val bytes = JsonObject(root + ("updated" to JsonPrimitive(stamp))).toString().encodeToByteArray()
+        val publication = peoplePublication(base.raw, root, peopleIndexSource(), context.now(), if (manual) "manual" else "hourly", base.name)
+        val bytes = JsonObject(root + ("updated" to JsonPrimitive(stamp)) + ("publication" to publication)).toString().encodeToByteArray()
         if (bytes.size.toLong() > PHONE_INDEX_MAX) throw dev.piko.shared.viewer.imports.ImportProblem("人物索引过大，无法上传")
         val repository = context.repository()
         if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
         val finalBase = readBase(owner)
-        if (finalBase.signature != checked.signature) throw dev.piko.shared.viewer.imports.ImportProblem("云端索引刚刚更新，请重新生成")
+        if (finalBase.signature != checked.signature) throw CloudIndexConflict("云端索引刚刚更新，请重新生成")
+        lock.assertHeld()
+        context.requireClientPublisher(owner)
+        // Review commands become durable only after the user confirms the draft.
+        for (command in draft.pendingCommands) drive.sendEdit(context.gate(), command, repository)
+        if (readBase(owner).signature != checked.signature) throw CloudIndexConflict("云端索引已更新，请重新合并")
+        lock.assertHeld()
         val hash = gcidOf(bytes)
-        val id = context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }
+        val id = try {
+            context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            if (readBase(owner).signature != checked.signature) throw CloudIndexConflict("其他端已发布，重新合并")
+            throw e
+        }
         if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
         val listed = drive.listFiles(library).filter { !it.trashed && it.name == name }
-        if (listed.singleOrNull()?.id != id) throw dev.piko.shared.viewer.imports.ImportProblem("上传后文件名或 ID 核验失败，旧索引已保留")
+        if (listed.none { it.id == id && !it.isFolder }) throw CloudIndexConflict("上传后索引尚不可见，重新合并")
         val actual = repository.readBytes(id).getOrThrow()
         if (!actual.contentEquals(bytes)) throw dev.piko.shared.viewer.imports.ImportProblem("上传后内容核验失败，旧索引已保留，请重新扫描")
-        saved.changeFor(owner) { it.copy(at = millis, ids = (it.ids + id).takeLast(20), digest = indexDigest(prepared)) }
+        saved.changeForDurably(owner) { state ->
+            val receipts = state.receipts.mapValues { (_, receipt) ->
+                if (receipt.retiredAt == 0L) receipt.copy(retiredAt = context.now()) else receipt
+            } + (id to IndexReceipt(name, bytes.size.toLong(), hash))
+            state.copy(at = millis, ids = receipts.keys.toList(), digest = indexDigest(prepared), receipts = receipts)
+        }
+        lock.assertHeld()
+        if (readBase(owner).file != id) throw CloudIndexConflict("其他端已经发布，重新合并云端指令")
         PikoLog.i("ViewerWork", "Phone index uploaded and verified: ${draft.preview.people} people, ${bytes.size} bytes")
         name
+        } finally { lock.release() }
+    }
+
+    /** Retain an owned, verified generation for 168 hours after a verified successor.
+     * Unknown legacy receipts are never guessed or deleted. No index rewrite is needed for cleanup. */
+    suspend fun cleanup(owner: String) = turn.withLock {
+        if (saved.value.receipts.isEmpty()) return@withLock
+        val base = readBase(owner)
+        val folder = base.folder ?: return@withLock
+        val current = base.file ?: return@withLock
+        val drive = context.drive().takeIf { it.account == owner } ?: return@withLock
+        val rows = drive.listFiles(folder).filter { !it.trashed && !it.isFolder }.associateBy { it.id }
+        if (selectPeopleGeneration(rows.values.toList())?.id != current) return@withLock
+        val now = context.now()
+        fun matches(id: String, receipt: IndexReceipt): Boolean {
+            val row = rows[id] ?: return false
+            return row.name == receipt.name && peopleGeneration(row.name) != null &&
+                row.sizeBytes == receipt.size && row.hash.equals(receipt.hash, ignoreCase = true)
+        }
+        val receipts = saved.value.receipts.filter { (id, receipt) -> matches(id, receipt) }.mapValues { (id, receipt) ->
+            when {
+                id == current -> receipt.copy(retiredAt = 0)
+                receipt.retiredAt == 0L -> receipt.copy(retiredAt = now)
+                else -> receipt
+            }
+        }
+        if (receipts != saved.value.receipts && !saved.changeForDurably(owner) { it.copy(receipts = receipts, ids = receipts.keys.toList()) })
+            return@withLock
+        val expired = receipts.filter { (id, receipt) ->
+            id != current && receipt.retiredAt > 0 && now - receipt.retiredAt >= 7L * 24 * 60 * 60 * 1000
+        }
+        if (expired.isEmpty()) return@withLock
+        val latest = readBase(owner)
+        if (latest.signature != base.signature || context.owner != owner) return@withLock
+        val fresh = drive.listFiles(folder).filter { !it.trashed && !it.isFolder }.associateBy { it.id }
+        if (selectPeopleGeneration(fresh.values.toList())?.id != current) return@withLock
+        val ids = expired.filter { (id, receipt) ->
+            fresh[id]?.let { it.name == receipt.name && it.sizeBytes == receipt.size && it.hash.equals(receipt.hash, true) } == true
+        }.keys
+        if (ids.isEmpty()) return@withLock
+        context.gate().permittingIndexTrash(ids) { drive.batchTrash(ids.toList()) }
+        val remaining = drive.listFiles(folder).filter { !it.trashed }.mapTo(HashSet()) { it.id }
+        saved.changeForDurably(owner) { state ->
+            val kept = state.receipts.filterKeys { it !in ids || it in remaining }
+            state.copy(receipts = kept, ids = kept.keys.toList())
+        }
     }
 
     private companion object {

@@ -115,6 +115,19 @@ class ViewOnlyGate {
         }, block)
     }
 
+    /** Narrow permission for retention cleanup of pre-verified index IDs only. */
+    internal suspend fun <T> permittingIndexTrash(ids: Set<String>, block: suspend () -> T): T {
+        require(ids.isNotEmpty() && ids.none { it.isBlank() })
+        return permitting("index-trash", { request ->
+            val body = request.json
+            val array = body?.get("ids") as? JsonArray
+            val requested = array?.mapNotNull { it.text() }
+            request.drive(POST, "/drive/v1/files:batchTrash") && body?.keys == setOf("ids") &&
+                array != null && !requested.isNullOrEmpty() && requested.size == array.size &&
+                requested.distinct().size == requested.size && requested.all { it in ids }
+        }, { request -> request.where(POST, "/drive/v1/files:batchTrash") + "ids" }, block)
+    }
+
     /** [block] 里只许在 [parentId] 里建名叫 [name] 的文件夹。[name] 只能是一条改动。 */
     suspend fun <T> permittingFolder(parentId: String, name: String, block: suspend () -> T): T {
         require(parentId.isNotBlank() && isEditFolderName(name))
@@ -182,6 +195,18 @@ class ViewOnlyGate {
     suspend fun <T> permittingIndex(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
         require(parentId.isNotBlank() && PHONE_INDEX_NAME.matches(name) && size in 1..PHONE_INDEX_MAX)
         return uploadPermit("index", parentId, name, size, hash, block)
+    }
+
+    /** All new people edit commands use an immutable JSON upload. */
+    internal suspend fun <T> permittingEditCommand(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && CLOUD_EDIT_FILE.matches(name) && size in 1..CLOUD_EDIT_MAX)
+        return uploadPermit("edit-command", parentId, name, size, hash, block)
+    }
+
+    /** Publication claims and completion receipts are small immutable uploads only. */
+    internal suspend fun <T> permittingIndexCoordination(parentId: String, name: String, size: Long, hash: String, block: suspend () -> T): T {
+        require(parentId.isNotBlank() && INDEX_COORDINATION_NAME.matches(name) && size in 1..4096L)
+        return uploadPermit("index-coordination", parentId, name, size, hash, block)
     }
 
     /** 共享处理记录：只放行内容寻址的小型 JSON 文件。目录由 ProcessingSync 核实。 */

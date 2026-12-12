@@ -58,7 +58,8 @@ class PeopleIndexTest {
             file("people-20261202-030000.json", trashed = true), file("people-20261203-030000.json", kind = "drive#folder"),
             file("查重清单-20261204-030000.txt"), file("z.json"),
         )
-        assertEquals("people-20261130-030000.json", newestPeopleFile(files)?.name)
+        // Select the latest generation even when its size is invalid; the reader reports the error instead of silently rolling back.
+        assertEquals("people-20261201-030000.json", newestPeopleFile(files)?.name)
         assertNull(newestPeopleFile(emptyList()))
     }
 

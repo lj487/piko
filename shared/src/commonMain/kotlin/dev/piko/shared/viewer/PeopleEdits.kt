@@ -1,6 +1,7 @@
 package dev.piko.shared.viewer
 
 import dev.piko.shared.data.PikoCacheStore
+import dev.piko.shared.data.PikoDriveRepository
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.createFolder
 import io.github.nihildigit.pikpak.listFiles
@@ -88,6 +89,8 @@ data class PeopleEdit(
     /** 改的时候两边的名字，只给改动记录看，不发出去。 */
     val from: String = "",
     val to: String = "",
+    /** Origin of the cloud operation; empty for legacy commands. */
+    val source: String = "",
 )
 
 /** 手机上刚新建、电脑还没读到的人，编号是临时的，不能拿去再改。 */
@@ -105,7 +108,7 @@ private val FOLDER_NAME = Regex("e1-[A-Za-z0-9_-]{8,240}")
 
 /** 编号：时间加随机，同一条改动重发还是这一个。 */
 fun newEditId(nowMillis: Long, random: Random = Random): String =
-    nowMillis.toString(36) + random.nextInt(36 * 36 * 36).toString(36).padStart(3, '0')
+    nowMillis.toString(36) + buildString { repeat(8) { append("0123456789abcdefghijklmnopqrstuvwxyz"[random.nextInt(36)]) } }
 
 /** 名字两头去空白、中间的空白并成一个；空的、太长的、有控制字符的为 null。 */
 fun cleanPersonName(name: String): String? = name.trim().replace(Regex("\\s+"), " ")
@@ -121,6 +124,7 @@ internal fun editJson(edit: PeopleEdit): JsonObject = buildJsonObject {
     if (edit.video.isNotEmpty()) put("v", edit.video)
     if (edit.other.isNotEmpty()) put("w", edit.other)
     if (edit.undo.isNotEmpty()) put("u", edit.undo)
+    if (edit.source.isNotEmpty()) put("d", edit.source)
 }
 
 /** 写成文件夹名；名字太长放不下为 null。 */
@@ -128,6 +132,21 @@ fun folderName(edit: PeopleEdit): String? =
     ("e1-" + UNPADDED.encode(editJson(edit).toString().encodeToByteArray())).takeIf { it.length <= MAX_FOLDER_NAME && isEditFolderName(it) }
 
 fun isEditFolderName(name: String): Boolean = FOLDER_NAME.matches(name)
+
+internal val CLOUD_EDIT_FILE = Regex("edit-([0-9a-z]{6,20})\\.json")
+internal const val CLOUD_EDIT_MAX = 64L * 1024
+
+internal fun parseCloudEditText(raw: String): PeopleEdit? = runCatching {
+    val item = Json.parseToJsonElement(raw) as? JsonObject ?: return null
+    val edit = editOf(item) ?: return null
+    if (!Regex("[0-9a-z]{6,20}").matches(edit.id) || edit.at <= 0) return null
+    if (edit.kind == EditKind.UNDO && edit.undo.isEmpty()) edit.copy(undo = edit.other, other = "") else edit
+}.getOrNull()
+
+internal fun parseCloudEditFolder(name: String): PeopleEdit? {
+    if (!isEditFolderName(name)) return null
+    return runCatching { parseCloudEditText(UNPADDED.decode(name.removePrefix("e1-")).decodeToString()) }.getOrNull()
+}
 
 private fun JsonElement?.text(): String = (this as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
 
@@ -138,15 +157,15 @@ private fun editOf(item: JsonObject): PeopleEdit? {
     return PeopleEdit(
         id, at, kind,
         person = item["p"].text(), into = item["q"].text(), name = item["n"].text(), video = item["v"].text(),
-        other = item["w"].text(), undo = item["u"].text(), from = item["a"].text(), to = item["b"].text(),
+        other = item["w"].text(), undo = item["u"].text(), from = item["a"].text(), to = item["b"].text(), source = item["d"].text(),
     )
 }
 
 /** 索引里记着的一条：电脑已经读到。[from]、[to] 是当时的名字。 */
-class DoneEdit(val id: String, val at: Long, val kind: EditKind, val from: String, val to: String, val video: String, val state: State) {
+class DoneEdit(val id: String, val at: Long, val kind: EditKind, val from: String, val to: String, val video: String, val state: State, val source: String = "", val reversible: Boolean = true, val undoTarget: String = "") {
     enum class State { OK, FAILED, UNDONE }
 
-    val canUndo: Boolean get() = kind != EditKind.UNDO && state == State.OK
+    val canUndo: Boolean get() = reversible && kind != EditKind.UNDO && state == State.OK
 }
 
 /** 索引里的 `edits`。没有这一项为 null：电脑上的程序还不会读改动。 */
@@ -159,7 +178,7 @@ internal fun doneEdits(element: JsonElement?): List<DoneEdit>? = (element as? Js
         else -> DoneEdit.State.FAILED
     }
     val at = (item["t"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0
-    DoneEdit(item["i"].text(), at, kind, item["a"].text(), item["b"].text(), item["v"].text(), state)
+    DoneEdit(item["i"].text(), at, kind, item["a"].text(), item["b"].text(), item["v"].text(), state, item["d"].text(), (item["undoable"] as? JsonPrimitive)?.content != "false", item["u"].text())
 }
 
 /** 电脑还没读到的改动，先照着显示。撤回的要等电脑。索引里已经有的不再算。 */
@@ -215,16 +234,21 @@ private fun List<Person>.without(video: String, person: String): List<Person> = 
     if (it.id == person && video in it.videoIds) it.changed(videoIds = it.videoIds - video).takeIf { left -> left.videoIds.isNotEmpty() } else it
 }
 
-/**
- * 在 [CHANGES_FOLDER] 里建一个空文件夹，名字就是改动。文件夹不在、有重名都拒绝，什么也不建。
- * 闸门只在这一刻放行“在这个文件夹里建这个名字的文件夹”。
- */
-suspend fun PikPakClient.sendEdit(gate: ViewOnlyGate, edit: PeopleEdit) {
-    val name = folderName(edit) ?: throw ViewOnlyException("没有改：名字太长")
-    val library = listFiles("").singleOrNull { it.isFolder && !it.trashed && it.name == LIBRARY_FOLDER }
-    val changes = library?.let { listFiles(it.id).singleOrNull { file -> file.isFolder && !file.trashed && file.name == CHANGES_FOLDER } }
-        ?: throw ViewOnlyException("没有改：网盘里要有且只有一个“$LIBRARY_FOLDER/$CHANGES_FOLDER”文件夹")
-    gate.permittingFolder(changes.id, name) { createFolder(changes.id, name) }
+/** Upload-only edits: all new commands live directly in the existing library folder.
+ * Legacy e1 folders and earlier edit JSON files remain readable. No directory creation,
+ * rename, move or trash is needed to submit an operation. */
+suspend fun PikPakClient.sendEdit(gate: ViewOnlyGate, edit: PeopleEdit, repository: PikoDriveRepository? = null) {
+    val repo = repository ?: throw ViewOnlyException("人物修改需要上传接口")
+    val outgoing = edit.copy(source = edit.source.ifEmpty { peopleIndexSource() })
+    val roots = listFiles("").filter { !it.trashed && it.name == LIBRARY_FOLDER }
+    val library = roots.singleOrNull()?.takeIf { it.isFolder }?.id
+        ?: throw ViewOnlyException("请先准备唯一的网盘 /$LIBRARY_FOLDER 目录")
+    check(repo.currentAccount == account)
+    val fileName = "edit-${outgoing.id}.json"
+    val bytes = editJson(outgoing).toString().encodeToByteArray()
+    if (!CLOUD_EDIT_FILE.matches(fileName) || bytes.size.toLong() !in 1..CLOUD_EDIT_MAX)
+        throw ViewOnlyException("人物改动编号或大小异常")
+    uploadImmutableIndexRecord(gate, repo, library, fileName, bytes, editCommand = true)
 }
 
 /** 发出去、电脑还没读到的改动。存在应用私有目录，按账号分开。 */

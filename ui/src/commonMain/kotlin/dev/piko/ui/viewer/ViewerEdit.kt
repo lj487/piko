@@ -434,15 +434,15 @@ private fun EditLog(data: ViewerData, index: PeopleIndex, onDismiss: () -> Unit,
             if (!sheet.isSideSheet) Text(title, style = MaterialTheme.typography.titleMedium)
             Note(
                 if (waiting.isEmpty() && done.isEmpty()) tr("还没有改过", "No changes yet", "変更はありません", "변경 없음", "還沒有改過")
-                else tr("已生效的点一下可以撤回；只记最近 100 条", "Tap an applied change to undo it. The last 100 are kept", "適用済みをタップで元に戻せます（最近 100 件）", "적용된 항목을 눌러 되돌릴 수 있습니다(최근 100개)", "已生效的點一下可以撤回；只記最近 100 條"),
+                else tr("已生效且支持撤回的操作可点击撤回", "Tap a reversible applied change to undo it", "適用済みをタップで元に戻せます（最近 100 件）", "적용된 항목을 눌러 되돌릴 수 있습니다(최근 100개)", "已生效的點一下可以撤回；只記最近 100 條"),
             )
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp).padding(vertical = 8.dp)) {
             items(waiting, key = { it.id }) { edit ->
-                PickRow(Icons.Outlined.History, describe(edit), tr("等电脑读", "Waiting", "待機中", "대기 중", "等電腦讀")) {}
+                PickRow(Icons.Outlined.History, describe(edit), "${tr("待同步", "Waiting", "待機中", "대기 중", "待同步")} · ${editOrigin(edit.source, edit.at)}") {}
             }
-            items(done.filter { it.kind != EditKind.UNDO && it.id !in waiting.map { w -> w.id } }, key = { "done-${it.id}" }) { edit ->
-                PickRow(Icons.Outlined.Edit, describe(edit), edit.state.label) { if (edit.canUndo) sheet.hideThen { onUndo(edit) } }
+            items(done.filter { it.id !in waiting.map { w -> w.id } }, key = { "done-${it.id}" }) { edit ->
+                PickRow(Icons.Outlined.Edit, describe(edit), "${edit.state.label} · ${editOrigin(edit.source, edit.at)}") { if (edit.canUndo) sheet.hideThen { onUndo(edit) } }
             }
         }
     }
@@ -455,7 +455,11 @@ private val DoneEdit.State.label: String
         DoneEdit.State.UNDONE -> tr("已撤回", "Undone", "取り消し済み", "되돌림", "已撤回")
     }
 
-private fun describe(edit: DoneEdit): String = describe(edit.kind, edit.from, edit.to)
+private fun editOrigin(source: String, seconds: Long): String =
+    "${source.ifBlank { "legacy" }} · ${runCatching { kotlin.time.Instant.fromEpochMilliseconds(seconds * 1000).toString() }.getOrDefault("—")}"
+
+private fun describe(edit: DoneEdit): String = if (edit.kind == EditKind.UNDO && edit.undoTarget.isNotBlank())
+    "${describe(edit.kind, edit.from, edit.to)} · ${edit.undoTarget}" else describe(edit.kind, edit.from, edit.to)
 
 private fun describe(edit: PeopleEdit): String = describe(edit.kind, edit.from, edit.to)
 

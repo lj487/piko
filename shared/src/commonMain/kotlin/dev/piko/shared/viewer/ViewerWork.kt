@@ -107,6 +107,7 @@ class ViewerWork(
     val catalog = DriveCatalog.of(client, cache, RepositoryTree(repository), now)
     private val context = WorkContext(kept, scope, client, repository, people, now, web, tools, catalog, onProblem)
     val avbase = Avbase(cache, web, now)
+    private val metadata = CloudMetadata(context)
     val tpdb = Tpdb(web) { secrets?.read(TPDB_KEY) }
     val copies = DuplicateWork(context) { moved ->
         onMoved(moved)
@@ -277,7 +278,21 @@ class ViewerWork(
 
     // ---- 新视频进人物 ----
 
-    internal suspend fun scanCompleteTree(owner: String, generateIndex: Boolean = false, forceIndex: Boolean = false, report: (LibraryScanStage, Int?) -> Unit = { _, _ -> }): LibraryScanPhase = turn.withLock {
+    internal suspend fun scanCompleteTree(owner: String, generateIndex: Boolean = false, forceIndex: Boolean = false, report: (LibraryScanStage, Int?) -> Unit = { _, _ -> }): LibraryScanPhase {
+        repeat(3) { attempt ->
+            try { return scanCompleteTreeOnce(owner, generateIndex, forceIndex, report) }
+            catch (e: CloudIndexConflict) {
+                if (forceIndex || attempt == 2) {
+                    indexProgress.value = IndexProgress(context.reason(e))
+                    return LibraryScanPhase.FAILED
+                }
+                kotlinx.coroutines.delay((attempt + 1) * 1500L + kotlin.random.Random.nextLong(1000L))
+            }
+        }
+        return LibraryScanPhase.FAILED
+    }
+
+    private suspend fun scanCompleteTreeOnce(owner: String, generateIndex: Boolean, forceIndex: Boolean, report: (LibraryScanStage, Int?) -> Unit): LibraryScanPhase = turn.withLock {
         if (context.owner != owner || account != owner) return@withLock LibraryScanPhase.FAILED
         // A pending manual draft is never silently uploaded or replaced by an automatic scan.
         val building = generateIndex && (forceIndex || indexDraft == null)
@@ -287,7 +302,7 @@ class ViewerWork(
         }
         try {
             val base = if (building) phoneIndex.readBase(owner) else null
-            val index = if (building) base?.index ?: PeopleIndex(emptyList(), updated = "19700102-000000")
+            val index = if (building) base?.let(::uneditedPeople) ?: PeopleIndex(emptyList(), updated = "19700102-000000")
                 else indexedPeople() ?: return@withLock LibraryScanPhase.WAITING_INDEX
             report(LibraryScanStage.SYNC_DIRECTORY, null)
             if (building) indexProgress.value = IndexProgress("正在同步完整网盘目录", 1, running = true)
@@ -307,8 +322,14 @@ class ViewerWork(
             report(LibraryScanStage.CLASSIFY, view.videos.size)
             val rules = peopleRules(index) ?: if (building) context.bookOf(organizationRules) else null
             if (building) indexProgress.value = IndexProgress("正在汇总人物、视频和字幕", 2, running = true)
+            context.processing.refresh(owner)
             var generated = show(index, view, rules)
             report(LibraryScanStage.LOOKUP, null)
+            if (tpdb.ready) {
+                try {
+                    if (askTpdb(view, index).matched > 0) generated = show(index, view, rules)
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
+            }
             if (building) indexProgress.value = IndexProgress("正在核对人物分类资料", 3, running = true)
             if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules) + unknownCodes(fresh, rules))) {
                 if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
@@ -322,7 +343,14 @@ class ViewerWork(
                     subtitled = view.videos.filter { (row, path) -> subtitleCopies.of(row, path).subtitles.isNotEmpty() }
                         .mapTo(HashSet()) { (row, _) -> row.id },
                 )
-                val draft = makePhoneIndexDraft(++indexSequence, owner, checkNotNull(base), current, indexCatalogDigest(view))
+                val cloudBase = checkNotNull(base)
+                val projected = projectCloudPeople(cloudBase, current, context.drive().cloudPeopleCommands(cloudBase.folder, context.repository()))
+                val shown = parsePeopleIndex(projected.toString()) ?: throw dev.piko.shared.viewer.imports.ImportProblem("人物索引投影失败")
+                val original = makePhoneIndexDraft(++indexSequence, owner, cloudBase, shown, indexCatalogDigest(view))
+                val draftRoot = cloudRoot(original.text)
+                val merged = kotlinx.serialization.json.JsonObject(projected + (CONFLICT_REVIEWS to draftRoot.getValue(CONFLICT_REVIEWS)))
+                val draft = original.copy(text = merged.toString(), preview = original.preview.copy(
+                    unchanged = !cloudProjectionChanged(cloudBase, merged), bytes = merged.toString().encodeToByteArray().size))
                 if (forceIndex || draft.preview.conflicts.isNotEmpty()) {
                     indexDraft = draft
                     val message = if (draft.preview.conflicts.isNotEmpty()) "发现同名人物冲突，等待人工审核" else "生成完成，等待确认上传"
@@ -335,14 +363,46 @@ class ViewerWork(
                     indexProgress.value = IndexProgress(result, 5)
                 }
             }
+            if (!forceIndex && generateIndex && context.owner == owner) phoneIndex.cleanup(owner)
             if (context.owner == owner) LibraryScanPhase.COMPLETED else LibraryScanPhase.FAILED
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: CloudIndexConflict) {
             throw e
         } catch (e: Exception) {
             if (building) indexProgress.value = IndexProgress(context.reason(e))
             LibraryScanPhase.FAILED
         } finally {
             if (building && indexProgress.value.running) indexProgress.value = IndexProgress("生成中断，请重新生成")
+        }
+    }
+
+    /** Apply every client's durable commands even when full library scans are disabled. */
+    private var lastCloudEditOwner = ""
+    private var lastCloudEditCheck: Long? = null
+
+    suspend fun syncCloudEdits(owner: String, force: Boolean = false) = turn.withLock {
+        if (context.owner != owner || account != owner) return@withLock
+        if (!force && lastCloudEditOwner == owner && lastCloudEditCheck?.let { context.now() - it in 0 until 3_600_000L } == true) return@withLock
+        repeat(4) { attempt ->
+            try {
+                val base = phoneIndex.readBase(owner)
+                val unedited = uneditedPeople(base) ?: return@withLock
+                val waiting = context.drive().cloudPeopleCommands(base.folder, context.repository())
+                val projected = projectCloudPeople(base, unedited, waiting)
+                val draft = cloudEditDraft(++indexSequence, owner, base, projected)
+                phoneIndex.publish(owner, draft, draft.catalogDigest)
+                reloadPublishedIndex(owner)
+                lastCloudEditOwner = owner
+                lastCloudEditCheck = context.now()
+                try { phoneIndex.cleanup(owner) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { context.note(e) }
+                return@withLock
+            } catch (e: CloudIndexConflict) {
+                if (attempt == 3) throw e
+                kotlinx.coroutines.delay((attempt + 1) * 1500L + kotlin.random.Random.nextLong(1000L))
+            }
         }
     }
 
@@ -356,7 +416,7 @@ class ViewerWork(
         indexProgress.value = IndexProgress("正在检查网盘变化并上传", 4, running = true, preview = draft.preview)
         try {
             val latest = catalog.completeTreeView(owner) ?: throw dev.piko.shared.viewer.imports.ImportProblem("目录未同步完成，请重试")
-            val result = phoneIndex.publish(owner, draft, indexCatalogDigest(latest))
+            val result = phoneIndex.publish(owner, draft, indexCatalogDigest(latest), manual = true)
             indexDraft = null
             reloadPublishedIndex(owner)
             indexProgress.value = IndexProgress(result, 5)
@@ -372,7 +432,7 @@ class ViewerWork(
         if (owner != account || owner != context.owner) return@withLock
         val draft = indexDraft?.takeIf { it.preview.id == draftId } ?: return@withLock
         try {
-            val next = reviewPhoneIndexDraft(draft, ++indexSequence, conflictId, keepId)
+            val next = reviewPhoneIndexDraft(draft, ++indexSequence, conflictId, keepId, context.now() / 1000)
             indexDraft = next
             val message = if (next.preview.conflicts.isEmpty()) "审核完成，等待确认上传" else "剩余 ${next.preview.conflicts.size} 对人物待审核"
             indexProgress.value = IndexProgress(message, 4, preview = next.preview)
@@ -521,8 +581,9 @@ class ViewerWork(
         val identified = mutableMapOf<String, List<AvbaseActor>>()
         val titleInfo = if (rules != null) context.infoIn(view, rules) else emptyMap()
         if (rules != null) {
+            val evidence = metadata.read()
             for (code in titleInfo.values.mapNotNull { it?.code }.distinct()) {
-                avbase.known(code)?.takeIf { it.found }?.let { work ->
+                weightedWork(code, avbase.known(code), evidence)?.takeIf { it.found }?.let { work ->
                     codes[code] = work.actors
                     identified[code] = work.cast.orEmpty()
                 }
@@ -543,8 +604,10 @@ class ViewerWork(
             return dress(personNames.applyConfirmedDisplay(current.index.growing(current.videos)).present(view).recognised(recognised))
         }
         val rendered = render(index)
-        context.people.grow(local = { if (index.updated == "19700102-000000") rendered else it.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
-            if (plain === index) rendered else render(plain)
+        // An authoritative cloud projection must not be modified by a local-only growth pass:
+        // it could revive hidden or detached people. The next complete scan republishes its baseline.
+        context.people.grow(local = { plain -> if (plain.cloudManaged) plain else if (index.updated == "19700102-000000") rendered else plain.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
+            if (plain.cloudManaged) plain else if (plain === index) rendered else render(plain)
         }
         return rendered
     }

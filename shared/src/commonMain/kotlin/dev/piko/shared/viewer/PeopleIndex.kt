@@ -88,6 +88,7 @@ class PeopleIndex(
     val files: Map<String, IndexedVideo> = emptyMap(),
     /** 电脑上的程序会读哪几种改动；旧的索引没有这一项。 */
     val ops: Set<String> = emptySet(),
+    internal val cloudManaged: Boolean = false,
 ) {
     private val byId: Map<String, Person> by lazy { people.associateBy { it.id } }
     private val owners: Map<String, Person> by lazy {
@@ -134,7 +135,7 @@ class PeopleIndex(
         recent: List<String> = this.recent,
         subtitled: Set<String>? = this.subtitled,
         files: Map<String, IndexedVideo> = this.files,
-    ) = PeopleIndex(people, posters, updated, recent, subtitled, edits, files, ops)
+    ) = PeopleIndex(people, posters, updated, recent, subtitled, edits, files, ops, cloudManaged)
 
     /** 去掉 [gone] 这些视频；没有视频了的人也去掉。 */
     fun without(gone: Set<String>): PeopleIndex {
@@ -181,6 +182,7 @@ fun parsePeopleIndex(text: String): PeopleIndex? {
         edits = doneEdits(root["edits"]),
         files = (root["files"] as? JsonObject).orEmpty().mapNotNull { (id, value) -> indexedVideo(value)?.let { id to it } }.toMap(),
         ops = root["ops"].ids().toSet(),
+        cloudManaged = (root[CLOUD_COMMANDS] as? JsonArray)?.isNotEmpty() == true,
     )
 }
 
@@ -205,11 +207,9 @@ private fun JsonElement?.ids(): List<String> =
     (this as? JsonArray).orEmpty().map { it.text() }.filter { it.isNotBlank() }.distinct()
 
 /** 索引文件叫 `people-20261130-030000.json`，时间就在名字里，取最新的一份。 */
-internal fun newestPeopleFile(files: List<FileStat>, preferFormal: Boolean = false): FileStat? {
-    val valid = files.filter { !it.isFolder && !it.trashed && it.name.startsWith("people-") && it.name.endsWith(".json") && it.sizeBytes in 1..MAX_INDEX_BYTES }
-    return if (preferFormal) valid.maxWithOrNull(compareBy<FileStat> { !it.name.endsWith("-phone.json") }.thenBy { it.name })
-    else valid.maxByOrNull { it.name }
-}
+internal fun newestPeopleFile(files: List<FileStat>, preferFormal: Boolean = false): FileStat? =
+    selectPeopleGeneration(files)
+
 
 /** 读到的人物和来历。[raw] 是索引原文，拿去存在手机上；按文件夹列的没有原文，[problem] 说明为什么没用索引。 */
 class LoadedPeople(val index: PeopleIndex, val fileName: String = "", val raw: String? = null, val problem: LoadProblem? = null)
@@ -226,9 +226,10 @@ suspend fun loadPeople(client: PikPakClient, repository: PikoDriveRepository, kn
     var problem = LoadProblem.NO_INDEX
     if (file != null) {
         if (file.name == knownFile) return null
+        if (file.sizeBytes !in 1..MAX_INDEX_BYTES) return LoadedPeople(PeopleIndex(emptyList()), problem = LoadProblem.BAD_INDEX)
         val text = repository.readBytes(file.id).getOrThrow().decodeToString()
         val index = parsePeopleIndex(text)
-        if (index != null && index.people.isNotEmpty()) return LoadedPeople(index, file.name, text)
+        if (index != null) return LoadedPeople(index, file.name, text)
         problem = if (isNewerIndex(text)) LoadProblem.NEWER_INDEX else LoadProblem.BAD_INDEX
     }
     val folders = root.firstOrNull { it.isFolder && !it.trashed && it.name == PEOPLE_ROOT }

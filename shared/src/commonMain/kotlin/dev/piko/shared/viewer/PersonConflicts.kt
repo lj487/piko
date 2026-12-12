@@ -85,18 +85,39 @@ internal fun personConflicts(index: PeopleIndex, historical: PeopleIndex?): List
 }
 
 /** A merge is possible only for the exact pending pair after the user selected its surviving ID. */
-internal fun reviewPhoneIndexDraft(draft: PhoneIndexDraft, newId: Long, conflictId: String, keepId: String?): PhoneIndexDraft {
+internal fun reviewPhoneIndexDraft(draft: PhoneIndexDraft, newId: Long, conflictId: String, keepId: String?,
+    nowSeconds: Long = kotlin.time.Clock.System.now().epochSeconds): PhoneIndexDraft {
     val conflict = draft.preview.conflicts.singleOrNull { it.id == conflictId }
         ?: throw ImportProblem("审核对象已变化，请重新查看预览")
     val index = parsePeopleIndex(draft.text) ?: throw ImportProblem("预览索引无法读取")
     val reviewed = conflictReviews(draft.text)
     if (keepId == null) {
-        return makePhoneIndexDraft(newId, draft.owner, draft.base, index, draft.catalogDigest, reviewed + conflict.id)
+        val next = makePhoneIndexDraft(newId, draft.owner, draft.base, index, draft.catalogDigest, reviewed + conflict.id)
+        if (CLOUD_COMMANDS !in cloudRoot(draft.text)) return next
+        val root = cloudRoot(draft.text)
+        val merged = JsonObject(root + (CONFLICT_REVIEWS to cloudRoot(next.text).getValue(CONFLICT_REVIEWS)))
+        return next.copy(text = merged.toString(), pendingCommands = draft.pendingCommands, preview = next.preview.copy(
+            unchanged = !cloudProjectionChanged(draft.base, merged), bytes = merged.toString().encodeToByteArray().size))
     }
     if (keepId != conflict.first.id && keepId != conflict.second.id) throw ImportProblem("无效的合并目标")
     val keep = index.person(keepId) ?: throw ImportProblem("保留人物不存在")
     val dropId = if (keepId == conflict.first.id) conflict.second.id else conflict.first.id
     val drop = index.person(dropId) ?: throw ImportProblem("待合并人物不存在")
+    if (CLOUD_COMMANDS in cloudRoot(draft.text)) {
+        val stagedBase = draft.base.copy(raw = draft.text)
+        val commands = cloudCommands(stagedBase.raw)
+        val operation = PeopleEdit(textDigest(draft.base.signature + conflictId + keepId + newId).take(16),
+            maxOf(nowSeconds, (commands.maxOfOrNull { it.at } ?: 0L) + 1), EditKind.JOIN,
+            person = dropId, into = keepId, source = peopleIndexSource())
+        val projected = projectCloudPeople(stagedBase, uneditedPeople(stagedBase)
+            ?: throw ImportProblem("人物操作基线不可用"), listOf(operation))
+        val nextIndex = parsePeopleIndex(projected.toString()) ?: throw ImportProblem("审核后的索引无法读取")
+        val next = makePhoneIndexDraft(newId, draft.owner, draft.base, nextIndex, draft.catalogDigest, reviewed)
+        val merged = JsonObject(projected + (CONFLICT_REVIEWS to cloudRoot(next.text).getValue(CONFLICT_REVIEWS)))
+        return next.copy(text = merged.toString(), pendingCommands = draft.pendingCommands + operation,
+            preview = next.preview.copy(unchanged = !cloudProjectionChanged(draft.base, merged),
+                bytes = merged.toString().encodeToByteArray().size))
+    }
     val merged = keep.changed(
         avatarHash = keep.avatarHash.ifBlank { drop.avatarHash },
         videoIds = (keep.videoIds + drop.videoIds).distinct(),

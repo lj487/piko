@@ -27,13 +27,13 @@ class LibraryScanTest {
     private var time = 100L
 
     @Test
-    fun `scan period persists and a scan prefers the latest Windows index`() {
+    fun `scan period persists and all readers prefer the latest generation`() {
         assertEquals(24, parseChoices(choicesText(ViewerChoices(libraryScanHours = 24)))?.libraryScanHours)
         assertEquals(0, parseChoices("""{"version":1}""")?.libraryScanHours)
-        fun index(name: String) = FileStat(kind = "drive#file", name = name, size = "42")
+        fun index(name: String) = FileStat(kind = "drive#file", id = name, name = name, size = "42")
         val formal = index("people-20261205-120000.json")
         val newerPhone = index("people-20261206-100000-phone.json")
-        assertEquals(formal.name, newestPeopleFile(listOf(formal, newerPhone), preferFormal = true)?.name)
+        assertEquals(newerPhone.name, newestPeopleFile(listOf(formal, newerPhone), preferFormal = true)?.name)
         assertEquals(newerPhone.name, newestPeopleFile(listOf(newerPhone), preferFormal = true)?.name)
         assertEquals(newerPhone.name, newestPeopleFile(listOf(formal, newerPhone))?.name)
     }

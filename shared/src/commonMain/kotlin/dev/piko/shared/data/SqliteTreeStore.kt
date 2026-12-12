@@ -5,6 +5,7 @@ import dev.piko.shared.log.PikoLog
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileTag
+import io.github.nihildigit.pikpak.shareIdFromUrl
 import kotlinx.serialization.json.Json
 
 /** Disk owns file identities. Heap projections contain folders and caller-requested rows only. */
@@ -605,6 +606,34 @@ internal class SqliteTreeStore(
         }
         return out
     }
+
+    fun findFirstByShareId(shareId: String): String? {
+        if (closed || shareId.isBlank()) return null
+        return db.readTransaction {
+            findFirstVerifiedShareMatch(
+                "SELECT id, payload FROM tree_nodes WHERE generation=0 AND excluded=0 AND folder=1 AND instr(payload, ?) > 0",
+                shareId,
+            ) ?: findFirstVerifiedShareMatch(
+                "SELECT id, payload FROM tree_nodes WHERE generation=0 AND excluded=0 AND folder=0 AND instr(payload, ?) > 0",
+                shareId,
+            )
+        }
+    }
+
+    private fun findFirstVerifiedShareMatch(sql: String, shareId: String): String? =
+        useQuery(sql, listOf(shareId)) { c ->
+            while (c.next()) {
+                val id = c.string(0) ?: continue
+                val raw = c.string(1) ?: continue
+                val stat = decode(raw)
+                if (stat.params["original_share_id"] == shareId ||
+                    shareIdFromUrl(stat.sourceUrl.orEmpty()) == shareId
+                ) {
+                    return@useQuery id
+                }
+            }
+            null
+        }
 
     private fun ensureFolderProjection(): FolderProjection {
         cachedFolderProjection?.let { return it }

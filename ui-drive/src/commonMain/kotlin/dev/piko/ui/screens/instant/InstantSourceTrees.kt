@@ -119,11 +119,11 @@ internal fun ShareTreeProgressBanner(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val label = when {
                     vault != null -> tr(
-                        "正在流式保存引用：已扫描 ${vault.foldersScanned} 个文件夹，已保存 ${vault.filesSaved} / ${vault.filesCollected} 个文件",
-                        "Streaming references: ${vault.foldersScanned} folders scanned, ${vault.filesSaved} / ${vault.filesCollected} files saved",
-                        "参照を保存中：${vault.foldersScanned} フォルダー確認済み、${vault.filesSaved} / ${vault.filesCollected} ファイル保存済み",
-                        "참조 저장 중: 폴더 ${vault.foldersScanned}개 확인, 파일 ${vault.filesSaved} / ${vault.filesCollected}개 저장됨",
-                        "正在串流儲存引用：已掃描 ${vault.foldersScanned} 個資料夾，已儲存 ${vault.filesSaved} / ${vault.filesCollected} 個檔案",
+                        "正在流式保存引用：已扫描 ${vault.foldersScanned} 个文件夹，发现 ${vault.filesCollected} 个文件，已保存 ${vault.filesSaved} 个",
+                        "Streaming references: ${vault.foldersScanned} folders scanned, ${vault.filesCollected} files found, ${vault.filesSaved} saved",
+                        "参照を保存中：${vault.foldersScanned} フォルダー確認済み、${vault.filesCollected} ファイル検出、${vault.filesSaved} 件保存済み",
+                        "참조 저장 중: 폴더 ${vault.foldersScanned}개 확인, 파일 ${vault.filesCollected}개 발견, ${vault.filesSaved}개 저장됨",
+                        "正在串流儲存引用：已掃描 ${vault.foldersScanned} 個資料夾，發現 ${vault.filesCollected} 個檔案，已儲存 ${vault.filesSaved} 個",
                     )
                     restore != null -> tr(
                         "正在云端转存：第 ${restore.completedBatches} / ${restore.totalBatches} 批（已提交 ${restore.submittedItems} 项）",
@@ -195,6 +195,9 @@ internal fun FileTreeList(state: InstantSheetState, onDownloaded: () -> Unit, mo
     val hasBranches = visible.any { it.isFolder }
     val editable = state.canEdit
     val selection = state.sourceSelection
+    val shareNewIds = state.shareTree?.newIds.orEmpty()
+    val shareFiles = state.shareTree?.info?.files
+    val newBadge = tr("新增", "New", "新規", "신규", "新增")
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -226,7 +229,11 @@ internal fun FileTreeList(state: InstantSheetState, onDownloaded: () -> Unit, mo
                 val item = if (index == null) FilePresentation(
                     node.key, FileItemName(node.name), FileVisual(node.name, isFolder = true),
                     metadata = listOf(tr("${node.indices.size} 个文件", "${enCount(node.indices.size, "file", "files")}", "${node.indices.size} ファイル", "파일 ${node.indices.size}개", "${node.indices.size} 個檔案")),
-                ) else state.items[index].file.filePresentation(node.key)
+                ) else {
+                    val base = state.items[index].file.filePresentation(node.key)
+                    val isNew = shareNewIds.isNotEmpty() && shareFiles?.getOrNull(index)?.id in shareNewIds
+                    if (isNew) base.copy(metadata = listOf(newBadge) + base.metadata) else base
+                }
                 val open = { if (node.isFolder) toggle() else if (editable) state.setSourceSelected(node.indices, selected == 0) }
                 WorkspaceTreeRow(
                     name = node.name,
@@ -267,6 +274,7 @@ internal fun ShareTreeList(
     val editable = state.canEdit
     val rows = remember(browser, browser.revision) { browser.visibleRows() }
     val hasBranches = remember(rows) { rows.any { it is ShareTreeRow.NodeRow && it.node.isFolder } }
+    val newBadge = tr("新增", "New", "新規", "신규", "新增")
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -288,17 +296,21 @@ internal fun ShareTreeList(
                             ShareNodeCheckState.ON -> ToggleableState.On
                             ShareNodeCheckState.INDETERMINATE -> ToggleableState.Indeterminate
                         }
+                        val isNew = node.id in browser.newIds
                         val presentation = if (node.isFolder) {
+                            val meta = buildList {
+                                if (isNew) add(newBadge)
+                                if (row.isLoading) add(tr("加载中…", "Loading…", "読み込み中…", "불러오는 중…", "載入中…"))
+                            }
                             FilePresentation(
                                 key = node.id,
                                 name = FileItemName(node.name),
                                 visual = FileVisual(node.name, isFolder = true),
-                                metadata = if (row.isLoading) {
-                                    listOf(tr("加载中…", "Loading…", "読み込み中…", "불러오는 중…", "載入中…"))
-                                } else emptyList(),
+                                metadata = meta,
                             )
                         } else {
-                            ResolvedFile(node.relativePath, node.sizeBytes, node.hash.ifBlank { null }).filePresentation(node.id)
+                            val base = ResolvedFile(node.relativePath, node.sizeBytes, node.hash.ifBlank { null }).filePresentation(node.id)
+                            if (isNew) base.copy(metadata = listOf(newBadge) + base.metadata) else base
                         }
                         val canPreview = state.canPreviewShareNode(node)
                         val canDownload = !node.isFolder && node.hash.isNotBlank()

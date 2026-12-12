@@ -255,7 +255,13 @@ private final class PikoContainerViewController: UIViewController {
     /// 转完屏，弹出面板那一层要重新排一次。
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
-        coordinator.animate(alongsideTransition: nil) { _ in IosHostBridge.shared.turned() }
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.view.setNeedsLayout()
+            self?.view.layoutIfNeeded()
+            self?.composeController.view.setNeedsLayout()
+            self?.composeController.view.layoutIfNeeded()
+            IosHostBridge.shared.turned()
+        }
     }
 
     deinit {

@@ -59,6 +59,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.ImageBitmap
@@ -801,14 +802,26 @@ private fun ApplicationScope.BackgroundSystemTray(
             tooltip to canPauseAll
         }
     }
-    val (trayTooltip, canPauseAll) = traySummary
+    val (rawTooltip, canPauseAll) = traySummary
+    // 节流托盘提示文案更新（至少间隔 2 秒，启停切换立即刷新），避免 macOS 每帧跨 EDT -> AppKit 调 CTrayIcon.setToolTip。
+    var trayTooltip by remember { mutableStateOf(rawTooltip) }
+    LaunchedEffect(Unit) {
+        var lastAppliedNanos = 0L
+        var lastActive = hasActiveTransfersState.value
+        snapshotFlow { traySummary.first to hasActiveTransfersState.value }.collect { (candidate, active) ->
+            val now = System.nanoTime()
+            val immediate = active != lastActive || candidate == "Piko" || trayTooltip == "Piko"
+            if (candidate != trayTooltip && (immediate || now - lastAppliedNanos >= 2_000_000_000L)) {
+                trayTooltip = candidate
+                lastAppliedNanos = now
+                lastActive = active
+            }
+        }
+    }
     val showLabel = tr("显示 Piko", "Show Piko", "Pikoを表示", "Piko 표시", "顯示 Piko")
     val transfersLabel = tr("打开任务页", "Open tasks", "タスクを開く", "작업 열기", "開啟任務頁")
-    val pauseAllLabel = if (canPauseAll) {
-        tr("全部暂停", "Pause all", "すべて一時停止", "모두 일시 중지", "全部暫停")
-    } else {
-        null
-    }
+    val pauseAllText = tr("全部暂停", "Pause all", "すべて一時停止", "모두 일시 중지", "全部暫停")
+    val pauseAllLabel = if (canPauseAll) pauseAllText else null
     val quitLabel = tr("立即退出", "Quit now", "今すぐ終了", "지금 종료", "立即結束")
     val pauseAllFromTray = remember(services) {
         {
@@ -839,9 +852,8 @@ private fun ApplicationScope.BackgroundSystemTray(
             menu = {
                 Item(showLabel, onClick = onShow)
                 Item(transfersLabel, onClick = onOpenTransfers)
-                if (pauseAllLabel != null) {
-                    Item(pauseAllLabel, onClick = pauseAllFromTray)
-                }
+                // 保持菜单项结构静态并通过 enabled 控制可用性，避免状态切换时在 macOS 反复重建 CMenuItem。
+                Item(pauseAllText, enabled = canPauseAll, onClick = pauseAllFromTray)
                 Item(quitLabel, onClick = onQuit)
             },
         )
@@ -899,7 +911,10 @@ private fun backgroundTooltip(downloads: Collection<DownloadTask>, uploads: Coll
 private fun transferSummary(verb: String, count: Int, doneBytes: Long, totalBytes: Long): String? = when {
     count == 0 -> null
     totalBytes <= 0 -> tr("正在${verb} $count 个文件", "$verb ${enCount(count, "file", "files")}", "$count ファイルを${verb}中", "파일 ${count}개 $verb 중", "正在${verb} $count 個檔案")
-    else -> tr("正在${verb} $count 个文件，${doneBytes * 100 / totalBytes}%", "$verb ${enCount(count, "file", "files")}, ${doneBytes * 100 / totalBytes}%", "$count ファイルを${verb}中、${doneBytes * 100 / totalBytes}%", "파일 ${count}개 $verb 중, ${doneBytes * 100 / totalBytes}%", "正在${verb} $count 個檔案，${doneBytes * 100 / totalBytes}%")
+    else -> {
+        val bucketedPercent = ((doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100) / 5) * 5
+        tr("正在${verb} $count 个文件，$bucketedPercent%", "$verb ${enCount(count, "file", "files")}, $bucketedPercent%", "$count ファイルを${verb}中、$bucketedPercent%", "파일 ${count}개 $verb 중, $bucketedPercent%", "正在${verb} $count 個檔案，$bucketedPercent%")
+    }
 }
 
 /**
@@ -917,7 +932,8 @@ internal fun bringToFront(window: java.awt.Frame) {
 private fun createServices(settings: DesktopSettingsStore, preferences: DesktopPikoPreferences): PikoServices {
     // 进程级作用域，与 Android 的 appScope 对应：下载与会话刷新不随某个窗口的组合结束
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val desktopTransportBudget = (Runtime.getRuntime().maxMemory() / 8L).coerceAtMost(512L * 1024 * 1024)
+    val desktopTransportBudget = (Runtime.getRuntime().maxMemory() / 8L)
+        .coerceIn(64L * 1024 * 1024, 192L * 1024 * 1024)
     val gate = checkNotNull(ViewerMode.gate)
     val clientManager = PikoClientManager(
         sessionStore = desktopSessionStore(),

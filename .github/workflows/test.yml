@@ -291,7 +291,7 @@ jobs:
             if (Test-Path desktopApp/build/reports/tests) {
               Copy-Item desktopApp/build/reports/tests desktopApp/build/reports/tests-attempt1 -Recurse -Force
             }
-            .\gradlew.bat :desktopApp:desktopTest --stacktrace --rerun-tasks
+            .\gradlew.bat :desktopApp:desktopTest --stacktrace --rerun-tasks --refresh-dependencies
           }
 
       - name: Upload test report

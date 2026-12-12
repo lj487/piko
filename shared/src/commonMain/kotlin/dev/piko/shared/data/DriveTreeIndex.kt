@@ -18,6 +18,7 @@ import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.FileTag
 import io.github.nihildigit.pikpak.SearchHit
 import io.github.nihildigit.pikpak.TaskPhase
+import io.github.nihildigit.pikpak.shareIdFromUrl
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -620,6 +621,22 @@ internal class DriveTreeIndex(
                     null
                 }
             }
+        }
+    }
+
+    internal fun findFirstByShareId(shareId: String): String? {
+        if (shareId.isBlank()) return null
+        disk?.let { return if (closed) null else it.findFirstByShareId(shareId) }
+        return withPikoLock(lock) {
+            var fileMatch: String? = null
+            for (file in state.value.entries.values) {
+                val matched = file.params["original_share_id"] == shareId ||
+                    shareIdFromUrl(file.sourceUrl.orEmpty()) == shareId
+                if (!matched) continue
+                if (file.isFolder) return@withPikoLock file.id
+                if (fileMatch == null) fileMatch = file.id
+            }
+            fileMatch
         }
     }
 

@@ -32,19 +32,6 @@ internal fun createIosLocalImageGuardInterceptor(
     },
 )
 
-internal fun createIosLocalImageGuardInterceptor(
-    maxBytes: Long = MAX_LOCAL_IMAGE_BYTES,
-): LocalImageGuardInterceptor = LocalImageGuardInterceptor(
-    maxBytes = maxBytes,
-    platformLocalPath = { data ->
-        if (data is NSURL && data.scheme?.lowercase() == "file") {
-            data.path?.takeIf { it.isNotBlank() }?.toPath()
-        } else {
-            null
-        }
-    },
-)
-
 /**
  * iOS 上 Coil 既没有 OkHttp 也没有 JVM 的 ServiceLoader，取图的网络层必须显式接上：
  * 用宿主传入的辅助传输（`dev.piko.shared.network.createIosAuxiliaryHttpClient`）建 fetcher。

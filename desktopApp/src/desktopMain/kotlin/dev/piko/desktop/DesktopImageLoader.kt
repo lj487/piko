@@ -25,7 +25,25 @@ import okio.Path.Companion.toOkioPath
 
 private const val DESKTOP_IMAGE_DISK_CACHE_BYTES = 512L * 1024L * 1024L
 private const val DESKTOP_IMAGE_MIN_MEMORY_BYTES = 32L * 1024L * 1024L
-private const val DESKTOP_IMAGE_MAX_MEMORY_BYTES = 128L * 1024L * 1024L
+private const val DESKTOP_IMAGE_MAX_MEMORY_BYTES = 96L * 1024L * 1024L
+
+internal fun createDesktopLocalImageGuardInterceptor(
+    maxBytes: Long = MAX_LOCAL_IMAGE_BYTES,
+): LocalImageGuardInterceptor = LocalImageGuardInterceptor(
+    maxBytes = maxBytes,
+    platformLocalPath = { data ->
+        when (data) {
+            is File -> data.toOkioPath()
+            is NioPath -> data.toOkioPath()
+            is URI -> if (data.scheme.equals("file", ignoreCase = true)) {
+                runCatching { File(data).toOkioPath() }.getOrNull()
+            } else {
+                null
+            }
+            else -> null
+        }
+    },
+)
 
 internal fun createDesktopLocalImageGuardInterceptor(
     maxBytes: Long = MAX_LOCAL_IMAGE_BYTES,

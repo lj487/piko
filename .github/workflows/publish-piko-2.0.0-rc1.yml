@@ -13,140 +13,46 @@ jobs:
   publish:
     if: github.repository == 'lj487/piko' && github.ref == 'refs/heads/codex/publish-piko-2.0.0-rc1'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
     permissions:
       contents: write
       actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: lj487/piko
-      SOURCE_RUN: '48944903645'
       SOURCE_SHA: '3277fc29db03611cfcae976ddeaec29c0d3bff30'
+      SOURCE_RUN: '48944903645'
+      RELEASE_ID: '479320228'
       RELEASE_TAG: 'piko-2.0.0-rc1'
     steps:
-      - name: Verify exact successful source run
+      - name: Verify source run and exact existing draft assets
         shell: bash
         run: |
           set -euo pipefail
-          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .head_branch == "codex/piko-2.0" and .name == "Piko 2.0 unified UI preview" and .status == "completed" and .conclusion == "success"'
-          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN/jobs" | jq -e '.total_count == 5 and ([.jobs[].conclusion] | all(. == "success"))'
-      - name: Download piko-windows-x64-2.0.0.msi
-        uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          repository: lj487/piko
-          run-id: 48944903645
-          artifact-ids: 16605315838
-          path: dist
-          skip-decompress: true
-      - name: Download piko-windows-x64-2.0.0.7z
-        uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          repository: lj487/piko
-          run-id: 48944903645
-          artifact-ids: 16605745006
-          path: dist
-          skip-decompress: true
-      - name: Download piko-windows-arm64-2.0.0.msi
-        uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          repository: lj487/piko
-          run-id: 48944903645
-          artifact-ids: 16605000683
-          path: dist
-          skip-decompress: true
-      - name: Download piko-windows-arm64-2.0.0.7z
-        uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          repository: lj487/piko
-          run-id: 48944903645
-          artifact-ids: 16605515034
-          path: dist
-          skip-decompress: true
-      - name: Download piko-ios-arm64-2.0.0.ipa
-        uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          repository: lj487/piko
-          run-id: 48944903645
-          artifact-ids: 16607283548
-          path: dist
-          skip-decompress: true
-      - name: Verify exact artifact bytes and IPA metadata
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat > dist/SHA256SUMS.txt <<'SUMS'
-          2b272ffe7d444005f904c83ab7ae83cf38e17c1ba467bfcfb24d77c83a65c01d  piko-windows-x64-2.0.0.msi
-          6186a7ff4b8226a37e6f9a4d33b7daaf3c0f6d4fcdb730efe5ad9fe3fb057662  piko-windows-x64-2.0.0.7z
-          e7121238431c188ff878605cf0f79f1c1e08d2fb9501b1fceaab0ea8780ec0bb  piko-windows-arm64-2.0.0.msi
-          f4b6940886e09dab94b66ae9185c0a54387f73cffb455e6491dcda226cd202ac  piko-windows-arm64-2.0.0.7z
-          e149ddb3d4f569f09f02f4b2e7812355fc57404979b3822b8fbd06e7a7a0a328  piko-ios-arm64-2.0.0.ipa
-          SUMS
-          (cd dist && sha256sum --check SHA256SUMS.txt)
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .head_branch == "codex/piko-2.0" and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$GH_REPO/releases/$RELEASE_ID" > draft.json
           python3 - <<'PY'
-          import pathlib, plistlib, zipfile
-          d = pathlib.Path("dist")
-          assert len(list(d.glob("*.msi"))) == 2
-          assert len(list(d.glob("*.7z"))) == 2
-          assert len(list(d.glob("*.ipa"))) == 1
-          for p in d.glob("*.msi"):
-              with p.open("rb") as f: assert f.read(8) == bytes.fromhex("d0cf11e0a1b11ae1")
-          for p in d.glob("*.7z"):
-              with p.open("rb") as f: assert f.read(6) == bytes.fromhex("377abcaf271c")
-          with zipfile.ZipFile(d / "piko-ios-arm64-2.0.0.ipa") as z:
-              root = "Payload/Piko.app/"
-              assert z.testzip() is None
-              names = z.namelist()
-              assert root + "Piko" in names
-              assert root + "Frameworks/MobileVLCKit.framework/MobileVLCKit" in names
-              assert root + "COPYING.txt" in names
-              assert any(n.startswith(root + "compose-resources/") for n in names)
-              info = plistlib.loads(z.read(root + "Info.plist"))
-              assert info["CFBundleShortVersionString"] == "2.0.0"
-              assert str(info["CFBundleVersion"]) == "2000000"
-              assert info["MinimumOSVersion"] == "15.0"
-              assert root + "embedded.mobileprovision" not in names
+          import os, json
+          d = json.load(open("draft.json"))
+          expected = {"piko-ios-arm64-2.0.0.ipa":"sha256:e149ddb3d4f569f09f02f4b2e7812355fc57404979b3822b8fbd06e7a7a0a328","piko-windows-arm64-2.0.0.7z":"sha256:f4b6940886e09dab94b66ae9185c0a54387f73cffb455e6491dcda226cd202ac","piko-windows-arm64-2.0.0.msi":"sha256:e7121238431c188ff878605cf0f79f1c1e08d2fb9501b1fceaab0ea8780ec0bb","piko-windows-x64-2.0.0.7z":"sha256:6186a7ff4b8226a37e6f9a4d33b7daaf3c0f6d4fcdb730efe5ad9fe3fb057662","piko-windows-x64-2.0.0.msi":"sha256:2b272ffe7d444005f904c83ab7ae83cf38e17c1ba467bfcfb24d77c83a65c01d","SHA256SUMS.txt":"sha256:848e0caf486de3bf837e4dca1364f9bb248683ad48828a903aa4f2d284b4ad9f"}
+          assert d["id"] == int(os.environ["RELEASE_ID"])
+          assert d["tag_name"] == os.environ["RELEASE_TAG"]
+          assert d["target_commitish"] == os.environ["SOURCE_SHA"]
+          assert d["draft"] and d["prerelease"]
+          assert len(d["assets"]) == 6
+          assert all(a["state"] == "uploaded" for a in d["assets"])
+          assert {a["name"]: a["digest"] for a in d["assets"]} == expected
           PY
-      - name: Stage and verify release then publish prerelease
+      - name: Create exact source tag if absent and publish existing draft
         shell: bash
         run: |
           set -euo pipefail
-          cat > release-notes.md <<'NOTES'
-          ## Piko 2.0.0 RC1 预览版
-
-          - Windows 与 iOS 统一五个一级入口：片库、最近、文件、任务、我的；保留经典界面切换。
-          - 整合人物索引、头像封面海报、元数据、整理审核与撤回、Hub/Jasna 桥接及上游缓存和传输改进。
-          - 保留 Viewer 原生播放器，iOS 包含 VLC；Windows 提供 x64 和 ARM64 的 MSI 与便携包。
-          - 五项 CI 任务全部成功。真实网盘并发、旧版本实库升级、跨端联调和真机验收仍需测试。
-
-          Windows 包未经过正式代码签名；iOS IPA 未签名，需要用户签名侧载（iOS 15+）。安装前备份本地数据和云端索引。
-
-          此 RC1 复用已经验证的 2.0.0 构建，应用内部版本仍为 2.0.0（iOS 构建号 2000000）。不替代正式版，不发布 release.json，不合并 main。
-
-          [构建与测试报告](https://github.com/lj487/piko/actions/runs/48944903645) · [源码提交](https://github.com/lj487/piko/commit/3277fc29db03611cfcae976ddeaec29c0d3bff30)
-          NOTES
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,targetCommitish | jq -e --arg sha "$SOURCE_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha'
-            gh release upload "$RELEASE_TAG" dist/* --clobber
-          else
-            gh release create "$RELEASE_TAG" dist/* --target "$SOURCE_SHA" --title "Piko 2.0.0 RC1" --notes-file release-notes.md --draft --prerelease --latest=false
+          ref="repos/$GH_REPO/git/ref/tags/$RELEASE_TAG"
+          if ! gh api "$ref" > tag.json; then
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$SOURCE_SHA" > tag.json
           fi
-          gh release view "$RELEASE_TAG" --json assets,isDraft,isPrerelease,targetCommitish > release.json
-          python3 - <<'PY'
-          import hashlib, json, pathlib, os
-          r = json.load(open("release.json"))
-          assert r["isDraft"] and r["isPrerelease"] and r["targetCommitish"] == os.environ["SOURCE_SHA"]
-          expected = {}
-          for p in pathlib.Path("dist").iterdir():
-              with p.open("rb") as f: expected[p.name] = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
-          assert len(expected) == 6
-          assert {a["name"]: a["digest"] for a in r["assets"]} == expected
-          PY
-          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$SOURCE_SHA"
-          gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
-          gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,url,assets | jq -e '(.isDraft | not) and .isPrerelease and (.assets | length == 6)'
+          jq -e --arg sha "$SOURCE_SHA" '.object.sha == $sha and .object.type == "commit"' tag.json
+          gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false -F prerelease=true -f make_latest=false > published.json
+          jq -e --arg tag "$RELEASE_TAG" '(.draft | not) and .prerelease and .tag_name == $tag and (.assets | length == 6)' published.json
+          test "$(gh api "$ref" --jq .object.sha)" = "$SOURCE_SHA"
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" != "$RELEASE_TAG"

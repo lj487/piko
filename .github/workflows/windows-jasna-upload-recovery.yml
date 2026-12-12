@@ -3,7 +3,7 @@ name: Windows Jasna upload recovery
 # its update channel remain unchanged. Build on PR; publish only from main.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, migration/upstream-stage3-cache, migration/upstream-stage4-transfers]
     paths:
       - '.github/workflows/windows-jasna-upload-recovery.yml'
       - 'desktopApp/src/desktopMain/kotlin/dev/piko/desktop/JasnaUploadBridge.kt'
@@ -13,6 +13,9 @@ on:
       - '.github/scripts/verify-jasna-bridge-package.ps1'
       - 'desktopApp/src/desktopTest/kotlin/dev/piko/desktop/JasnaUploadBridgeTest.kt'
       - 'shared/src/commonMain/kotlin/dev/piko/shared/upload/**'
+      - 'shared/src/commonMain/kotlin/dev/piko/shared/download/**'
+      - 'shared/src/commonMain/kotlin/dev/piko/shared/data/**'
+      - 'shared/src/commonMain/kotlin/dev/piko/shared/media/cache/**'
   push:
     branches: [main]
     paths:
@@ -60,6 +63,7 @@ jobs:
       ORG_GRADLE_PROJECT_pikoJasnaStandalone: 'true'
       VERSION: ${{ needs.version.outputs.name }}
       SIGNING_POLICY: test-signing
+      GRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE: 'true'
     steps:
       - uses: actions/checkout@v5
 
@@ -80,16 +84,21 @@ jobs:
         id: test
         shell: pwsh
         run: |
-          .\gradlew.bat :shared:desktopTest :desktopApp:desktopTest '-Ppiko.enableAndroid=false' --no-daemon --stacktrace `
+          .\gradlew.bat :shared:desktopTest :desktopApp:desktopTest '-Ppiko.enableAndroid=false' --no-daemon --stacktrace '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true' `
             '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
             '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
           if ($LASTEXITCODE -ne 0) {
             Write-Warning "desktopTest failed on first attempt (exit $LASTEXITCODE), archiving report and retrying..."
             "retried=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            if (Test-Path desktopApp/build/reports/tests) {
-              Copy-Item desktopApp/build/reports/tests desktopApp/build/reports/tests-attempt1 -Recurse -Force
+            foreach ($module in @('shared', 'desktopApp')) {
+              if (Test-Path "$module/build/reports/tests") {
+                Copy-Item "$module/build/reports/tests" "$module/build/reports/tests-attempt1" -Recurse -Force
+              }
+              if (Test-Path "$module/build/test-results") {
+                Copy-Item "$module/build/test-results" "$module/build/test-results-attempt1" -Recurse -Force
+              }
             }
-            .\gradlew.bat :shared:desktopTest :desktopApp:desktopTest '-Ppiko.enableAndroid=false' --no-daemon --stacktrace --rerun-tasks `
+            .\gradlew.bat :shared:desktopTest :desktopApp:desktopTest '-Ppiko.enableAndroid=false' --no-daemon --stacktrace '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true' --rerun-tasks `
               '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
               '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
           }
@@ -105,8 +114,14 @@ jobs:
         with:
           name: desktop-test-report-${{ matrix.arch }}
           path: |
+            shared/build/reports/tests
+            shared/build/reports/tests-attempt1
+            shared/build/test-results
+            shared/build/test-results-attempt1
             desktopApp/build/reports/tests
             desktopApp/build/reports/tests-attempt1
+            desktopApp/build/test-results
+            desktopApp/build/test-results-attempt1
           if-no-files-found: ignore
           retention-days: 7
 

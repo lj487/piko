@@ -218,8 +218,8 @@ val bundledAppResources = tasks.register<Sync>("bundledAppResources") {
     // JNA 的 jnidispatch 从实际打进包里的那个 jna jar 取：原生库与 Java 端版本不一致时 JNA 拒绝载入。
     // 免得它每次启动都解压到 %TEMP%，见 BundledNatives.kt 的 useBundledJnaDispatch。只做了 Windows：
     // 别的系统未验证 JNA 在禁止解压时的查找规则，照旧解压
+    val desktopRuntimeFiles = configurations.named("desktopRuntimeClasspath").flatMap { it.elements }
     if (isWindowsHost) {
-        val desktopRuntimeFiles = configurations.named("desktopRuntimeClasspath").flatMap { it.elements }
         from(
             desktopRuntimeFiles.map { files ->
                 files.filter { Regex("""jna-[0-9][0-9.]*\.jar""").matches(it.asFile.name) }
@@ -230,16 +230,29 @@ val bundledAppResources = tasks.register<Sync>("bundledAppResources") {
             eachFile { path = "jna/$name" }
             includeEmptyDirs = false
         }
-        from(
-            desktopRuntimeFiles.map { files ->
-                files.filter { Regex("""sqlite-jdbc-[0-9][0-9.]*\.jar""").matches(it.asFile.name) }
-                    .map { archiveOps.zipTree(it.asFile) }
-            },
-        ) {
-            include("org/sqlite/native/Windows/${if (hostArch == "arm64") "aarch64" else "x86_64"}/sqlitejdbc.dll")
-            eachFile { path = "sqlite/$name" }
-            includeEmptyDirs = false
-        }
+    }
+    // 桌面四架构统一将 androidx.sqlite:sqlite-bundled 的原生库（含 WoA64 自编 sqliteJni.dll）
+    // 预提取至单一规范路径 appResources/common/sqlite/，避免运行期释放临时文件，并供 Linux 规范路径 dlopen 预加载。
+    val sqliteJarRegex = if (isWindowsHost && hostArch == "arm64") {
+        Regex("""sqlite-woa64.*\.jar""")
+    } else {
+        Regex("""sqlite-bundled-jvm-[0-9].*\.jar""")
+    }
+    val sqliteNativeEntry = when {
+        isWindowsHost && hostArch == "arm64" -> "natives/windows_arm64/sqliteJni.dll"
+        isWindowsHost -> "natives/windows_x64/sqliteJni.dll"
+        isMacHost -> "natives/osx_arm64/libsqliteJni.dylib"
+        else -> "natives/linux_$hostArch/libsqliteJni.so"
+    }
+    from(
+        desktopRuntimeFiles.map { files ->
+            files.filter { sqliteJarRegex.matches(it.asFile.name) }
+                .map { archiveOps.zipTree(it.asFile) }
+        },
+    ) {
+        include(sqliteNativeEntry)
+        eachFile { path = "sqlite/$name" }
+        includeEmptyDirs = false
     }
     // Toast 的 AUMID 登记要一个磁盘上的图标文件，exe 里内嵌的那份用不上；.torrent 关联另用独立文档图标
     from("src/desktopMain/resources/app-icon.png")
@@ -459,12 +472,12 @@ tasks.withType<Test>().configureEach {
     jvmArgs(linuxJvmArgs)
     // 播放冒烟读仓库里的样片，路径由这里给出，不依赖测试进程的工作目录
     systemProperty("piko.testdata", testdataMediaDir)
-    // 差分还原的用例载入与安装包同一份 libzstd：release.yml 在 arm64 的打包机上也跑这些测试，验的就是那一份
+    // 差分还原与随包 SQLite 用例载入与安装包同一份原生库：release.yml 在 arm64 的打包机上也跑这些测试，验的就是那一份
+    dependsOn(bundledAppResources)
+    val resourcesDir = bundledAppResourcesDir.get().asFile
+    systemProperty("piko.test.sqlite", resourcesDir.resolve("sqlite").absolutePath)
     if (isWindowsHost) {
-        dependsOn(bundledAppResources)
-        val resourcesDir = bundledAppResourcesDir.get().asFile
         systemProperty("piko.test.zstd", resourcesDir.resolve("zstd").absolutePath)
-        systemProperty("piko.test.sqlite", resourcesDir.resolve("sqlite").absolutePath)
     }
 }
 tasks.withType<JavaExec>().configureEach {

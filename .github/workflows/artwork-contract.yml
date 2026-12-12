@@ -5,10 +5,13 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: artwork-contract-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   shared:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -16,11 +19,53 @@ jobs:
           java-version: '25'
           distribution: temurin
       - uses: gradle/actions/setup-gradle@v5
-      - run: ./gradlew :shared:desktopTest --tests '*ArtworkPreflightTest*' --tests '*CloudPeopleEditsTest*' --tests '*PictureFallbackTest*' --tests '*ProcessingSyncTest*' :ui:compileKotlinDesktop --no-daemon --stacktrace
+      - name: Test published SDK with network retries
+        id: published
+        shell: bash
+        run: |
+          set +e
+          bash scripts/ci/retry-gradle-network.sh ./gradlew :shared:desktopTest --tests '*ArtworkPreflightTest*' --tests '*CloudPeopleEditsTest*' --tests '*PictureFallbackTest*' --tests '*ProcessingSyncTest*' :ui:compileKotlinDesktop --no-configuration-cache --no-daemon --stacktrace
+          status=$?
+          set -e
+          if [ "$status" -eq 75 ]; then
+            echo "fallback=true" >> "$GITHUB_OUTPUT"
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          else
+            echo "fallback=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout upstream SDK source
+        if: steps.published.outputs.fallback == 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: NihilDigit/pikpak-kotlin
+          path: pikpak-kotlin
+      - name: Configure source SDK fallback
+        if: steps.published.outputs.fallback == 'true'
+        shell: bash
+        run: |
+          echo "pikpak.sdk.dir=pikpak-kotlin" >> local.properties
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            printf 'sdk.dir=%s\n' "$ANDROID_HOME" > pikpak-kotlin/local.properties
+          fi
+          echo "SDK source commit: $(git -C pikpak-kotlin rev-parse HEAD)"
+      - name: Test source SDK fallback
+        if: steps.published.outputs.fallback == 'true'
+        shell: bash
+        run: bash scripts/ci/retry-gradle-network.sh ./gradlew :shared:desktopTest --tests '*ArtworkPreflightTest*' --tests '*CloudPeopleEditsTest*' --tests '*PictureFallbackTest*' --tests '*ProcessingSyncTest*' :ui:compileKotlinDesktop --no-configuration-cache --no-daemon --stacktrace
+      - name: Archive test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: artwork-shared-test-results
+          path: |
+            shared/build/test-results/
+            shared/build/reports/tests/
+          if-no-files-found: ignore
   windows:
     if: github.ref_name == 'feature/unified-artwork-windows-20261212'
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -28,4 +73,11 @@ jobs:
           java-version: '25'
           distribution: zulu
       - uses: gradle/actions/setup-gradle@v5
-      - run: .\gradlew.bat :desktopApp:compileKotlinDesktop :desktopApp:desktopTest --tests '*ViewerParityEntryTest*' --stacktrace
+      - name: Windows compile and parity test
+        shell: bash
+        run: bash scripts/ci/retry-gradle-network.sh ./gradlew :desktopApp:compileKotlinDesktop :desktopApp:desktopTest --tests '*ViewerParityEntryTest*' --no-configuration-cache --no-daemon --stacktrace
+  ios-native:
+    if: github.ref_name == 'feature/unified-artwork-20261212'
+    uses: ./.github/workflows/ios-native.yml
+    with:
+      sdk-main: true

@@ -45,6 +45,7 @@ import dev.piko.shared.viewer.PersonKind
 import dev.piko.shared.viewer.SearchTerms
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.arrangePeople
+import dev.piko.shared.viewer.matchingPeople
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.FullScreenLoading
 import dev.piko.ui.components.PikoEmptyState

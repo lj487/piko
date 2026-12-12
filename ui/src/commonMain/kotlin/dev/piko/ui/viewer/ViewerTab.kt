@@ -100,7 +100,8 @@ fun ViewerTab(
     }
     when (tab) {
         MainTab.PEOPLE -> PeopleTab(data, scrollToTop, onOpenPerson, onPlay)
-        MainTab.RECENT -> RecentTab(data, scrollToTop, onPlay)
+        MainTab.LIBRARY -> PeopleTab(data, scrollToTop, onOpenPerson, onPlay, library = true)
+        MainTab.RECENT -> RecentTab(data, scrollToTop, onPlay, onOpenPerson)
         MainTab.TRANSFERS -> Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             data.work?.let { WorkRows(data, it, onOpenPane, "tasks") } ?: ComputerTasksRow(data)
         }
@@ -566,6 +567,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
     val failed = jobs.count { it.state == JobState.FAILED }
     val classic = page == "classic"
     val tasks = page == "tasks"
+    TaskCenter(data, page)
     if (classic || tasks || page == "library" || page == "index") {
         SettingsGroup(tr("片库管理", "Library", "ライブラリ", "라이브러리", "片庫管理")) {
             if (classic || tasks || page == "library") {
@@ -1108,6 +1110,7 @@ private fun ManagementHome(data: ViewerData, transfers: () -> Unit, openPane: (S
             tr("电脑审核、Jasna 任务与远程回执", "Desktop review, Jasna and remote results", "PC確認・Jasna・リモート結果", "", "電腦審核、Jasna 任務與遠端回執"), Icons.Outlined.CloudDownload),
         ManagementPage("player", tr("播放设置", "Playback", "再生設定", "", "播放設定"),
             tr("画质、连续播放与播放器", "Quality, autoplay and player", "画質・連続再生・プレーヤー", "", "畫質、連續播放與播放器"), Icons.Outlined.SmartDisplay),
+        ManagementPage("details", "显示与交互", "任务详情、步骤耗时、路径、首页模块和人物海报墙", Icons.Outlined.Settings),
         ManagementPage("settings", tr("应用设置", "App settings", "アプリ設定", "", "應用程式設定"),
             tr("外观、语言、字幕、下载、网络与缓存", "Appearance, language, subtitles, downloads, network and cache", "外観・言語・字幕・ダウンロード・通信・キャッシュ", "", "外觀、語言、字幕、下載、網路與快取"), Icons.Outlined.Settings),
         ManagementPage("privacy", tr("安全与隐私", "Security and privacy", "セキュリティとプライバシー", "", "安全與隱私"),
@@ -1138,6 +1141,7 @@ private fun ManagementHome(data: ViewerData, transfers: () -> Unit, openPane: (S
     PikoDialog(onDismissRequest = { page = "" }, title = { Text(current.title) }, text = {
         Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
             val work = data.work
+            if (page == "details") TaskOptions(data)
             if (page == "index") {
                 val scope = rememberCoroutineScope()
                 val pending by data.edits.pending.collectAsStateWithLifecycle()

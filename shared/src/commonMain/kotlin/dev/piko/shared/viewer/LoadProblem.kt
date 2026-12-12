@@ -18,10 +18,12 @@ enum class LoadProblem(val code: String) {
     UNKNOWN("P0"),
     ;
 
+    val retryIndexRead: Boolean get() = this == OFFLINE || this == SERVER || this == UNKNOWN
+
     val text: String
         get() = when (this) {
             NOT_SIGNED_IN -> tr("没有登录", "Not signed in", "ログインしていません", "로그인되지 않음", "沒有登入")
-            OFFLINE -> tr("连不上网", "No connection", "接続できません", "연결할 수 없음", "連不上網")
+            OFFLINE -> tr("网络连接失败或请求超时", "Connection failed or timed out", "接続できません", "연결할 수 없음", "連不上網")
             BUSY -> tr("网盘要求停一停，过几分钟再试", "The drive is busy. Try again in a few minutes", "しばらく待ってから再試行してください", "잠시 후 다시 시도해 주세요", "網盤要求停一停，過幾分鐘再試")
             REFUSED -> tr("网盘拒绝了，可能要重新登录", "The drive refused. You may need to sign in again", "拒否されました。再ログインが必要かもしれません", "거부됨. 다시 로그인해야 할 수 있습니다", "網盤拒絕了，可能要重新登入")
             SERVER -> tr("网盘出错了，过会儿再试", "The drive had an error. Try again later", "ドライブのエラーです。後でお試しください", "드라이브 오류입니다. 나중에 다시 시도해 주세요", "網盤出錯了，過會兒再試")
@@ -38,17 +40,18 @@ enum class LoadProblem(val code: String) {
 class LoadFailure(val problem: LoadProblem) : Exception(problem.name)
 
 fun problemOf(error: Throwable): LoadProblem {
-    if (error is LoadFailure) return error.problem
-    if (error is PikPakException) {
-        val status = error.httpStatus ?: return LoadProblem.UNKNOWN
-        return when {
-            status == 429 -> LoadProblem.BUSY
-            status == 401 || status == 403 -> LoadProblem.REFUSED
-            status in 500..599 -> LoadProblem.SERVER
-            else -> LoadProblem.UNKNOWN
+    // SDK errors may wrap a transport error without carrying its HTTP status.
+    var offline = false
+    for (cause in generateSequence(error) { it.cause }.take(6)) {
+        if (cause is LoadFailure) return cause.problem
+        val status = (cause as? PikPakException)?.httpStatus
+        when {
+            status == 408 -> return LoadProblem.OFFLINE
+            status == 429 -> return LoadProblem.BUSY
+            status == 401 || status == 403 -> return LoadProblem.REFUSED
+            status != null && status in 500..599 -> return LoadProblem.SERVER
+            cause is IOException || cause::class.simpleName.orEmpty().contains("Timeout") -> offline = true
         }
     }
-    // 各平台的超时和断网类型不一样：先看是不是 IO，再看原因那一层和名字
-    val offline = error is IOException || error.cause is IOException || error::class.simpleName.orEmpty().contains("Timeout")
     return if (offline) LoadProblem.OFFLINE else LoadProblem.UNKNOWN
 }

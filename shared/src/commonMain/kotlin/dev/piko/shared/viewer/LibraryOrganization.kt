@@ -103,6 +103,7 @@ class LibraryOrganization internal constructor(
     private val status = MutableStateFlow(OrganizationProgress())
     val progress = status.asStateFlow()
     private val turn = Mutex()
+    internal var tasks: ViewerTasks? = null
     @Volatile private var account = ""
     private var recovery: OrganizationRecovery? = null
     private var attempted = 0
@@ -202,6 +203,7 @@ class LibraryOrganization internal constructor(
                         if (current == null || current.parent != destination || current.item.name != change.name || !matchesOrganizationFile(change, current.item))
                             throw ImportProblem("整理结果未能核验：${change.after}")
                         status.value = status.value.copy(finished = status.value.finished + 1, changed = status.value.changed + 1)
+                        tasks?.record(owner, Operation.ORGANIZE, TaskLine("已核验 ${status.value.finished} / ${plan.changes.size}", StepState.DONE, "${change.before}\n${change.after}"), persist = false)
                     }
                 }
             }
@@ -233,10 +235,12 @@ class LibraryOrganization internal constructor(
                     try {
                         withContext(NonCancellable) { restoreOrganizationChange(drive, change) { checkOwner(owner) } }
                         status.value = status.value.copy(changed = status.value.changed + 1)
+                        tasks?.record(owner, Operation.ORGANIZE, TaskLine("恢复原位置", StepState.DONE, change.before), persist = false)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         failed++
+                        tasks?.record(owner, Operation.ORGANIZE, TaskLine("恢复失败", StepState.FAILED, change.before, context.reason(e)), persist = false)
                         status.value = status.value.copy(failed = failed, message = "${change.before}：${context.reason(e)}")
                     }
                     status.value = status.value.copy(finished = status.value.finished + 1)
@@ -284,14 +288,29 @@ class LibraryOrganization internal constructor(
     private fun launch(message: String, task: suspend (String) -> Unit) {
         val owner = context.owner ?: return
         if (account != owner || !turn.tryLock()) return
-        status.value = status.value.copy(running = true, message = message)
+        tasks?.record(owner, Operation.ORGANIZE, TaskLine(message, StepState.ACTIVE), fresh = true)
+        status.value = status.value.copy(running = true, message = message, failed = 0)
         context.scope.launch(Dispatchers.Default) {
             try {
                 ViewerBusy.holding { task(owner) }
+                val result = status.value
+                result.preview?.let { plan ->
+                    plan.changes.forEach { tasks?.record(owner, Operation.ORGANIZE, TaskLine("预览 · 原位置 → 目标位置", StepState.WAIT, "${it.before}\n${it.after}"), persist = false) }
+                    plan.skipped.forEach { tasks?.record(owner, Operation.ORGANIZE, TaskLine("未整理", StepState.SKIP, it), persist = false) }
+                    plan.reviews.forEach { tasks?.record(owner, Operation.ORGANIZE, TaskLine("待审核", StepState.WAIT, it.joinToString("\n")), persist = false) }
+                }
+                tasks?.record(owner, Operation.ORGANIZE, TaskLine("${result.message}\n变更 ${result.changed} · 失败 ${result.failed} · 可恢复 ${result.recoverable}",
+                    when { result.failed > 0 && result.changed > 0 -> StepState.PARTIAL; result.failed > 0 -> StepState.FAILED
+                        result.preview != null -> StepState.WAIT; else -> StepState.DONE }))
             } catch (e: CancellationException) {
+                tasks?.record(owner, Operation.ORGANIZE, TaskLine("整理中断", StepState.CANCEL))
                 throw e
             } catch (e: Exception) {
-                if (account == owner) status.value = status.value.copy(message = context.reason(e))
+                if (account == owner) {
+                    status.value = status.value.copy(message = context.reason(e), failed = 1)
+                    tasks?.record(owner, Operation.ORGANIZE, TaskLine("已变更 ${status.value.changed} · 可恢复 ${status.value.recoverable}",
+                        if (status.value.changed > 0) StepState.PARTIAL else StepState.FAILED, reason = context.reason(e)))
+                }
             } finally {
                 if (account == owner) status.value = status.value.copy(running = false)
                 turn.unlock()

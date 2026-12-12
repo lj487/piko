@@ -211,7 +211,7 @@ fun PikoMainScaffold(
     // 同一工作区内仍由 rememberSaveable 保留用户主动切换的页面。
     val desktopViewer = ViewerMode.active && videoPlayer is VideoPlayerHost.Detached
     var currentTab by rememberSaveable(account) {
-        mutableStateOf(if (desktopViewer) MainTab.PEOPLE else workspaceModel.lastMainTab)
+        mutableStateOf(if (desktopViewer) MainTab.home else workspaceModel.lastMainTab)
     }
     var libraryResetRequests by remember { mutableIntStateOf(0) }
     var spaceMapResetRequests by remember { mutableIntStateOf(0) }
@@ -597,7 +597,7 @@ fun PikoMainScaffold(
             when (tab) {
                 MainTab.FILES -> filesScrollToTop++
                 MainTab.TRANSFERS -> transfersScrollToTop++
-                MainTab.PEOPLE, MainTab.RECENT -> viewerScrollToTop++
+                MainTab.PEOPLE, MainTab.RECENT, MainTab.LIBRARY -> viewerScrollToTop++
                 MainTab.SETTINGS -> Unit
             }
         }

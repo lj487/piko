@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.AccountBox
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.HighQuality
@@ -59,6 +60,7 @@ import dev.piko.ui.components.PinnedPriority
 import dev.piko.ui.components.iconBarItem
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 /** 一个人的全部视频，不管文件在哪个文件夹。先显示手机上存着的，再换成网盘现在的。 */
 @Composable
@@ -72,25 +74,22 @@ fun ViewerPersonScreen(
     val state by data.people.state.collectAsStateWithLifecycle()
     val choices by data.settings.flow.collectAsStateWithLifecycle()
     val history by data.history.flow.collectAsStateWithLifecycle()
-    var attempt by remember(personId) { mutableIntStateOf(0) }
+    val person = state.index?.person(personId)
+    var attempt by remember(personId, state.fileName, person?.videoIds) { mutableIntStateOf(0) }
     var videos by remember(personId) { mutableStateOf<List<FileStat>?>(null) }
+    var checking by remember(personId) { mutableStateOf(false) }
     var problem by remember(personId) { mutableStateOf<LoadProblem?>(null) }
     var onlyUnwatched by rememberSaveable(personId) { mutableStateOf(false) }
     var onlySubtitled by rememberSaveable(personId) { mutableStateOf(false) }
+    var detail by remember(personId) { mutableStateOf<FileStat?>(null) }
     var editing by remember(personId) { mutableStateOf<Editing?>(null) }
     var joined by remember(personId) { mutableStateOf(false) }
     var requestJasna by remember(personId) { mutableStateOf(false) }
     // 正在选视频；null 是没在选
     var picked by remember(personId) { mutableStateOf<Set<String>?>(null) }
-    val person = state.index?.person(personId)
     // 并到别人那里以后，这一页就没有了
     LaunchedEffect(joined, person == null) { if (joined && person == null) onBack() }
-    // 这个人的视频先唤醒：长期没看的放的时候不用等云端恢复
-    LaunchedEffect(personId) {
-        val ids = data.people.state.value.index?.person(personId)?.videoIds.orEmpty()
-        data.work?.let { work -> if (ids.isNotEmpty()) work.detached { work.warm.soon(ids) } }
-    }
-    LaunchedEffect(personId, attempt, person?.videoIds) {
+    LaunchedEffect(personId, attempt, person?.videoIds, state.fileName) {
         if (joined) return@LaunchedEffect
         try {
             problem = null
@@ -98,19 +97,32 @@ fun ViewerPersonScreen(
             val now = data.people.state.value.index?.person(personId)
                 ?: throw LoadFailure(data.people.state.value.problem ?: LoadProblem.GONE)
             if (videos == null || attempt == 0) data.people.knownVideos(now)?.let { videos = it }
-            if (attempt > 0 || videos == null || data.people.needsCheck(now)) videos = data.people.freshVideos(now)
+            if (attempt > 0 || videos == null || data.people.needsCheck(now)) {
+                checking = true
+                videos = data.people.freshVideos(now)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val failed = data.failed(e)
             // 索引里写着的已经摆出来了，没核对成不打扰；人点了重试才说
             if (videos == null || attempt > 0) problem = failed
+        } finally {
+            checking = false
         }
     }
     val index = state.index
     // 刚归到别人那里、拿掉的马上不列，不等网盘
     val all = videos?.filter { person == null || person.folderId != null || it.id in person.videoIds }
-    val retry = { attempt++; Unit }
+    val retry: () -> Unit = { if (!checking) attempt++ }
+    val refresh = iconBarItem(
+        icon = Icons.Outlined.CloudDownload,
+        label = tr("从网盘核对影片", "Check videos on drive", "動画をドライブで確認", "", "從網盤核對影片"),
+        onClick = retry,
+        priority = 0,
+        enabled = !checking,
+        key = "check-videos",
+    )
     val starred = personId in choices.favourites
     val star = iconBarItem(
         icon = if (starred) Icons.Filled.Star else Icons.Outlined.StarOutline,
@@ -181,7 +193,7 @@ fun ViewerPersonScreen(
                 key = "remove",
             ),
         )
-        else -> listOfNotNull(star, select.takeIf { choices.writes != ViewerWrites.VIEW && !all.isNullOrEmpty() }, portrait.takeIf { editable && data.canChangePortrait(index) }, edit.takeIf { editable }, computer.takeIf { person != null && !person.isDraft && person.folderId == null })
+        else -> listOfNotNull(star, refresh, select.takeIf { choices.writes != ViewerWrites.VIEW && !all.isNullOrEmpty() }, portrait.takeIf { editable && data.canChangePortrait(index) }, edit.takeIf { editable }, computer.takeIf { person != null && !person.isDraft && person.folderId == null })
     }
     val title = if (chosen != null) tr("已选 ${chosen.size} 个", "${chosen.size} selected", "${chosen.size} 件選択", "${chosen.size}개 선택", "已選 ${chosen.size} 個") else person?.name ?: personName
     PikoScaffold(topBar = { PikoTopBar(title = title, onBackClick = { if (chosen != null) picked = null else onBack() }, actions = bar) }) { padding ->
@@ -204,22 +216,54 @@ fun ViewerPersonScreen(
             arrangeVideos(all, choices.videoSort, onlyUnwatched, onlySubtitled, index?.subtitled) { it in finished }
         }
         val shown = withPlugins(data, PluginHooks.VIDEOS, arranged) { list -> person?.let { personVideos(it, list) } }
+        // Avoid waking hundreds of videos on a brief visit. Use the actual display order.
+        val firstPage = shown.take(12).map { it.id }
+        LaunchedEffect(personId, firstPage) {
+            if (firstPage.isEmpty()) return@LaunchedEffect
+            delay(800)
+            data.work?.let { work -> work.detached { work.warm.soon(firstPage) } }
+        }
         val play: (FileStat) -> Unit = { file ->
             data.history.playingFrom(personId, shown.map { it.id })
             onPlay(file, shown)
         }
-        PosterGrid(padding) {
+        if (index != null) detail?.let { video ->
+            VideoDetails(data, index, video, { detail = null }, {
+                detail = null
+                editing = Editing.Video(it, person?.takeIf { editable })
+            }, null) { selected ->
+                detail = null
+                if (shown.any { it.id == selected.id }) play(selected) else {
+                    data.history.playingFrom("", emptyList())
+                    onPlay(selected, listOf(selected))
+                }
+            }
+        }
+        val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+        dev.piko.ui.components.PrefetchPosterPage(grid, shown, shown.size) { i -> shown.getOrNull(i)?.withPoster(index) }
+        PosterGrid(padding, grid) {
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (choices.unifiedUi && chosen == null && editable && person != null &&
-                        index != null && data.canChangePortrait(index)
-                    ) {
+                    if (choices.unifiedUi && chosen == null && person != null && index != null) {
+                        shown.firstOrNull()?.let { first ->
+                            ViewerBanner(first.withPoster(index), Modifier.fillMaxWidth(), person.name) { play(first) }
+                        }
+                        SectionTitle(person.name)
+                        if (person.also.isNotEmpty()) Note("别名 · ${person.also.joinToString("、")}")
+                        Note("作品 ${person.videoIds.size} · 共同出演 ${shared.size} · ${person.kinds.joinToString { it.label }}")
+                        Note("索引 ${index.updatedText.ifBlank { "时间未知" }} · " + when {
+                            state.refreshing -> "同步中"
+                            state.problem != null -> "刷新失败，显示本地资料"
+                            state.checkedAt > 0 -> "已检查"
+                            else -> "本地缓存"
+                        })
+                        if (index.people.any { it.id != person.id && it.name.equals(person.name, true) }) Note("存在同名人物，请在索引管理中核对。")
                         val covers by data.people.coverLinks.collectAsStateWithLifecycle()
                         val localHeads = data.work?.pictures?.localHeads?.collectAsStateWithLifecycle()?.value.orEmpty()
                         Poster(personCard(person, index, covers, localHeads), modifier = Modifier.width(78.dp)) {
-                            editing = Editing.Portrait(person)
+                            if (editable && data.canChangePortrait(index)) editing = Editing.Portrait(person)
                         }
-                        Note(tr("点击头像查看候选", "Tap the portrait to review candidates", "画像をタップして候補を確認", "", "點擊頭像查看候選"))
+                        if (editable && data.canChangePortrait(index)) Note(tr("点击头像查看候选", "Tap the portrait to review candidates", "画像をタップして候補を確認", "", "點擊頭像查看候選"))
                     }
                     ChipRow {
                         SortChip(videoSorts(), choices.videoSort) { sort -> data.settings.change { it.copy(videoSort = sort) } }
@@ -228,7 +272,8 @@ fun ViewerPersonScreen(
                             Chip(tr("有字幕", "Subtitled", "字幕あり", "자막 있음", "有字幕"), onlySubtitled) { onlySubtitled = !onlySubtitled }
                         }
                     }
-                    if (failed != null) ProblemLine(failed, retry)
+                    if (checking) Note(tr("正在核对网盘影片…", "Checking videos on drive…", "動画を確認中…", "", "正在核對網盤影片…"))
+                    if (failed != null) ProblemLine(failed, onRetry = retry)
                     startAt(shown, history)?.let { (file, label) ->
                         FilledTonalButton(onClick = { play(file) }, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -246,7 +291,7 @@ fun ViewerPersonScreen(
                     progress = history.progressOf(file.id),
                     selected = chosen?.let { file.id in it },
                     onLongClick = { if (chosen == null && (choices.writes != ViewerWrites.VIEW || index?.editable == true)) editing = Editing.Video(file, person?.takeIf { editable }) },
-                ) { if (chosen != null) picked = if (file.id in chosen) chosen - file.id else chosen + file.id else play(file) }
+                ) { if (chosen != null) picked = if (file.id in chosen) chosen - file.id else chosen + file.id else if (choices.unifiedUi && index != null) detail = file else play(file) }
             }
         }
     }

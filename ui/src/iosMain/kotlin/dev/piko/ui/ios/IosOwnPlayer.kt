@@ -12,6 +12,10 @@ interface IosPlayerReply {
     fun done(ok: Boolean)
 }
 
+interface IosCompatibilityAction {
+    fun choose()
+}
+
 class IosDlnaSource(val url: String, val mime: String)
 
 interface IosDlnaReply {
@@ -35,6 +39,7 @@ interface IosPlayerHost {
     fun playNext()
     fun playPrevious()
 
+    val castFileId: String?
     val queueCount: Int
 
     /** 现在放的是第几个；不在列表里为 -1。 */
@@ -154,6 +159,7 @@ interface IosPlayerScreen {
 
     /** 放下现在这个片子，留着界面等下一个。 */
     fun detach(waitingFor: String)
+    fun preparingCompatibility(action: IosCompatibilityAction?)
 
     /** 不再用了。 */
     fun close()

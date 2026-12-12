@@ -296,6 +296,15 @@ internal fun MainHomeContent(
                         }
                     }
                 }
+                MainTab.LIBRARY -> Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        dev.piko.ui.viewer.ChipRow {
+                            dev.piko.ui.viewer.Chip("影片与分类", true) { onTabClick(MainTab.LIBRARY) }
+                            dev.piko.ui.viewer.Chip("网盘管理", false) { onTabClick(MainTab.FILES) }
+                        }
+                    }
+                    Box(Modifier.weight(1f)) { viewerTab(tab) }
+                }
                 MainTab.PEOPLE, MainTab.RECENT -> viewerTab(tab)
                 MainTab.SETTINGS -> {
                     ProfileScreen(
@@ -605,7 +614,7 @@ private fun buildMainPaletteItems(
 internal fun MainTab.icon(selected: Boolean) = when (this) {
     MainTab.PEOPLE -> if (selected) Icons.Filled.People else Icons.Outlined.People
     MainTab.RECENT -> if (selected) Icons.Filled.History else Icons.Outlined.History
-    MainTab.FILES -> if (selected) Icons.Filled.Folder else Icons.Outlined.Folder
+    MainTab.LIBRARY, MainTab.FILES -> if (selected) Icons.Filled.Folder else Icons.Outlined.Folder
     MainTab.TRANSFERS -> if (selected) Icons.Filled.SwapVerticalCircle else Icons.Outlined.SwapVerticalCircle
     MainTab.SETTINGS -> if (selected) Icons.Filled.Person else Icons.Outlined.Person
 }

@@ -51,7 +51,7 @@ struct DLNARenderer: Identifiable, Sendable {
         }
     }
 
-    private static func isLocalIPv4(_ host: String) -> Bool {
+    static func isLocalIPv4(_ host: String) -> Bool {
         guard let octets = IPv4Address(host)?.rawValue else { return false }
         return octets[0] == 10 || (octets[0] == 172 && (16...31).contains(octets[1]))
             || (octets[0] == 192 && octets[1] == 168) || (octets[0] == 169 && octets[1] == 254)
@@ -197,7 +197,7 @@ struct DLNARenderer: Identifiable, Sendable {
     }
 }
 
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+final class NoRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)

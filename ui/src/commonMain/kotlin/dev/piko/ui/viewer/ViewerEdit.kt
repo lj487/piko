@@ -131,6 +131,8 @@ internal fun EditPanels(
             headerIcon = { Icon(Icons.Outlined.Person, contentDescription = null, modifier = Modifier.padding(8.dp)) },
             metaParts = listOf(tr("${editing.person.videoIds.size} 个视频", "${editing.person.videoIds.size} videos", "動画 ${editing.person.videoIds.size} 件", "동영상 ${editing.person.videoIds.size}개", "${editing.person.videoIds.size} 個影片")),
             actions = listOf(
+                SheetAction(Icons.Outlined.Person, if (editing.person.id in data.settings.flow.value.favourites) "取消收藏" else "收藏人物",
+                    { data.settings.toggleFavourite(editing.person.id); close() }),
                 SheetAction(Icons.Outlined.Edit, tr("改名", "Rename", "名前を変更", "이름 변경", "改名"), { onChange(Editing.Rename(editing.person)) }),
                 SheetAction(Icons.AutoMirrored.Outlined.MergeType, tr("并到另一个人", "Merge into someone else", "別の人物に統合", "다른 인물에 합치기", "併到另一個人"), { onChange(Editing.Join(editing.person)) }),
             ) + listOfNotNull(

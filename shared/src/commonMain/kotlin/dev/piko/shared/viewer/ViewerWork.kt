@@ -233,6 +233,23 @@ class ViewerWork(
     }
 
     /** 网盘里最新的一份整理规则；还没有为 null。 */
+    fun canLookupTitle(code: String): Boolean = JavdbPage.accepts(code)
+
+    suspend fun lookupTitle(fileId: String, code: String): List<String> = withContext(Dispatchers.Default) {
+        val owner = context.owner ?: return@withContext emptyList()
+        val file = context.people.indexFor(owner)?.files?.get(fileId) ?: return@withContext emptyList()
+        require(canLookupTitle(code) && dev.piko.shared.naming.parseMediaName(file.name).av?.code == code)
+        javdb.lookup(listOf(code))
+        val actors = javdb.evidence()[metadataCode(code)]?.actors.orEmpty()
+        check(context.owner == owner)
+        actors
+    }
+
+    suspend fun localCatalog(): CatalogView? {
+        val owner = context.owner ?: return null
+        return catalog.localView(owner)?.takeIf { context.owner == owner }
+    }
+
     suspend fun rules(): RuleData? = context.rules()
 
     init {
@@ -285,7 +302,7 @@ class ViewerWork(
             try { return scanCompleteTreeOnce(owner, generateIndex, forceIndex, report) }
             catch (e: CloudIndexConflict) {
                 if (forceIndex || attempt == 2) {
-                    indexProgress.value = IndexProgress(context.reason(e))
+                    reportIndex(owner, IndexProgress(context.reason(e)), StepState.FAILED)
                     return LibraryScanPhase.FAILED
                 }
                 kotlinx.coroutines.delay((attempt + 1) * 1500L + kotlin.random.Random.nextLong(1000L))
@@ -300,14 +317,14 @@ class ViewerWork(
         val building = generateIndex && (forceIndex || indexDraft == null)
         if (building) {
             if (forceIndex) indexDraft = null
-            indexProgress.value = IndexProgress("正在读取云端索引", 0, running = true)
+            reportIndex(owner, IndexProgress("正在读取云端索引", 0, running = true), StepState.ACTIVE)
         }
         try {
             val base = if (building) phoneIndex.readBase(owner) else null
             val index = if (building) base?.let(::uneditedPeople) ?: PeopleIndex(emptyList(), updated = "19700102-000000")
                 else indexedPeople() ?: return@withLock LibraryScanPhase.WAITING_INDEX
             report(LibraryScanStage.SYNC_DIRECTORY, null)
-            if (building) indexProgress.value = IndexProgress("正在同步完整网盘目录", 1, running = true)
+            if (building) reportIndex(owner, IndexProgress("正在同步完整网盘目录", 1, running = true), StepState.ACTIVE)
             var view = catalog.completeTreeView(owner)
             if (view == null && forceIndex && building) {
                 // Manual generation may actively build the repository's tree; scheduled scans remain incremental only.
@@ -317,13 +334,14 @@ class ViewerWork(
                 view = catalog.completeTreeView(owner)
             }
             if (view == null) {
-                if (building) indexProgress.value = IndexProgress("完整目录尚未同步，请稍后重新生成")
+                if (building) reportIndex(owner, IndexProgress("完整目录尚未同步，请稍后重新生成"), StepState.FAILED)
                 return@withLock LibraryScanPhase.WAITING_DIRECTORY
             }
             if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
+            tasks?.scanFiles(owner, view.videos)
             report(LibraryScanStage.CLASSIFY, view.videos.size)
             val rules = peopleRules(index) ?: if (building) context.bookOf(organizationRules) else null
-            if (building) indexProgress.value = IndexProgress("正在汇总人物、视频和字幕", 2, running = true)
+            if (building) reportIndex(owner, IndexProgress("正在汇总人物、视频和字幕", 2, running = true), StepState.ACTIVE)
             context.processing.refresh(owner)
             var generated = show(index, view, rules)
             report(LibraryScanStage.LOOKUP, null)
@@ -332,7 +350,7 @@ class ViewerWork(
                     if (askTpdb(view, index).matched > 0) generated = show(index, view, rules)
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
             }
-            if (building) indexProgress.value = IndexProgress("正在核对人物分类资料", 3, running = true)
+            if (building) reportIndex(owner, IndexProgress("正在核对人物分类资料", 3, running = true), StepState.ACTIVE)
             if (rules != null && context.owner == owner && lookupJavdb(view, rules)) generated = show(index, view, rules)
             if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules) + unknownCodes(fresh, rules))) {
                 if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
@@ -357,13 +375,13 @@ class ViewerWork(
                 if (forceIndex || draft.preview.conflicts.isNotEmpty()) {
                     indexDraft = draft
                     val message = if (draft.preview.conflicts.isNotEmpty()) "发现同名人物冲突，等待人工审核" else "生成完成，等待确认上传"
-                    indexProgress.value = IndexProgress(message, 4, preview = draft.preview)
+                    reportIndex(owner, IndexProgress(message, 4, preview = draft.preview), StepState.WAIT)
                 } else {
-                    indexProgress.value = IndexProgress("正在核验并上传网盘索引", 4, running = true)
+                    reportIndex(owner, IndexProgress("正在核验并上传网盘索引", 4, running = true), StepState.ACTIVE)
                     val latest = catalog.completeTreeView(owner) ?: throw dev.piko.shared.viewer.imports.ImportProblem("目录未同步完成，已取消上传")
                     val result = phoneIndex.publish(owner, draft, indexCatalogDigest(latest))
                     reloadPublishedIndex(owner)
-                    indexProgress.value = IndexProgress(result, 5)
+                    reportIndex(owner, IndexProgress(result, 5), StepState.DONE)
                 }
             }
             if (!forceIndex && generateIndex && context.owner == owner) phoneIndex.cleanup(owner)
@@ -373,10 +391,10 @@ class ViewerWork(
         } catch (e: CloudIndexConflict) {
             throw e
         } catch (e: Exception) {
-            if (building) indexProgress.value = IndexProgress(context.reason(e))
+            if (building) reportIndex(owner, IndexProgress(context.reason(e)), StepState.FAILED)
             LibraryScanPhase.FAILED
         } finally {
-            if (building && indexProgress.value.running) indexProgress.value = IndexProgress("生成中断，请重新生成")
+            if (building && indexProgress.value.running) reportIndex(owner, IndexProgress("生成中断，请重新生成"), StepState.CANCEL)
         }
     }
 
@@ -420,21 +438,21 @@ class ViewerWork(
         if (account != owner || context.owner != owner) return@withLock
         val draft = indexDraft?.takeIf { it.preview.id == draftId } ?: return@withLock
         if (draft.preview.conflicts.isNotEmpty()) {
-            indexProgress.value = IndexProgress("请先完成同名人物审核", 4, preview = draft.preview)
+            reportIndex(owner, IndexProgress("请先完成同名人物审核", 4, preview = draft.preview), StepState.WAIT)
             return@withLock
         }
-        indexProgress.value = IndexProgress("正在检查网盘变化并上传", 4, running = true, preview = draft.preview)
+        reportIndex(owner, IndexProgress("正在检查网盘变化并上传", 4, running = true, preview = draft.preview), StepState.ACTIVE)
         try {
             val latest = catalog.completeTreeView(owner) ?: throw dev.piko.shared.viewer.imports.ImportProblem("目录未同步完成，请重试")
             val result = phoneIndex.publish(owner, draft, indexCatalogDigest(latest), manual = true)
             indexDraft = null
             reloadPublishedIndex(owner)
-            indexProgress.value = IndexProgress(result, 5)
+            reportIndex(owner, IndexProgress(result, 5), StepState.DONE)
         } catch (e: CancellationException) {
-            indexProgress.value = IndexProgress("上传中断，请核对云端后重试", 4, preview = draft.preview)
+            reportIndex(owner, IndexProgress("上传中断，请核对云端后重试", 4, preview = draft.preview), StepState.CANCEL)
             throw e
         } catch (e: Exception) {
-            indexProgress.value = IndexProgress(context.reason(e), 4, preview = draft.preview)
+            reportIndex(owner, IndexProgress(context.reason(e), 4, preview = draft.preview), StepState.FAILED)
         }
     }
 
@@ -445,16 +463,16 @@ class ViewerWork(
             val next = reviewPhoneIndexDraft(draft, ++indexSequence, conflictId, keepId, context.now() / 1000)
             indexDraft = next
             val message = if (next.preview.conflicts.isEmpty()) "审核完成，等待确认上传" else "剩余 ${next.preview.conflicts.size} 对人物待审核"
-            indexProgress.value = IndexProgress(message, 4, preview = next.preview)
+            reportIndex(owner, IndexProgress(message, 4, preview = next.preview), StepState.WAIT)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            indexProgress.value = IndexProgress(context.reason(e), 4, preview = draft.preview)
+            reportIndex(owner, IndexProgress(context.reason(e), 4, preview = draft.preview), StepState.FAILED)
         }
     }
 
     suspend fun discardPeopleIndex(owner: String, draftId: Long) = turn.withLock {
         if (owner == account && owner == context.owner && indexDraft?.preview?.id == draftId) {
             indexDraft = null
-            indexProgress.value = IndexProgress("已放弃本次预览，未上传")
+            reportIndex(owner, IndexProgress("已放弃本次预览，未上传"), StepState.CANCEL)
         }
     }
 
@@ -566,6 +584,16 @@ class ViewerWork(
     private var indexSequence = 0L
     private var indexDraft: PhoneIndexDraft? = null
     data class IndexProgress(val message: String = "", val step: Int = 0, val running: Boolean = false, val preview: PhoneIndexPreview? = null)
+    internal var tasks: ViewerTasks? = null
+    private fun reportIndex(owner: String, progress: IndexProgress, state: StepState) {
+        if (owner != context.owner || owner != account) return
+        indexProgress.value = progress
+        val details = progress.preview?.let {
+            "\n本地草稿 · 基于 ${it.baseName ?: "新索引"} · ${it.people} 人 · ${it.videos} 部 · 字幕 ${it.subtitles} · 冲突 ${it.conflicts.size}"
+        }.orEmpty()
+        tasks?.record(owner, Operation.INDEX, TaskLine(progress.message + details, state),
+            fresh = progress.running && progress.step == 0, finishPrevious = true)
+    }
     private val indexProgress = MutableStateFlow(IndexProgress())
     val peopleIndexProgress: StateFlow<IndexProgress> = indexProgress.asStateFlow()
 
@@ -667,12 +695,27 @@ class ViewerWork(
         val access = plan.access ?: return@withLock PluginDone(0, plan.total, "缺少授权")
         val owner = access.account
         fun allowed() = context.owner == owner && plugins.authorized(plan.action, access)
+        fun rejected(reason: String): PluginDone {
+            tasks?.record(owner, Operation.PLUGIN, TaskLine("未执行 ${plan.action.plugin} · ${plan.action.title}", StepState.FAILED, reason = reason), fresh = true)
+            return PluginDone(0, plan.total, reason)
+        }
         if (!allowed() || !plugins.refreshForAction() || !allowed())
-            return@withLock PluginDone(0, plan.total, "插件已更新、权限已撤销或无法核验云端版本，请重新预览")
+            return@withLock rejected("插件已更新、权限已撤销或无法核验云端版本，请重新预览")
         val latest = catalog.completeTreeView(owner)
         if (latest == null || pluginSourceDigest(latest, plan.sourceIds) != plan.sourceDigest || !allowed())
-            return@withLock PluginDone(0, plan.total, "文件目录已变化，请重新生成预览")
-        val done = applyPluginPlan(context, plan, owner, ::allowed)
+            return@withLock rejected("文件目录已变化，请重新生成预览")
+        tasks?.record(owner, Operation.PLUGIN, TaskLine("${plan.action.plugin} · ${plan.action.title}\n版本未提供 · 授权 ${access.permissions.joinToString()} · ${plan.total} 项", StepState.ACTIVE), fresh = true)
+        val done = try { applyPluginPlan(context, plan, owner, ::allowed) }
+        catch (e: CancellationException) {
+            tasks?.record(owner, Operation.PLUGIN, TaskLine("执行中断", StepState.CANCEL), finishPrevious = true)
+            throw e
+        } catch (e: Exception) {
+            tasks?.record(owner, Operation.PLUGIN, TaskLine("执行失败", StepState.FAILED, reason = context.reason(e)), finishPrevious = true)
+            throw e
+        }
+        tasks?.record(owner, Operation.PLUGIN, TaskLine("完成 ${done.done} · 失败 ${done.failed}",
+            when { done.failed == 0 -> StepState.DONE; done.done > 0 -> StepState.PARTIAL; else -> StepState.FAILED },
+            reason = done.reason.orEmpty()), finishPrevious = true)
         PikoLog.i("ViewerPlugins", "Action ${plan.action.id}: ${done.done} done, ${done.failed} failed")
         refresh(atOnce = true)
         done

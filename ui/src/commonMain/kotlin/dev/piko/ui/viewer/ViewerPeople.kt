@@ -56,6 +56,7 @@ import dev.piko.ui.screens.drive.rememberFolderPoster
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
 import dev.piko.shared.viewer.libraryVideoIds
+import dev.piko.shared.viewer.isDraft
 import dev.piko.ui.navigation.MainTab
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
@@ -64,10 +65,13 @@ import io.github.nihildigit.pikpak.imageThumbnailUrlOf
 import io.github.nihildigit.pikpak.videoThumbnailUrlOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 
-/** 人物墙：应用打开就是这一页。每个人一张竖版海报，收藏的在最前。 */
+/** 人物和片库共用搜索词，各自保留筛选和阅读位置。 */
 @Composable
-internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person) -> Unit, onPlay: (FileStat, List<FileStat>) -> Unit) {
+internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person) -> Unit, onPlay: (FileStat, List<FileStat>) -> Unit, library: Boolean = false) {
     val client by LocalPikoServices.current.clientManager.currentClient.collectAsStateWithLifecycle()
     val state by data.people.state.collectAsStateWithLifecycle()
     val covers by data.people.coverLinks.collectAsStateWithLifecycle()
@@ -75,12 +79,16 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     val localHeadsFlow = remember(data) { data.work?.pictures?.localHeads ?: kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap()) }
     val localHeads by localHeadsFlow.collectAsStateWithLifecycle()
     val choices by data.settings.flow.collectAsStateWithLifecycle()
-    var section by rememberSaveable { mutableStateOf("people") }
+    var section by rememberSaveable(library) { mutableStateOf(if (library) "videos" else "people") }
+    var missing by rememberSaveable { mutableStateOf(false) }
+    var frequent by rememberSaveable { mutableStateOf(false) }
+    var editing by remember(client?.account) { mutableStateOf<Editing?>(null) }
+    var detail by remember(client?.account) { mutableStateOf<FileStat?>(null) }
     var subs by rememberSaveable { mutableStateOf(false) }
     var unseen by rememberSaveable { mutableStateOf(false) }
     val mode = if (MainTab.unified) section else "people"
     val history by data.history.flow.collectAsStateWithLifecycle()
-    var query by rememberSaveable { mutableStateOf("") }
+    val query by data.libraryQuery.collectAsStateWithLifecycle()
     var kind by rememberSaveable { mutableStateOf<PersonKind?>(null) }
     val scope = rememberCoroutineScope()
     val grid = rememberLazyGridState()
@@ -92,11 +100,27 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
         if (!typing) delay(400)
         recalling = typing
     }
-    LaunchedEffect(client?.account) { data.refreshPeople() }
+    LaunchedEffect(client?.account) {
+        val owner = client?.account ?: return@LaunchedEffect
+        data.refreshPeople()
+        // Ignore the temporary clearing of problem while a request is running.
+        // Only one delayed recheck per failure streak, never a polling loop.
+        data.people.state.filter { !it.refreshing }
+            .map { it.problem?.retryIndexRead == true }
+            .distinctUntilChanged()
+            .collect { retryable ->
+                if (!retryable) return@collect
+                delay(5_000)
+                val current = data.people.state.value
+                if (client?.account == owner && !current.refreshing && current.problem?.retryIndexRead == true) {
+                    data.refreshPeople()
+                }
+            }
+    }
     ScrollToTop(scrollToTop, grid)
     val refresh: () -> Unit = { scope.launch { data.refreshPeople(force = true) } }
 
-    PikoScaffold(topBar = { PikoTopBar(title = MainTab.PEOPLE.title) }) { padding ->
+    PikoScaffold(topBar = { PikoTopBar(title = if (library) MainTab.LIBRARY.title else MainTab.PEOPLE.title) }) { padding ->
         val index = state.index
         val problem = state.problem
         when {
@@ -112,22 +136,57 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
             else -> RefreshBox(isRefreshing = state.refreshing, onRefresh = refresh, modifier = Modifier.padding(padding)) {
                 val kinds = remember(index) { PersonKind.entries.filter { it in index.kinds } }
                 val shownKind = kind?.takeIf { it in kinds }
-                val arranged = remember(index, query, shownKind, choices.peopleSort, choices.favourites, mode) {
-                    if (mode == "videos") emptyList() else
-                    arrangePeople(index.people, query, shownKind, choices.peopleSort, choices.favourites).filter { mode != "saved" || it.id in choices.favourites }
+                val counts = remember(history, index) { history.groupingBy { index.withVideo(it.fileId)?.id ?: it.person }.eachCount() }
+                val candidates by produceState<List<Person>>(emptyList(), index, query, library) {
+                    if (!library) value = withContext(Dispatchers.Default) { index.matchingPeople(query) }
+                }
+                val arranged = remember(candidates, shownKind, choices.peopleSort, choices.favourites, mode, missing, frequent, counts, library) {
+                    if (library) emptyList() else {
+                        val filtered = arrangePeople(candidates, "", shownKind, choices.peopleSort, choices.favourites)
+                            .filter { (mode != "saved" || it.id in choices.favourites) && (!missing || it.avatarHash.isBlank()) }
+                        if (frequent) filtered.sortedByDescending { counts[it.id] ?: 0 } else filtered
+                    }
                 }
                 // 插件可以再筛、再排（见 plugins/Plugins.kt）
                 val shown = withPlugins(data, PluginHooks.PEOPLE, arranged) { sortPeople(it, choices.favourites) }
                 val progress = remember(history) { history.associateBy { it.fileId } }
                 val saved = choices.videoFavourites.takeIf { mode == "saved" }
                 val watched = progress.keys.takeIf { unseen }
-                val videos by produceState<List<FileStat>>(emptyList(), index, mode, query, saved, subs, watched) {
-                    value = emptyList()
-                    if (mode != "people") value = withContext(Dispatchers.Default) {
-                        index.libraryVideoIds(query, saved, subs, watched, unseen).mapNotNull(index::file)
+                var folder by rememberSaveable { mutableStateOf<String?>(null) }
+                val folders by produceState<Map<String, String>>(emptyMap(), index, library) {
+                    if (library) value = withContext(Dispatchers.Default) {
+                        data.work?.localCatalog()?.videos?.associate { (row, path) -> row.id to path }.orEmpty()
                     }
                 }
-                PosterGrid(PaddingValues(), grid) {
+                val activeFolder = remember(folder, folders) { folder?.takeIf { it in folders.values } }
+                val videos by produceState<List<String>>(emptyList(), index, mode, query, saved, subs, watched, shownKind, activeFolder, folders) {
+                    if (library) value = withContext(Dispatchers.Default) {
+                        val allowed = shownKind?.let { k -> index.people.filter { k in it.kinds }.flatMap { it.videoIds }.toHashSet() }
+                        index.libraryVideoIds(query, saved, subs, watched, unseen).filter { (allowed == null || it in allowed) && (activeFolder == null || folders[it] == activeFolder) }
+                    }
+                }
+                EditPanels(data, index, editing, onChange = { editing = it })
+                detail?.let { video ->
+                    VideoDetails(data, index, video, { detail = null }, { detail = null; editing = Editing.Video(it, index.withVideo(it.id)) },
+                        { detail = null; onOpenPerson(it) }) { selected ->
+                        detail = null
+                        data.history.playingFrom("", emptyList())
+                        scope.launch {
+                            val queue = withContext(Dispatchers.Default) { videos.mapNotNull(index::file) }
+                            onPlay(selected, if (queue.any { it.id == selected.id }) queue else listOf(selected))
+                        }
+                    }
+                }
+                if (library) {
+                    dev.piko.ui.components.PrefetchPosterPage(grid, videos, videos.size) { i ->
+                        videos.getOrNull(i)?.let(index::file)?.withPoster(index)
+                    }
+                } else {
+                    dev.piko.ui.components.PrefetchPosterPage(grid, shown, shown.size) { i ->
+                        shown.getOrNull(i)?.let { personCard(it, index, covers, localHeads) }
+                    }
+                }
+                PosterGrid(PaddingValues(), grid, if (library) 0 else choices.details.columns) {
                     item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (MainTab.unified) ChipRow {
@@ -135,22 +194,22 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                                     section = next
                                     scope.launch { grid.scrollToItem(0) }
                                 }
-                                Chip(tr("人物", "People", "人物", "", "人物"), mode == "people") { choose("people") }
-                                Chip(tr("全部影片", "All videos", "すべての動画", "", "全部影片"), mode == "videos") { choose("videos") }
+                                if (!library) Chip(tr("人物", "People", "人物", "", "人物"), mode == "people") { choose("people") }
+                                if (library) Chip(tr("全部影片", "All videos", "すべての動画", "", "全部影片"), mode == "videos") { choose("videos") }
                                 Chip(tr("收藏", "Favourites", "お気に入り", "", "收藏"), mode == "saved") { choose("saved") }
                             }
                             OutlinedTextField(
                                 value = query,
-                                onValueChange = { query = it },
+                                onValueChange = { data.libraryQuery.value = it },
                                 singleLine = true,
-                                label = { Text(if (mode == "people") tr("人物或别名", "Person or alias", "人物・別名", "", "人物或別名") else tr("影片、编号或人物", "Title, code or person", "動画・番号・人物", "", "影片、編號或人物")) },
+                                label = { Text(if (!library) tr("人物、别名、影片或标签", "Person or alias", "人物・別名", "", "人物或別名") else tr("影片、编号或人物", "Title, code or person", "動画・番号・人物", "", "影片、編號或人物")) },
                                 trailingIcon = if (query.isEmpty()) {
                                     null
                                 } else {
                                     {
                                         IconButton(onClick = {
                                             SearchTerms.people.add(query)
-                                            query = ""
+                                            data.libraryQuery.value = ""
                                         }) { Icon(Icons.Outlined.Close, contentDescription = tr("清除", "Clear", "消去", "지우기", "清除")) }
                                     }
                                 },
@@ -161,16 +220,36 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                                     typing = it.isFocused
                                 },
                             )
-                            if ((typing || recalling) && query.isEmpty()) SearchHistoryRow(SearchTerms.people) { query = it }
-                            if (mode != "videos") ChipRow {
-                                SortChip(peopleSorts(), choices.peopleSort) { sort -> data.settings.change { it.copy(peopleSort = sort) } }
+                            if ((typing || recalling) && query.isEmpty()) SearchHistoryRow(SearchTerms.people) { data.libraryQuery.value = it }
+                            if (!library) ChipRow {
+                                Chip("缺头像", missing) { missing = !missing }
+                                Chip("常看优先", frequent) { frequent = !frequent }
+                                SortChip(peopleSorts(), choices.peopleSort) { sort -> frequent = false; data.settings.change { it.copy(peopleSort = sort) } }
+                            }
+                            if (!library && choices.peopleSort == PeopleSort.NAME && !frequent) ChipRow {
+                                val letters = remember(shown) { shown.map { it.name.firstOrNull()?.uppercaseChar()?.takeIf { c -> c in 'A'..'Z' } ?: '#' } }
+                                letters.distinct().sorted().forEach { c ->
+                                    Chip(c.toString(), false) { scope.launch { grid.scrollToItem(letters.indexOf(c) + 1) } }
+                                }
+                            }
+                            ChipRow {
                                 if (kinds.isNotEmpty()) {
                                     Chip(tr("全部", "All", "すべて", "전체", "全部"), shownKind == null) { kind = null }
                                     kinds.forEach { each -> Chip(each.label, shownKind == each) { kind = if (shownKind == each) null else each } }
                                 }
                             }
-                            if (problem != null) ProblemLine(problem, refresh)
-                            if (mode != "people") {
+                            if (problem != null) {
+                                val cached = tr("云端索引刷新失败，正在显示本地副本", "Showing a saved copy because the index refresh failed",
+                                    "索引を更新できないため保存済みの内容を表示しています", "", "雲端索引重新整理失敗，正在顯示本機副本")
+                                ProblemLine(problem, if (index.fromFolders) problem.label else "$cached · ${problem.label}", refresh)
+                            }
+                            if (library) {
+                                if (folders.isNotEmpty()) {
+                                    val paths = remember(folders) { folders.values.distinct().sorted() }
+                                    var choosing by remember { mutableStateOf(false) }
+                                    ChipRow { Chip(activeFolder ?: "所有文件夹", activeFolder != null) { choosing = true } }
+                                    if (choosing) LibraryFolders(paths, { choosing = false }) { folder = it; choosing = false }
+                                }
                                 ChipRow {
                                     if (index.subtitled != null) Chip(tr("有字幕", "Subtitled", "字幕あり", "", "有字幕"), subs) { subs = !subs }
                                     Chip(tr("未观看", "Unwatched", "未視聴", "", "未觀看"), unseen) { unseen = !unseen }
@@ -180,7 +259,8 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                             } else Note(statusText(state, index, shown.size))
                         }
                     }
-                    items(videos, key = { "video/${it.id}" }) { video ->
+                    items(videos, key = { "video/$it" }) { id ->
+                        val video = remember(index, id) { index.file(id) } ?: return@items
                         val entry = progress[video.id]
                         Poster(video.withPoster(index), starred = video.id in choices.videoFavourites,
                             progress = entry?.let { if (it.finished) 1f else it.progress },
@@ -190,8 +270,7 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                                     prefs.copy(videoFavourites = if (video.id in ids) ids - video.id else ids + video.id)
                                 }
                             }) {
-                            data.history.playingFrom("", emptyList())
-                            onPlay(video, videos)
+                            detail = video
                         }
                     }
                     items(shown, key = { "person/${it.id}" }) { person ->
@@ -199,7 +278,7 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                         Poster(
                             file = if (person.folderId != null) rememberFolderPoster(card) else card,
                             starred = person.id in choices.favourites,
-                            onLongClick = { data.settings.toggleFavourite(person.id) },
+                            onLongClick = { if (index.editable && !person.isDraft) editing = Editing.Menu(person) else data.settings.toggleFavourite(person.id) },
                         ) {
                             SearchTerms.people.add(query)
                             onOpenPerson(person)
@@ -233,7 +312,7 @@ private fun peopleSorts() = listOf(
     Triple(PeopleSort.NAME, tr("按名字", "By name", "名前順", "이름순", "按名字"), Icons.Outlined.SortByAlpha),
 )
 
-private val PersonKind.label: String
+internal val PersonKind.label: String
     get() = when (this) {
         PersonKind.PERSON -> tr("人物", "People", "人物", "인물", "人物")
         PersonKind.CODE -> tr("番号主演", "Coded titles", "品番の出演者", "품번 출연자", "番號主演")
@@ -244,6 +323,6 @@ private val PersonKind.label: String
 
 private fun statusText(state: PeopleState, index: PeopleIndex, shown: Int): String = when {
     index.fromFolders -> tr("先按“按人物”文件夹列出 · $shown 人", "Showing folders · $shown", "フォルダーを表示 · $shown", "폴더로 표시 · $shown", "先按「按人物」資料夾列出 · $shown 人")
-    state.checkedAt == 0L -> tr("手机上存着的 · 索引 ${index.updatedText} · $shown 人", "Saved copy · ${index.updatedText} · $shown", "保存済み · ${index.updatedText} · $shown", "저장된 사본 · ${index.updatedText} · $shown", "手機上存著的 · 索引 ${index.updatedText} · $shown 人")
+    state.checkedAt == 0L -> tr("本地缓存 · 索引 ${index.updatedText} · $shown 人", "Saved copy · ${index.updatedText} · $shown", "保存済み · ${index.updatedText} · $shown", "저장된 사본 · ${index.updatedText} · $shown", "本機快取 · 索引 ${index.updatedText} · $shown 人")
     else -> tr("索引 ${index.updatedText} · $shown 人", "Index ${index.updatedText} · $shown", "索引 ${index.updatedText} · $shown", "색인 ${index.updatedText} · $shown", "索引 ${index.updatedText} · $shown 人")
 }

@@ -80,7 +80,9 @@ class ViewerData(
     val onWifi: Boolean get() = tools?.onWifi == true
 
     private val opening = Mutex()
-    private val scan = LibraryScan(kept, now)
+    val tasks = ViewerTasks(kept, scope, now) { client()?.account }
+    val libraryQuery = kotlinx.coroutines.flow.MutableStateFlow("")
+    private val scan = LibraryScan(kept, now).also { it.tasks = tasks }
     val libraryScan = scan.flow
     val problems = ViewerProblems(now)
     val history = WatchHistory(kept, scope, now)
@@ -133,7 +135,13 @@ class ViewerData(
 
     suspend fun jasnaTasks(): JasnaTaskList {
         val active = signedIn()
-        val result = loadJasnaTasks(active, repository())
+        val result = try { loadJasnaTasks(active, repository()) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            tasks.remote(active.account, null)
+            throw e
+        }
+        tasks.remote(active.account, result)
         check(client()?.account == active.account) { "Account changed" }
         return result
     }
@@ -160,6 +168,8 @@ class ViewerData(
 
     /** 换了账号，或应用刚打开。 */
     suspend fun open(account: String) = opening.withLock {
+        if (scan.flow.value.account != account) libraryQuery.value = ""
+        tasks.open(account)
         settings.open(account)
         scan.open(account)
         history.open(account)
@@ -167,7 +177,12 @@ class ViewerData(
         gone.open(account)
         people.edited(edits.pending.value)
         people.dropped(hidden())
-        work?.open(account)
+        work?.let {
+            it.tasks = tasks
+            it.organization.tasks = tasks
+            it.open(account)
+            tasks.observe(account, it, people)
+        }
     }
 
     fun scanLibraryNow() {
@@ -318,7 +333,9 @@ class ViewerData(
     /** 用这一张当大头照；不随界面结束。[done] 的参数是没换成的原因，换成了是 null。 */
     fun useHead(person: String, shot: HeadShot, done: (String?) -> Unit) {
         val work = work ?: return
+        val owner = client()?.account ?: return
         scope.launch {
+            tasks.record(owner, Operation.PORTRAIT, TaskLine("保存手动选择的头像", StepState.ACTIVE), fresh = true)
             val problem = try {
                 // 选定的这张脸也当这个人的样脸：电脑不开时手机认新视频、挑头像都用它
                 shot.vector?.let { vector -> people.state.value.index?.person(person)?.name?.let { name -> work.faces.remember(person, name, vector) } }
@@ -326,12 +343,15 @@ class ViewerData(
                 people.loadCovers()
                 null
             } catch (e: CancellationException) {
+                tasks.record(owner, Operation.PORTRAIT, TaskLine("选择已中断", StepState.CANCEL), finishPrevious = true)
                 throw e
             } catch (e: ViewOnlyException) {
                 e.errorDescription ?: ViewerMode.REFUSED
             } catch (e: Exception) {
                 failed(e).label
             }
+            tasks.record(owner, Operation.PORTRAIT, if (problem != null) TaskLine("保存失败", StepState.FAILED, reason = problem)
+                else TaskLine("已保留手动头像", StepState.DONE), finishPrevious = true)
             done(problem)
         }
     }

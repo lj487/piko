@@ -10,13 +10,13 @@ import dev.piko.ui.navigation.MainTab
 
 class ViewerParityEntryTest {
     @Test
-    fun `viewer opens people and retains all desktop navigation destinations`() {
+    fun `viewer opens home and groups file management under library`() {
         val previous = ViewerMode.gate
         try {
             ViewerMode.gate = ViewOnlyGate()
-            assertEquals(MainTab.PEOPLE, MainTab.home)
+            assertEquals(MainTab.RECENT, MainTab.home)
             assertEquals(
-                listOf(MainTab.PEOPLE, MainTab.RECENT, MainTab.FILES, MainTab.TRANSFERS, MainTab.SETTINGS),
+                listOf(MainTab.RECENT, MainTab.PEOPLE, MainTab.LIBRARY, MainTab.TRANSFERS, MainTab.SETTINGS),
                 MainTab.shown,
             )
             ViewerMode.gate = null

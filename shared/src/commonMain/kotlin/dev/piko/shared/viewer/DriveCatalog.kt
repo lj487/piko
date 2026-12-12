@@ -78,6 +78,10 @@ class DriveCatalog(
     private var read = false
 
     /** 最新的目录。[fresh] 以内核对过的不再去网盘；还没列过、又取不到时抛出来。 */
+    internal suspend fun localView(owner: String): CatalogView? = turn.withLock {
+        if (account == owner) (treeRows ?: rows)?.let(::CatalogView) else null
+    }
+
     suspend fun view(account: String, fresh: Long = FRESH): CatalogView = turn.withLock {
         selectAccount(account)
         fromTree(account, fresh)?.let { return@withLock CatalogView(it) }

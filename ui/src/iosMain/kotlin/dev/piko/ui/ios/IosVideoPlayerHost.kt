@@ -545,7 +545,10 @@ private class PlayerSession(
     fun open(request: VideoPlayerRequest) = start(request, system = false)
 
     /** A compatibility retry opens the in-app controls for this source. */
-    private fun start(request: VideoPlayerRequest, system: Boolean, compatibilityResume: ResumeSnapshot? = null) {
+    private fun start(
+        request: VideoPlayerRequest, system: Boolean, compatibilityResume: ResumeSnapshot? = null,
+        forceCompatibility: Boolean = false,
+    ) {
         val ticket = ++generation
         val sessionClient = services.clientManager.currentClient.value
         val account = sessionClient?.account
@@ -554,7 +557,7 @@ private class PlayerSession(
             var prepared: PreparedPlayback? = null
             var bridgeHandle: WrappedAvPlayerUrl? = null
             try {
-                val own = !system && (compatibilityResume != null || wantsOwn())
+                val own = !system && (forceCompatibility || compatibilityResume != null || wantsOwn())
                 val kept = if (own) keptFrame() else null
                 if (waiting !== kept) dropWaiting(dismiss = true)
                 val previousController = releasePlayer(flushProgress = true, keep = kept)
@@ -572,12 +575,35 @@ private class PlayerSession(
                         }
                     }
                 }
+                // Show a cancellable, reusable frame before any link, resume or AVFoundation work.
+                if (own && waiting == null) {
+                    val presenter = awaitPresentableHost() ?: return@launch
+                    if (ticket != generation || sessionClient !== services.clientManager.currentClient.value) return@launch
+                    val early = IosPlayerBridge.current()?.make() ?: return@launch
+                    val frame = Frame(early.controller, early)
+                    waiting = frame
+                    val observer = PlayerDismissalObserver { onDismissed(frame) }
+                    dismissalObserver = observer
+                    frame.controller.transitioningDelegate = observer
+                    frame.controller.modalPresentationStyle = UIModalPresentationFullScreen
+                    early.detach(waitingFor = request.fileName.substringBeforeLast('.').ifBlank { request.fileName })
+                    presenter.presentViewController(frame.controller, animated = true, completion = null)
+                }
+                waiting?.own?.preparingCompatibility(
+                    if (forceCompatibility || compatibilityResume != null) null else object : IosCompatibilityAction {
+                        override fun choose() {
+                            if (ticket != generation || waiting == null || sessionClient !== services.clientManager.currentClient.value) return
+                            start(request, system = false, forceCompatibility = true)
+                        }
+                    }
+                )
+                if (ticket != generation || sessionClient !== services.clientManager.currentClient.value) return@launch
                 val targetLog = logFile(request.fileId, request.fileName)
                 val positionKey = request.fileId.ifBlank { request.localPath.orEmpty() }
                 val explicitStart = request.startMillis?.coerceAtLeast(0L)
                 val prepareStarted = TimeSource.Monotonic.markNow()
                 val cloudPosJob = if (explicitStart == null && request.fileId.isNotBlank()) {
-                    scope.async { services.mediaRepository.cloudPlaybackPosition(request.fileId) }
+                    async { services.mediaRepository.cloudPlaybackPosition(request.fileId) }
                 } else {
                     null
                 }
@@ -590,7 +616,7 @@ private class PlayerSession(
                 // 选过默认清晰度的要先问有没有那么小的转码，不走快链接
                 val most = ViewerMode.data?.settings?.flow?.value?.quality ?: 0
                 // 找手机上下好的和向网盘要链接同时做
-                val quickJob = if (request.localPath.isNullOrBlank() && most == 0) scope.async(Dispatchers.Main.immediate) { quickLink(sessionClient, request) } else null
+                val quickJob = if (!forceCompatibility && request.localPath.isNullOrBlank() && most == 0) async(Dispatchers.Main.immediate) { quickLink(sessionClient, request) } else null
                 val localPath = request.localPath?.takeIf { it.isNotBlank() } ?: downloaded(request)
                 val localMs = prepareStarted.elapsedNow().inWholeMilliseconds
                 val quick = if (localPath == null) quickJob?.await() else null
@@ -607,7 +633,9 @@ private class PlayerSession(
                     quick
                 } else {
                     val result = withTimeoutOrNull(QUALITY_TIMEOUT_MS) {
-                        services.mediaRepository.preparePlayback(request.fileId, defaultMaxHeight = most)
+                        (if (forceCompatibility) {
+                            services.mediaRepository.preparePlayback(request.fileId, preferredResolution = ORIGINAL_QUALITY)
+                        } else services.mediaRepository.preparePlayback(request.fileId, defaultMaxHeight = most))
                             .logFailure(TAG, "Failed to prepare playback for $targetLog")
                             .also { prepared = it.getOrNull() }
                     }
@@ -694,8 +722,8 @@ private class PlayerSession(
                 startMark = prepareStarted
                 startNote = "local ${localMs}ms, link ${linkMs}ms (${if (localPath != null) "local" else if (quick != null) "quick" else "prepared"}), resume ${prepareStarted.elapsedNow().inWholeMilliseconds}ms"
                 val fastRate = services.preferences.playerBoostSpeedFlow.first()
-                val host = awaitPresentableHost()
-                if (ticket != generation || account != services.clientManager.currentClient.value?.account) {
+                val host = waiting?.controller ?: awaitPresentableHost()
+                if (ticket != generation || sessionClient !== services.clientManager.currentClient.value) {
                     return@launch
                 }
                 if (host == null) {
@@ -797,7 +825,7 @@ private class PlayerSession(
                 if (reused == null) host.presentViewController(next.controller, animated = true, completion = null)
                 if (compatibilityResume != null) {
                     if (!startLocalCompatibility(next, ticket, compatibilityResume)) playbackFailed(next, compatibilityFailureText())
-                } else if (screen != null && (prefersCompatibilityFor(request.fileName) || localPath?.let(::prefersCompatibilityFor) == true)) {
+                } else if (screen != null && (forceCompatibility || prefersCompatibilityFor(request.fileName) || localPath?.let(::prefersCompatibilityFor) == true)) {
                     launchQualityChange {
                         if (!stillShowing(next, ticket)) return@launchQualityChange
                         triedPreferredCompatibility = true
@@ -816,7 +844,10 @@ private class PlayerSession(
                                 screen.refresh()
                             }
                         }
-                        if (!switched && stillShowing(next, ticket)) startNative()
+                        if (!switched && stillShowing(next, ticket)) {
+                            if (forceCompatibility) screen.tell("兼容播放未能打开，正在尝试系统解码")
+                            startNative()
+                        }
                     }
                 } else startNative()
             } finally {
@@ -2003,6 +2034,12 @@ private class PlayerSession(
             if (current) playAdjacent(-1)
         }
 
+        override val castFileId: String?
+            get() = activeFileId.takeIf {
+                stillShowing(mine, ticket) && activeSessionClient != null &&
+                    activeSessionClient === services.clientManager.currentClient.value &&
+                    it.matches(Regex("[A-Za-z0-9_-]{1,128}"))
+            }
         override val queueCount: Int get() = if (current) carQueue.size else 0
         override val queueIndex: Int get() = if (current) carQueue.indexOfFirst { it.id == activeFileId } else -1
         override fun queueName(index: Int): String = carQueue.getOrNull(index)?.name?.let { it.substringBeforeLast('.').ifBlank { it } }.orEmpty()
@@ -2193,8 +2230,11 @@ private class PlayerSession(
             if (current) start(request, system = true)
         }
 
+        private var switchingCompatibility = false
+
         override val canUseCompatibility: Boolean
-            get() = current && !externalActive && !pipActive && !checkingQuality &&
+            get() = stillShowing(mine, ticket) && !externalActive && !pipActive && !switchingCompatibility &&
+                (!checkingQuality || (!everPlayed && !triedPreferredCompatibility)) &&
                 screen.compatibilityState == IosCompatibilityState.INACTIVE &&
                 (activeLocalPath != null || activeFileId.isNotBlank())
 
@@ -2202,10 +2242,29 @@ private class PlayerSession(
             if (!canUseCompatibility) return
             launchQualityChange {
                 if (!canUseCompatibility) return@launchQualityChange
-                val resume = resumeSnapshot(mine)
-                val switched = if (activeLocalPath == null) startCloudCompatibility(mine, ticket, resume, verifyBeforeSwitch = true)
+                val resume = resumeSnapshot(mine, afterFailure = !everPlayed)
+                // The AVPlayer failure monitor must not replace the user's choice with a transcode.
+                switchingCompatibility = true
+                monitorJob?.cancel()
+                monitorJob = null
+                screen.refresh()
+                screen.tell("正在切换到兼容播放")
+                val switched = try {
+                    if (activeLocalPath == null) startCloudCompatibility(mine, ticket, resume, verifyBeforeSwitch = true)
                     else startLocalCompatibility(mine, ticket, resume, verifyBeforeSwitch = true)
-                if (!switched && current) {
+                } finally {
+                    switchingCompatibility = false
+                    if (stillShowing(mine, ticket)) {
+                        if (monitorJob == null && screen.compatibilityState == IosCompatibilityState.INACTIVE) {
+                            mine.player.currentItem?.let { item ->
+                                stopMonitoring()
+                                startMonitoring(mine, item, ticket)
+                            }
+                        }
+                        screen.refresh()
+                    }
+                }
+                if (!switched && stillShowing(mine, ticket)) {
                     screen.tell(tr("兼容播放未能打开，已保留当前来源", "Compatibility playback could not open; current source retained",
                         "互換再生を開始できませんでした", "호환 재생을 열 수 없습니다", "相容播放未能開啟，已保留目前來源"))
                 }

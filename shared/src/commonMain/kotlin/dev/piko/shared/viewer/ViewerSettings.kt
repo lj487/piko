@@ -53,6 +53,7 @@ data class ViewerChoices(
     /** 0 disables scheduled library scans. Manual scans remain available. */
     val libraryScanHours: Int = 0,
     val autoPeopleIndex: Boolean = false,
+    val details: TaskPreferences = TaskPreferences(),
 )
 
 /** 默认清晰度可以选的。 */
@@ -130,6 +131,7 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("clipboard", choices.clipboard)
     put("libraryScanHours", choices.libraryScanHours)
     put("autoPeopleIndex", choices.autoPeopleIndex)
+    put("details", Json.encodeToJsonElement(TaskPreferences.serializer(), choices.details))
     put("unifiedUi", choices.unifiedUi)
     put("videoFavourites", buildJsonArray { choices.videoFavourites.forEach { add(it) } })
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
@@ -142,6 +144,7 @@ internal fun parseChoices(text: String): ViewerChoices? {
     return ViewerChoices(
         peopleSort = PeopleSort.entries.firstOrNull { it.name == word("peopleSort") } ?: defaults.peopleSort,
         videoSort = VideoSort.entries.firstOrNull { it.name == word("videoSort") } ?: defaults.videoSort,
+        details = root["details"]?.let { runCatching { Json.decodeFromJsonElement(TaskPreferences.serializer(), it) }.getOrNull() } ?: defaults.details,
         unifiedUi = word("unifiedUi").toBooleanStrictOrNull() ?: defaults.unifiedUi,
         videoFavourites = (root["videoFavourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),
         favourites = (root["favourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),

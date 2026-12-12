@@ -18,6 +18,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     private var player: AVPlayer?
     private var host: (any IosPlayerHost)?
+    private var earlyCompatibility: (any IosCompatibilityAction)?
     private var compatibility: VlcPlayback?
     private var compatibilitySurface: UIView?
     private var compatibilityTimer: Timer?
@@ -31,7 +32,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
     private struct CompatibilityStart {
         let positionMs: Int32
-        let playing: Bool
+        var playing: Bool
         let volume: Float
         let deadline: CFTimeInterval
         var seekIssued = false
@@ -164,6 +165,10 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
         qualityButton.isHidden = false
         subtitleButton.isHidden = false
+        loadingLabel.text = nil
+        transport.isHidden = false
+        leftGroup.isHidden = false
+        rightGroup.isHidden = false
         self.player = player
         self.host = host
         if #available(iOS 16.0, *) { player.defaultRate = speed }
@@ -327,6 +332,20 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         showChrome(true)
     }
 
+    func preparingCompatibility(action: (any IosCompatibilityAction)?) {
+        earlyCompatibility = action
+        locked = false
+        transport.isHidden = true
+        leftGroup.isHidden = true
+        rightGroup.isHidden = true
+        listButton.isHidden = true
+        route.isHidden = true
+        pipButton.isHidden = true
+        compatibilityButton.isHidden = action == nil
+        loading(text: action == nil ? "正在准备兼容播放…" : "正在加载，可点右上角切换兼容播放")
+        showChrome(true)
+    }
+
     func close() {
         guard !closed else { return }
         closed = true
@@ -417,7 +436,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     func seeking(startMs: Int64, targetMs: Int64, cancelled: Bool) {
-        guard compatibility?.isSeekable != false else { return }
+        guard compatibility?.isSeekable != false else { return showCannotSeek() }
         scrubbing = true
         let delta = Double(targetMs - startMs) / 1000
         let sign = delta < 0 ? "−" : "+"
@@ -431,6 +450,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     func seekEnded(targetMs: Int64) {
         scrubbing = false
         clearPreview()
+        if compatibility?.isSeekable == false { return showCannotSeek() }
         hud.hide(after: 0.4)
         if targetMs >= 0 {
             host?.step(word: "划进度")
@@ -617,7 +637,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         closeButton.outset = 8
         setUp(listButton, "list.bullet", 17, "列表") { [weak self] in self?.openQueue() }
         setUp(compatibilityButton, "play.square", 17, "优先兼容播放") { [weak self] in
-            self?.host?.useCompatibilityPlayer()
+            guard let self else { return }
+            if let earlyCompatibility {
+                self.earlyCompatibility = nil
+                earlyCompatibility.choose()
+            } else {
+                host?.useCompatibilityPlayer()
+            }
         }
         compatibilityButton.isHidden = true
         setUp(pipButton, "pip.enter", 17, "小窗") { [weak self] in self?.startPip() }
@@ -897,7 +923,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.chromeShown else { return }
             // 停着、在拖、开着面板、还没放起来时留着
-            let busy = !self.locked && (!self.playing || self.scrubbing || self.panel != nil || self.player == nil)
+            let busy = !self.locked && (!self.playing || self.spinner.isAnimating || self.scrubbing || self.panel != nil || self.player == nil)
             if busy { self.keepChrome() } else { self.showChrome(false) }
         }
         hiding = work
@@ -1113,6 +1139,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     /// 放下现在这个片子，界面还在。
     private func drop() {
+        earlyCompatibility = nil
         touchTimer?.cancel()
         touchTimer = nil
         fast(on: false)
@@ -1320,16 +1347,36 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 self?.orient(mode)
             }
         })
-        let television = UIAction(title: "查找 Piko 电视", image: UIImage(systemName: "tv")) { [weak self] _ in
+        let television = UIAction(title: "投屏到 Piko 电脑", image: UIImage(systemName: "desktopcomputer")) { [weak self] _ in
+            guard let self else { return }
+            guard let id = host.castFileId else {
+                self.tell(text: "只能投屏当前账号的网盘影片")
+                return
+            }
             let discovery = TelevisionDiscovery(style: .insetGrouped)
-            self?.present(UINavigationController(rootViewController: discovery), animated: true)
+            discovery.media = { [weak self] in
+                guard let self, host.castFileId == id else { return nil }
+                return (id, Int(max(0, min(self.timelinePosition * 1000, 604_800_000))))
+            }
+            discovery.started = { [weak self] in
+                guard let self, host.castFileId == id else { return }
+                self.pauseForCast()
+                self.tell(text: "已投屏到电脑")
+            }
+            self.present(UINavigationController(rootViewController: discovery), animated: true)
         }
         let dlna = UIAction(title: "DLNA 投屏", image: UIImage(systemName: "tv.and.mediabox")) { [weak self] _ in
             self?.openDLNA()
         }
         if compatibility != nil {
             var actions: [UIMenuElement] = [direction, gestures, television, dlna]
-            if let audio = compatibilityAudioMenu() { actions.append(audio) }
+            if let audio = compatibilityAudioMenu() {
+                actions.append(audio)
+            } else {
+                let loading = compatibilityStart != nil || compatibility?.audioTracks.isEmpty == true
+                actions.append(UIAction(title: loading ? "音轨尚未就绪" : "当前来源只有一条音轨",
+                                        image: UIImage(systemName: "waveform"), attributes: .disabled) { _ in })
+            }
             if zoomScale > 1 { actions.append(resetZoomAction()) }
             actions.append(UIAction(title: "切回系统解码，可用小窗和投屏", image: UIImage(systemName: "pip.enter")) { [weak self] _ in
                 self?.host?.useNativePlayback()
@@ -1343,18 +1390,22 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         return actions
     }
 
+    private func pauseForCast() {
+        if let compatibility {
+            compatibilityPlayingRequested = false
+            compatibilityStart?.playing = false
+            compatibilitySeek?.resumeFromMs = nil
+            compatibility.pause()
+        } else {
+            player?.pause()
+        }
+        showState()
+    }
+
     private func openDLNA() {
         guard let host else { return }
         let controls = DLNACastControls(host: host, startPosition: Int(max(0, min(timelinePosition, 35_999_999))), pausePhone: { [weak self] in
-            guard let self else { return }
-            if let compatibility {
-                compatibilityPlayingRequested = false
-                compatibilitySeek?.resumeFromMs = nil
-                compatibility.pause()
-            } else {
-                player?.pause()
-            }
-            showState()
+            self?.pauseForCast()
         }, close: { [weak self] message in
             self?.presentedViewController?.dismiss(animated: true) { [weak self] in
                 if let message { self?.tell(text: message) }
@@ -1448,6 +1499,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             menu.append(UIMenu(title: "声音", options: .displayInline, children: voices.options.map { option in
                 UIAction(title: option.displayName, state: option == chosen ? .on : .off) { _ in item.select(option, in: voices) }
             }))
+        } else {
+            let title = item.status == .readyToPlay ? "当前来源没有可切换的音轨" : "音轨尚未就绪"
+            menu.append(UIAction(title: title, image: UIImage(systemName: "waveform"), attributes: .disabled) { _ in })
         }
         menu.append(UIAction(title: "字幕样式", image: UIImage(systemName: "textformat.size")) { [weak self] _ in self?.openStyle() })
         return menu

@@ -1,6 +1,12 @@
 package dev.piko.ui.viewer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.draw.clip
+import dev.piko.ui.components.FileArtwork
+import dev.piko.ui.components.FileArtworkFormat
+import dev.piko.ui.components.filePresentation
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -62,11 +68,12 @@ import io.github.nihildigit.pikpak.imageThumbnailUrlOf
 internal fun PosterGrid(
     padding: PaddingValues,
     state: LazyGridState = rememberLazyGridState(),
+    columns: Int = 0,
     content: LazyGridScope.() -> Unit,
 ) {
     ToTopOnTap(state)
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(108.dp),
+        columns = if (columns in 2..4) GridCells.Fixed(columns) else GridCells.Adaptive(108.dp),
         state = state,
         contentPadding = PaddingValues(12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -146,6 +153,31 @@ internal fun Poster(
     )
 }
 
+/** Reuse the regular image pipeline, including the account's spoiler preference. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun ViewerBanner(file: FileStat, modifier: Modifier = Modifier, title: String? = null,
+                          onLongClick: (() -> Unit)? = null, play: () -> Unit) {
+    val prefs = LocalPikoServices.current.preferences
+    val blur by prefs.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = prefs.currentSnapshot.spoilerBlurEnabled)
+    val item = file.filePresentation()
+    var failed by remember(file) { mutableStateOf(false) }
+    var attempt by remember(file) { mutableIntStateOf(0) }
+    Box(modifier.aspectRatio(16f / 9f).clip(MaterialTheme.shapes.large)
+        .combinedClickable(onClickLabel = "播放 ${file.name}", onLongClick = onLongClick, onClick = play)) {
+        androidx.compose.runtime.key(attempt) {
+            FileArtwork(item.visual, FileArtworkFormat.Poster, isSpoilerBlurred = blur,
+                modifier = Modifier.fillMaxSize(), onCoverError = { failed = true })
+        }
+        if (title != null) Text(title, Modifier.align(Alignment.BottomStart).fillMaxWidth()
+            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = .6f)).padding(10.dp),
+            color = androidx.compose.ui.graphics.Color.White, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        if (failed) androidx.compose.material3.FilledTonalButton(
+            onClick = { failed = false; attempt++ }, modifier = Modifier.align(Alignment.Center)
+        ) { Text("重试图片") }
+    }
+}
+
 /** 换了海报图时连内容标识一起换，免得取到视频自己的缩略图缓存。只用来显示，播放仍用原来的文件。 */
 internal fun FileStat.withPoster(index: PeopleIndex?): FileStat =
     index?.posters?.get(id)?.let { copy(thumbnailLink = imageThumbnailUrlOf(it, large = true), hash = it) } ?: this
@@ -200,10 +232,10 @@ internal fun <T> SortChip(options: List<Triple<T, String, ImageVector>>, current
 
 /** 手上有旧的能看时，没读到新的就只在上面写一行。 */
 @Composable
-internal fun ProblemLine(problem: LoadProblem, onRetry: () -> Unit) {
+internal fun ProblemLine(problem: LoadProblem, label: String = problem.label, onRetry: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text(
-            problem.label,
+            label,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.weight(1f),

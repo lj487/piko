@@ -1,6 +1,7 @@
 package dev.piko.shared.viewer
 
 import dev.piko.shared.data.PikoCacheStore
+import dev.piko.shared.log.PikoLog
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -96,7 +97,9 @@ class PeopleStore(
     suspend fun open(account: String, force: Boolean = false, loader: suspend (String) -> LoadedPeople? = load) = loading.withLock {
         val before = begin(account, force) ?: return@withLock
         try {
-            val loaded = loader(if (!force && before.index?.fromFolders == false) before.fileName else "")
+            // After a failed read, matching the filename alone does not prove recovery.
+            val reuse = !force && before.problem == null && before.index?.fromFolders == false
+            val loaded = loader(if (reuse) before.fileName else "")
             // 已经有索引时，不让“网盘里暂时没有”或“读不懂”把它换成文件夹
             val keep = loaded == null || (loaded.raw == null && before.index != null && !before.index.fromFolders)
             turn.withLock {
@@ -117,6 +120,8 @@ class PeopleStore(
             throw e
         } catch (e: Exception) {
             val problem = problemOf(e)
+            PikoLog.w("ViewerPeople", "Index refresh failed code=${problem.code} cached=${before.index != null} " +
+                "error=${e::class.simpleName} cause=${e.cause?.let { it::class.simpleName }}")
             onProblem(problem)
             turn.withLock { states.value = shown(before.plain, before.fileName, before.checkedAt, problem = problem) }
         }
@@ -134,7 +139,9 @@ class PeopleStore(
             checkedVideos.clear()
         }
         val known = states.value
-        if (!force && known.index != null && now() - known.checkedAt < FRESH) return@withLock null
+        if (!force && known.problem?.retryIndexRead != true && known.index != null &&
+            known.checkedAt > 0 && now() - known.checkedAt in 0 until FRESH
+        ) return@withLock null
         states.value = shown(known.plain, known.fileName, known.checkedAt, refreshing = true)
         known
     }
@@ -189,8 +196,11 @@ class PeopleStore(
 
     /** 索引里都写着、刚去核对过的，不用再问。 */
     fun needsCheck(person: Person): Boolean {
-        val index = states.value.index
+        val snapshot = states.value
+        val index = snapshot.index
         val listed = person.folderId == null && person.videoIds.all { index?.files?.containsKey(it) == true }
+        // Published indexes are refreshed by generation on the people page.
+        if (listed && (index?.cloudManaged == true || peopleGeneration(snapshot.fileName) != null)) return false
         return !listed || now() - (checkedVideos[person.id] ?: 0) >= FRESH
     }
 

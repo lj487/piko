@@ -30,7 +30,6 @@ internal fun JasnaTasksDialog(data: ViewerData, close: () -> Unit) {
     var busy by remember(data) { mutableStateOf(true) }
     LaunchedEffect(data, attempt) {
         busy = true
-        result = null
         failed = false
         try { result = data.jasnaTasks() }
         catch (e: CancellationException) { throw e }
@@ -44,7 +43,8 @@ internal fun JasnaTasksDialog(data: ViewerData, close: () -> Unit) {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                 if (busy) Text(tr("正在读取…", "Loading…", "読み込み中…", "읽는 중…", "正在讀取…"))
                 else if (failed) Text(tr("读取失败，请重试", "Could not load; retry", "読み込み失敗", "읽기 실패", "讀取失敗，請重試"))
-                else result?.let { list ->
+                if (failed && result != null) Note("以下为上一次读取的记录，暂不可发送控制指令。")
+                result?.let { list ->
                     val rows = list.snapshots.flatMap { it.rows }
                     Text(tr("最近 ${list.snapshots.size} 个批次 · ${rows.size} 条任务", "${list.snapshots.size} recent batches · ${rows.size} jobs", "${list.snapshots.size} バッチ · ${rows.size} 件", "${list.snapshots.size} 배치 · ${rows.size} 작업", "最近 ${list.snapshots.size} 個批次 · ${rows.size} 條任務"))
                     val done = rows.count { it.stage == "done" }
@@ -68,7 +68,7 @@ internal fun JasnaTasksDialog(data: ViewerData, close: () -> Unit) {
                         val waiting = pending[key]?.let { order -> (control?.ack ?: "") < order } == true
                         if (control != null && control.paused) Text(tr("远程暂停已确认（本地暂停独立）", "Remote pause confirmed (local pause is separate)", "遠隔停止確認済み", "원격 일시정지 확인", "遠端暫停已確認"))
                         if (waiting) Text(tr("请求已发送，等待电脑回执", "Request sent; awaiting PC acknowledgement", "PC の応答待ち", "PC 응답 대기", "請求已發送，等待電腦回執"))
-                        if (control?.enabled == true && minutes < 10 && finished < total) {
+                        if (!busy && !failed && control?.enabled == true && minutes < 10 && finished < total) {
                             TextButton(enabled = !sending && !waiting, onClick = {
                                 sending = true
                                 notice = ""

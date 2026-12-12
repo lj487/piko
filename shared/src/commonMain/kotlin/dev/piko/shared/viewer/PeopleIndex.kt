@@ -90,6 +90,12 @@ class PeopleIndex(
     val ops: Set<String> = emptySet(),
     internal val cloudManaged: Boolean = false,
 ) {
+    internal val searchKeys by lazy {
+        files.mapValues { (_, file) ->
+            val parsed = dev.piko.shared.naming.parseMediaName(file.name)
+            VideoSearchKey(parsed.av?.code, parsed.av?.part, parsed.tags.map { it.text })
+        }
+    }
     private val byId: Map<String, Person> by lazy { people.associateBy { it.id } }
     private val owners: Map<String, Person> by lazy {
         buildMap { people.forEach { person -> person.videoIds.forEach { if (it !in this) put(it, person) } } }

@@ -1,19 +1,24 @@
+import Darwin
 import Network
 import UIKit
 import dnssd
 
-final class TelevisionDiscovery: UITableViewController {
+final class TelevisionDiscovery: UITableViewController, NetServiceDelegate {
     private static let serviceType = "_piko-cast._tcp"
-    private static let emptyMessage = "暂未发现 Piko 电视。请确认电视接收端已打开，并和手机连在同一局域网。"
+    private static let emptyMessage = "暂未发现电脑。请打开 Windows 版 Piko，并连接同一局域网。"
 
     private var browser: NWBrowser?
-    private var names: [String] = []
-    private var status = "正在搜索 Piko 电视…"
+    var media: (() -> (id: String, position: Int)?)?
+    var started: (() -> Void)?
+    private var devices: [NWEndpoint] = []
+    private var resolver: NetService?
+    private var operation: Task<Void, Never>?
+    private var busy = false
+    private var status = "正在搜索 Piko 电脑…"
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Piko 电视"
-        tableView.allowsSelection = false
+        title = "投屏到 Piko 电脑"
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "device")
         navigationItem.leftBarButtonItem = UIBarButtonItem(
             barButtonSystemItem: .done, target: self, action: #selector(close)
@@ -34,12 +39,14 @@ final class TelevisionDiscovery: UITableViewController {
     }
 
     @objc private func close() {
+        stop()
         dismiss(animated: true)
     }
 
     @objc private func search() {
         stop()
-        showStatus("正在搜索 Piko 电视…")
+        setBusy(false)
+        showStatus("正在搜索 Piko 电脑…")
         let next = NWBrowser(for: .bonjour(type: Self.serviceType, domain: "local."), using: .tcp)
         browser = next
         next.stateUpdateHandler = { [weak self, weak next] state in
@@ -60,42 +67,231 @@ final class TelevisionDiscovery: UITableViewController {
         }
         next.browseResultsChangedHandler = { [weak self, weak next] results, _ in
             guard let self, let next, self.browser === next else { return }
-            let names = results.compactMap { result -> String? in
-                guard case .service(let name, _, _, _) = result.endpoint else { return nil }
-                return name
-            }
-            self.names = Set(names).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            self.devices = results.map(\.endpoint).filter {
+                if case .service = $0 { return true }
+                return false
+            }.sorted { self.name($0).localizedStandardCompare(self.name($1)) == .orderedAscending }
             self.tableView.reloadData()
         }
         next.start(queue: .main)
     }
 
+    private func name(_ endpoint: NWEndpoint) -> String {
+        if case .service(let name, _, _, _) = endpoint { return name }
+        return ""
+    }
+
     private func stop() {
-        let previous = browser
+        browser?.cancel()
         browser = nil
-        previous?.cancel()
+        resolver?.delegate = nil
+        resolver?.stop()
+        resolver = nil
+        operation?.cancel()
+        operation = nil
+    }
+
+    private func setBusy(_ value: Bool, _ message: String? = nil) {
+        busy = value
+        navigationItem.prompt = message
+        navigationItem.rightBarButtonItem?.isEnabled = !value
+        tableView.allowsSelection = !value
     }
 
     private func showStatus(_ text: String) {
         status = text
-        names = []
+        devices = []
         tableView.reloadData()
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        max(1, names.count)
+        max(1, devices.count)
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        names.isEmpty ? nil : "已发现设备。配对和播放需要电视接收端支持。"
+        devices.isEmpty ? nil : "请选择可信局域网中的电脑。配对码显示在电脑上，投屏连接未加密。"
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "device", for: indexPath)
         var content = cell.defaultContentConfiguration()
-        content.text = names.isEmpty ? status : names[indexPath.row]
+        content.text = devices.isEmpty ? status : name(devices[indexPath.row])
         content.textProperties.numberOfLines = 0
         cell.contentConfiguration = content
+        cell.accessoryType = devices.isEmpty ? .none : .disclosureIndicator
+        cell.selectionStyle = devices.isEmpty ? .none : .default
         return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard !busy, devices.indices.contains(indexPath.row),
+              case .service(let name, let type, let domain, _) = devices[indexPath.row] else { return }
+        stop()
+        setBusy(true, "正在连接 \(name)…")
+        let service = NetService(domain: domain, type: type.hasSuffix(".") ? type : type + ".", name: name)
+        resolver = service
+        service.delegate = self
+        service.resolve(withTimeout: 6)
+    }
+
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        guard resolver === sender else { return }
+        resolver = nil
+        sender.delegate = nil
+        setBusy(false, "无法解析电脑地址，请刷新后重试")
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        guard resolver === sender else { return }
+        resolver = nil
+        sender.delegate = nil
+        let txt = sender.txtRecordData().map { NetService.dictionary(fromTXTRecord: $0) }
+        let deviceID = txt?["id"].flatMap { String(data: $0, encoding: .utf8) }
+        let addresses = (sender.addresses ?? []).compactMap { data -> URL? in
+            var address = sockaddr_in()
+            guard data.count >= MemoryLayout<sockaddr_in>.size, (1...65535).contains(sender.port) else { return nil }
+            _ = withUnsafeMutableBytes(of: &address) { data.copyBytes(to: $0) }
+            guard address.sin_family == AF_INET else { return nil }
+            var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &address.sin_addr, &text, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+            let ip = String(cString: text)
+            guard DLNARenderer.isLocalIPv4(ip) else { return nil }
+            return URL(string: "http://\(ip):\(sender.port)/v1/")
+        }
+        guard !addresses.isEmpty else { setBusy(false, "未找到可用的局域网 IPv4 地址"); return }
+        operation = Task { [weak self] in
+            guard let self else { return }
+            do {
+                var receiver: URL?
+                for address in addresses {
+                    try Task.checkCancellation()
+                    guard let info = try? await request(address, "info"),
+                          info["protocolVersion"] as? Int == 1, info["pairing"] as? String == "one-time-code" else { continue }
+                    guard let reportedID = info["deviceId"] as? String, UUID(uuidString: reportedID) != nil,
+                          deviceID == nil || deviceID == reportedID else { continue }
+                    guard info["signedIn"] as? Bool == true else { throw Failure("请先在电脑端登录 PikPak") }
+                    receiver = address
+                    break
+                }
+                guard let receiver else { throw Failure("无法连接，请检查电脑防火墙和接收端版本") }
+                setBusy(true, "正在请求配对码…")
+                _ = try await request(receiver, "pairing/request", body: [:])
+                showCodePrompt(receiver)
+            } catch { report(error) }
+        }
+    }
+
+    private func showCodePrompt(_ receiver: URL, retry: Bool = false) {
+        guard !Task.isCancelled else { return }
+        setBusy(true, "等待配对")
+        let prompt = UIAlertController(title: retry ? "配对码有误，请重新输入" : "输入电脑上的六位配对码",
+                                       message: "在 Windows 版 Piko 中按 Ctrl+Shift+C 可查看配对码。", preferredStyle: .alert)
+        prompt.addTextField { field in
+            field.keyboardType = .numberPad
+            field.placeholder = "六位数字"
+            field.isSecureTextEntry = true
+        }
+        prompt.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in self?.setBusy(false) })
+        prompt.addAction(UIAlertAction(title: "投屏", style: .default) { [weak self, weak prompt] _ in
+            guard let self else { return }
+            let code = prompt?.textFields?.first?.text ?? ""
+            guard code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }) else {
+                self.setBusy(false, "请输入六位数字，请重新选择设备")
+                return
+            }
+            self.play(receiver, code: code)
+        })
+        present(prompt, animated: true)
+    }
+
+    private func play(_ receiver: URL, code: String) {
+        setBusy(true, "正在配对…")
+        operation = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let pair = try await request(receiver, "pair", body: ["code": code])
+                guard let token = pair["token"] as? String, token.utf8.count == 43,
+                      token.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else {
+                    throw Failure("电脑端配对响应无效")
+                }
+                guard let movie = media?() else { throw Failure("当前影片或账号已变化，请重新投屏") }
+                setBusy(true, "电脑正在打开影片…")
+                var state = try await request(receiver, "play", body: ["fileId": movie.id, "positionMillis": movie.position], token: token)
+                guard let id = state["playbackId"] as? String else { throw Failure("未收到播放确认") }
+                let deadline = ProcessInfo.processInfo.systemUptime + 35
+                while true {
+                    guard state["playbackId"] as? String == id, state["fileId"] as? String == movie.id else {
+                        throw Failure("电脑端已切换或关闭影片")
+                    }
+                    switch state["state"] as? String {
+                    case "playing", "paused":
+                        guard let current = media?(), current.id == movie.id else { throw Failure("手机已切换影片") }
+                        dismiss(animated: true, completion: started)
+                        return
+                    case "preparing":
+                        guard ProcessInfo.processInfo.systemUptime < deadline else { throw Failure("电脑仍在加载，请查看电脑端") }
+                    default: throw Failure("电脑播放失败，请检查电脑端的影片访问权限和播放器")
+                    }
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    state = try await request(receiver, "status", token: token)
+                }
+            } catch let failure as Failure where failure.code == "invalid_code" {
+                showCodePrompt(receiver, retry: true)
+            } catch { report(error) }
+        }
+    }
+
+    private struct Failure: Error {
+        let message: String
+        let code: String
+        init(_ message: String, code: String = "") { self.message = message; self.code = code }
+    }
+
+    private func report(_ error: Error) {
+        guard !Task.isCancelled else { return }
+        setBusy(false, (error as? Failure)?.message ?? "连接中断或超时，请检查电脑和局域网")
+    }
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 25
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+
+    private func request(_ receiver: URL, _ path: String, body: [String: Any]? = nil, token: String? = nil) async throws -> [String: Any] {
+        try Task.checkCancellation()
+        var request = URLRequest(url: receiver.appendingPathComponent(path))
+        request.timeoutInterval = path == "info" ? 4 : 24
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let (bytes, response) = try await Self.session.bytes(for: request)
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 8192 else { throw Failure("电脑端响应过大") }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse,
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Failure("电脑端响应无效") }
+        guard (200...299).contains(http.statusCode) else {
+            let code = json["error"] as? String ?? ""
+            switch code {
+            case "login_required", "account_changed": throw Failure("请在电脑端重新登录后再配对")
+            case "invalid_code": throw Failure("配对码有误", code: code)
+            case "pairing_locked", "pairing_rate_limited": throw Failure("配对过于频繁，请稍后重试")
+            case "pairing_expired", "pairing_required", "session_expired", "unauthorized": throw Failure("配对已失效，请重新选择电脑")
+            case "file_unavailable", "unsupported_media": throw Failure("电脑无法访问或播放这部影片")
+            default: throw Failure("电脑端请求失败（HTTP \(http.statusCode)）")
+            }
+        }
+        return json
     }
 }

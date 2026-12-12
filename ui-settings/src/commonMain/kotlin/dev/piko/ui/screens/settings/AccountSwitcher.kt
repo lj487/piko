@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.runtime.DisposableEffect
@@ -35,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +60,7 @@ import kotlinx.coroutines.launch
  * [onLoggedOut] 不为 null 时组末加一行「退出登录」（桌面设置页）；「我的」页照惯例把退出放在页底（[LogoutButton]）。
  */
 @Composable
-fun AccountSwitcher(onLoggedOut: (() -> Unit)? = null) {
+fun AccountSwitcher(onLoggedOut: (() -> Unit)? = null, compact: Boolean = false) {
     val clientManager = LocalPikoServices.current.clientManager
     val others = otherAccounts()
     val scope = rememberCoroutineScope()
@@ -64,9 +68,20 @@ fun AccountSwitcher(onLoggedOut: (() -> Unit)? = null) {
     val expired by clientManager.expiredAccounts.collectAsStateWithLifecycle()
     var forgetting by remember { mutableStateOf<SavedAccount?>(null) }
     var confirmLogout by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
 
-    SettingsGroup(null) {
-        others.forEach { saved ->
+    SettingsGroup(if (compact) tr("账号管理", "Accounts", "アカウント管理", "계정 관리", "帳號管理") else null) {
+        if (compact && others.isNotEmpty()) {
+            SettingsNavigationRow(
+                icon = Icons.Outlined.Person,
+                title = tr("切换账号", "Switch account", "アカウントを切り替え", "계정 전환", "切換帳號"),
+                supporting = tr("另有 ${others.size} 个账号", "${others.size} other accounts", "他の ${others.size} 件のアカウント", "다른 계정 ${others.size}개", "另有 ${others.size} 個帳號"),
+                trailingIcon = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                enabled = switching == null,
+                onClick = { expanded = !expanded },
+            )
+        }
+        if (!compact || expanded || switching != null) others.forEach { saved ->
             val isExpired = saved.account in expired
             SettingsRow(
                 title = saved.displayName,
@@ -82,8 +97,11 @@ fun AccountSwitcher(onLoggedOut: (() -> Unit)? = null) {
                     switching = saved.account
                     scope.launch {
                         // 失败时 switchTo 已把它记进 expiredAccounts，这一行随之改成「需重新登录」
-                        clientManager.switchTo(saved.account)
-                        switching = null
+                        try {
+                            clientManager.switchTo(saved.account)
+                        } finally {
+                            switching = null
+                        }
                     }
                 },
                 trailing = {

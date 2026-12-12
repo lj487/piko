@@ -104,6 +104,8 @@ import dev.piko.ui.screens.drive.icon
 import dev.piko.ui.screens.drive.selectedIcon
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
+import dev.piko.ui.adaptive.isDesktopLayout
+import dev.piko.ui.components.LocalCompactIosActions
 import dev.piko.ui.adaptive.readableSidePadding
 import dev.piko.ui.adaptive.readableWidth
 import dev.piko.ui.components.toReadableSize
@@ -144,6 +146,7 @@ fun ProfileScreen(
     val account = rememberAccountSummary()
     val saved = account.saved
     val snackbarHostState = LocalRootSnackbar.current
+    val compactProfile = LocalCompactIosActions.current && !isDesktopLayout()
 
     // 顶栏写的是账号名而不是「我的」：写「我的」只是把导航栏标签抄一遍，账号名才是这一页在讲的
     // 东西。展开时用 headline 字号立起全应用唯一的标题锚点，滚上去收成一行，让出的高度归下面的
@@ -172,7 +175,14 @@ fun ProfileScreen(
             Box(Modifier.fillMaxWidth().onSizeChanged { topBarWidth = with(density) { it.width.toDp() } }) {
                 MediumFlexibleTopAppBar(
                     modifier = caption.modifier,
-                    actions = { caption.buttons?.invoke() },
+                    actions = {
+                        if (compactProfile) {
+                            TooltipIconButton(Icons.Outlined.Refresh,
+                                tr("刷新账号信息", "Refresh account", "アカウント情報を更新", "계정 정보 새로고침", "重新整理帳號資訊"),
+                                account.refresh, enabled = !account.refreshing)
+                        }
+                        caption.buttons?.invoke()
+                    },
                     title = {
                         Text(
                             text = saved?.displayName ?: tr("PikPak 用户", "PikPak user", "PikPakユーザー", "PikPak 사용자", "PikPak 使用者"),
@@ -207,34 +217,45 @@ fun ProfileScreen(
         ) {
             AccountCard(account, onOpenSpaceMap = { onOpenPane(Screen.SpaceMap()) })
 
-            AccountSwitcher()
+            if (!compactProfile) AccountSwitcher()
 
-            // 最近添加、星标与播放历史是看内容的入口，排在前面；分享、回收站与设置是管理，排在后面
-            SettingsGroup(null) {
+            // Keep one authoritative entry per action. On narrow iOS, compact labels
+            // and named groups make the content shortcuts visible before account administration.
+            SettingsGroup(if (compactProfile) tr("资料库", "Library", "ライブラリ", "라이브러리", "資料庫") else null) {
                 SettingsNavigationRow(
                     icon = DriveLibrary.RECENT.icon,
                     selectedIcon = DriveLibrary.RECENT.selectedIcon,
                     title = DriveLibrary.RECENT.title,
-                    supporting = tr("最近上传与离线、秒传的文件", "Recent uploads, cloud downloads and instant saves", "最近アップロード、クラウドダウンロード、インスタント保存したファイル", "최근 업로드, 클라우드 다운로드 및 즉시 저장 파일", "最近上傳與離線、秒傳的檔案"),
+                    supporting = if (compactProfile) null else tr("最近上传与离线、秒传的文件", "Recent uploads, cloud downloads and instant saves", "最近アップロード、クラウドダウンロード、インスタント保存したファイル", "최근 업로드, 클라우드 다운로드 및 즉시 저장 파일", "最近上傳與離線、秒傳的檔案"),
                     onClick = { onOpenLibrary(DriveLibrary.RECENT) },
                 )
                 SettingsNavigationRow(
                     icon = DriveLibrary.STARRED.icon,
                     selectedIcon = DriveLibrary.STARRED.selectedIcon,
                     title = DriveLibrary.STARRED.title,
-                    supporting = tr("已加星标的文件与文件夹", "Starred files and folders", "スター付きのファイルとフォルダー", "별표를 추가한 파일 및 폴더", "已加星號的檔案與資料夾"),
+                    supporting = if (compactProfile) null else tr("已加星标的文件与文件夹", "Starred files and folders", "スター付きのファイルとフォルダー", "별표를 추가한 파일 및 폴더", "已加星號的檔案與資料夾"),
                     onClick = { onOpenLibrary(DriveLibrary.STARRED) },
                 )
                 SettingsNavigationRow(
                     icon = DriveLibrary.HISTORY.icon,
                     selectedIcon = DriveLibrary.HISTORY.selectedIcon,
                     title = DriveLibrary.HISTORY.title,
-                    supporting = tr("与 PikPak 官方客户端同步", "Synced with official PikPak apps", "PikPak公式アプリと同期", "PikPak 공식 앱과 동기화", "與 PikPak 官方用戶端同步"),
+                    supporting = if (compactProfile) null else tr("与 PikPak 官方客户端同步", "Synced with official PikPak apps", "PikPak公式アプリと同期", "PikPak 공식 앱과 동기화", "與 PikPak 官方用戶端同步"),
                     onClick = { onOpenLibrary(DriveLibrary.HISTORY) },
                 )
             }
 
-            SettingsGroup(null) {
+            SettingsGroup(if (compactProfile) tr("管理", "Manage", "管理", "관리", "管理") else null) {
+                if (compactProfile) {
+                    SettingsNavigationRow(
+                        icon = Icons.Outlined.Settings,
+                        selectedIcon = Icons.Filled.Settings,
+                        title = tr("设置", "Settings", "設定", "설정", "設定"),
+                        supporting = tr("外观、网盘、传输与同步", "Appearance, drive, transfers and sync", "外観、ドライブ、転送、同期", "모양, 드라이브, 전송 및 동기화", "外觀、雲端硬碟、傳輸與同步"),
+                        onClick = { onOpenPane(Screen.Settings) },
+                        selected = selectedPane == Screen.Settings,
+                    )
+                }
                 SettingsNavigationRow(
                     icon = Icons.Outlined.FolderShared,
                     selectedIcon = Icons.Filled.FolderShared,
@@ -243,14 +264,16 @@ fun ProfileScreen(
                     onClick = { onOpenPane(Screen.MyShares) },
                     selected = selectedPane == Screen.MyShares,
                 )
-                SettingsNavigationRow(
-                    icon = Icons.Outlined.PieChart,
-                    selectedIcon = Icons.Filled.PieChart,
-                    title = tr("空间分布", "Space usage", "ストレージ内訳", "공간 분포", "空間分佈"),
-                    supporting = tr("按文件夹与文件大小查看空间占用", "View space usage by folders and files", "フォルダーとファイル別の容量内訳を確認", "폴더 및 파일별 공간 사용량 확인", "依資料夾與檔案大小檢視空間佔用"),
-                    onClick = { onOpenPane(Screen.SpaceMap()) },
-                    selected = selectedPane is Screen.SpaceMap,
-                )
+                if (profileShowsSpaceUsageRow(compactProfile, account.quota != null)) {
+                    SettingsNavigationRow(
+                        icon = Icons.Outlined.PieChart,
+                        selectedIcon = Icons.Filled.PieChart,
+                        title = tr("空间分布", "Space usage", "ストレージ内訳", "공간 분포", "空間分佈"),
+                        supporting = tr("按文件夹与文件大小查看空间占用", "View space usage by folders and files", "フォルダーとファイル別の容量内訳を確認", "폴더 및 파일별 공간 사용량 확인", "依資料夾與檔案大小檢視空間佔用"),
+                        onClick = { onOpenPane(Screen.SpaceMap()) },
+                        selected = selectedPane is Screen.SpaceMap,
+                    )
+                }
                 val journalState by LocalPikoServices.current.driveRepository.changes.state.collectAsStateWithLifecycle()
                 val undoableCount = journalState.available.size
                 SettingsNavigationRow(
@@ -284,15 +307,19 @@ fun ProfileScreen(
                     supporting = tr("恢复或彻底删除已移入回收站的文件", "Restore or permanently delete trashed files", "ゴミ箱内のファイルを復元または完全に削除", "휴지통 파일 복원 또는 영구 삭제", "還原或永久刪除已移至資源回收筒的檔案"),
                     onClick = { onOpenLibrary(DriveLibrary.TRASH) },
                 )
-                SettingsNavigationRow(
-                    icon = Icons.Outlined.Settings,
-                    selectedIcon = Icons.Filled.Settings,
-                    title = tr("设置", "Settings", "設定", "설정", "設定"),
-                    supporting = tr("外观、网盘、传输与同步", "Appearance, drive, transfers and sync", "外観、ドライブ、転送、同期", "모양, 드라이브, 전송 및 동기화", "外觀、雲端硬碟、傳輸與同步"),
-                    onClick = { onOpenPane(Screen.Settings) },
-                    selected = selectedPane == Screen.Settings,
-                )
+                if (!compactProfile) {
+                    SettingsNavigationRow(
+                        icon = Icons.Outlined.Settings,
+                        selectedIcon = Icons.Filled.Settings,
+                        title = tr("设置", "Settings", "設定", "설정", "設定"),
+                        supporting = tr("外观、网盘、传输与同步", "Appearance, drive, transfers and sync", "外観、ドライブ、転送、同期", "모양, 드라이브, 전송 및 동기화", "外觀、雲端硬碟、傳輸與同步"),
+                        onClick = { onOpenPane(Screen.Settings) },
+                        selected = selectedPane == Screen.Settings,
+                    )
+                }
             }
+
+            if (compactProfile) AccountSwitcher(compact = true)
 
             AboutSection(snackbarHostState)
 
@@ -302,6 +329,10 @@ fun ProfileScreen(
         }
     }
 }
+
+/** The storage card already opens the space map when quota is present. */
+internal fun profileShowsSpaceUsageRow(compact: Boolean, hasQuota: Boolean): Boolean =
+    !compact || !hasQuota
 
 /** 账号卡片要的数据：会话、网盘空间与流量额度。「我的」页与桌面侧边栏左下角的账号菜单共用。 */
 class AccountSummary(

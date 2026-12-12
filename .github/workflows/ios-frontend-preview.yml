@@ -32,7 +32,7 @@ jobs:
       - name: Verify compact menu does not lose actions
         uses: ./.github/actions/run-gradle
         with:
-          command: ./gradlew :ui-core:desktopTest --tests '*ActionLayoutTest*' -Ppiko.enableAndroid=false --no-daemon --stacktrace
+          command: ./gradlew :ui-core:desktopTest --tests '*ActionLayoutTest*' :ui-settings:desktopTest --tests '*ProfileNavigationTest*' -Ppiko.enableAndroid=false --no-daemon --stacktrace
   simulator:
     uses: ./.github/workflows/ios-native.yml
     with:

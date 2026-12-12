@@ -611,7 +611,7 @@ private fun LanguageQuickPill(
             Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
         }
         PikoDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            val languages = AppLanguage.entries
+            val languages = AppLanguage.selectable
             languages.forEachIndexed { index, language ->
                 val selected = language == current
                 val label = if (language == AppLanguage.SYSTEM) systemLabel else language.nativeLabel

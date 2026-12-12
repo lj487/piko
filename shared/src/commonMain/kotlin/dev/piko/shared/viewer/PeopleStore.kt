@@ -49,6 +49,7 @@ class PeopleStore(
     /** 一次只取一份。 */
     private val loading = Mutex()
     private var account: String? = null
+    internal fun indexFor(owner: String) = state.value.index.takeIf { account == owner }
     private var coversFor: PeopleIndex? = null
     private var pending: List<PeopleEdit> = emptyList()
     private var gone: Set<String> = emptySet()

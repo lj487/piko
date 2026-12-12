@@ -22,7 +22,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.concurrent.Volatile
 
-/** 看片版的总开关。只有 iOS 入口会设置 [gate]；没设置时各处照原样。 */
+/** 看片版的总开关。iOS 与桌面 Viewer 入口会设置 [gate]；没设置时各处照原样。 */
 object ViewerMode {
     @Volatile
     var gate: ViewOnlyGate? = null
@@ -32,7 +32,7 @@ object ViewerMode {
     /** 文件页这些原版的改动要不要拦：看片版、又没有完全放开时拦。 */
     val locked: Boolean get() = gate?.let { it.writes != ViewerWrites.ALL } ?: false
 
-    /** 人物、观看记录这些看片版自己的数据，和 [gate] 一起在 iOS 入口里设。 */
+    /** 人物、观看记录这些看片版自己的数据，和 [gate] 一起在 Viewer 入口里设。 */
     @Volatile
     var data: ViewerData? = null
 

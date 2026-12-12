@@ -22,7 +22,7 @@ private val PHONE_INDEX = Regex("/_片库/people-[0-9]{8}-[0-9]{6}-phone\\.json"
 private const val MAGNET = "magnet:?xt=urn:btih:00000000000000000000000000000000000000aa&dn=task"
 
 /** 看片版的导入整理、弹窗选、查重、新视频：真的点一遍，看假网盘最后成了什么样。截图在 build/viewer-import。 */
-internal fun verifyViewerImport() {
+internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
     val out = File("build/viewer-import").apply { mkdirs() }
     lateinit var importing: FakePikPak.Node
     lateinit var codes: FakePikPak.Node
@@ -47,7 +47,8 @@ internal fun verifyViewerImport() {
         addFile("Pack clip.mp4", 500_000_000L, parentId = pack.id, modified = yesterday.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX")))
         addFolder("封面", parentId = library.id)
         val text = """{"version":1,"updated":"20261201-100000","people":[{"id":"pa","name":"Person A","avatar":"","kinds":["person"],"latest":"2026-11-01","videos":["${old.id}"]}],"posters":{},"recent":[],"subtitled":[],"edits":[]}"""
-        addBlob("people-20261201-100000.json", text.encodeToByteArray(), parentId = library.id)
+        val fixture = if (unifiedPreview) text.dropLast(1) + ""","files":{"${old.id}":["Old clip.mp4",900000000,"2026-11-01",""]}}""" else text
+        addBlob("people-20261201-100000.json", fixture.encodeToByteArray(), parentId = library.id)
         addBlob("规则-20261201-100000.json", VIEWER_RULES.encodeToByteArray(), parentId = library.id)
     }
     ShotEnv("verify-viewer-import", localDownloads = false, extraSeed = { library() }).use { env ->
@@ -82,6 +83,43 @@ internal fun verifyViewerImport() {
         )
         ViewerMode.data = data
         try {
+            if (unifiedPreview) {
+                val preview = File("build/unified-preview").apply { mkdirs() }
+                for ((width, height) in listOf(412 to 900, 1280 to 850)) {
+                    AppScene.open(env, width, height, ThemeMode.LIGHT, mobile = width < 600, waitFor = "Person A").use { scene ->
+                        fun capture(name: String, expected: String) {
+                            check(scene.pumpUntil(12000) { scene.hasText(expected) }) { "$name: ${scene.texts()}" }
+                            scene.settle(500)
+                            scene.save(File(preview, "$width-$name.png"))
+                        }
+                        capture("library", "全部影片")
+                        scene.click("全部影片")
+                        capture("videos", "Old clip.mp4")
+                        scene.click("最近")
+                        capture("recent", "续播")
+                        scene.click("文件")
+                        capture("files", "按人物")
+                        scene.click("任务")
+                        capture("transfers", "片库与电脑任务")
+                        scene.click("片库与电脑任务")
+                        capture("tasks", "导入视频")
+                        scene.click("我的")
+                        capture("management", "片库管理")
+                        scene.click("索引管理")
+                        capture("index", "人物索引")
+                        scene.semanticsClick("关闭")
+                        check(scene.pumpUntil(5000) { !scene.hasText("主动生成人物索引") })
+                        scene.settle(500)
+                        scene.semanticsClick("统一界面")
+                        check(scene.pumpUntil(5000) { !data.settings.unifiedUi && scene.hasText("常用") })
+                        scene.semanticsClick("统一界面")
+                        check(scene.pumpUntil(5000) { data.settings.unifiedUi && scene.hasText("片库管理") })
+                        scene.semanticsClick("片库")
+                        capture("restored", "Old clip.mp4")
+                    }
+                }
+                return
+            }
             AppScene.open(env, 412, 900, ThemeMode.LIGHT, mobile = true, waitFor = "Person A").use { app ->
                 fun shot(name: String) {
                     app.settle(2_000)

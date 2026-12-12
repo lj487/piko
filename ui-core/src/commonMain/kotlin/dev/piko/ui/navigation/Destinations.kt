@@ -94,13 +94,19 @@ enum class MainTab(private val titleText: () -> String) {
     SETTINGS({ tr("我的", "Me", "マイページ", "내 정보", "我的") }),
 ;
 
-    val title: String get() = titleText()
+    val title: String get() = if (this == PEOPLE && unified)
+        tr("片库", "Library", "ライブラリ", "", "片庫") else titleText()
 
-    /** 导航栏上亮着的那一项：看片版的任务页从「我的」进去。 */
-    val inBar: MainTab get() = if (ViewerMode.active && this == TRANSFERS) SETTINGS else this
+
+    val inBar: MainTab get() = if (ViewerMode.active && !unified && this == TRANSFERS) SETTINGS else this
 
     companion object {
-        val shown: List<MainTab> get() = if (ViewerMode.active) listOf(PEOPLE, RECENT, FILES, SETTINGS) else listOf(FILES, TRANSFERS, SETTINGS)
+        val unified: Boolean get() = ViewerMode.active && ViewerMode.data?.settings?.unifiedUi != false
+        val shown: List<MainTab> get() = when {
+            unified -> entries
+            ViewerMode.active -> listOf(PEOPLE, RECENT, FILES, SETTINGS)
+            else -> listOf(FILES, TRANSFERS, SETTINGS)
+        }
         val home: MainTab get() = if (ViewerMode.active) PEOPLE else FILES
     }
 }

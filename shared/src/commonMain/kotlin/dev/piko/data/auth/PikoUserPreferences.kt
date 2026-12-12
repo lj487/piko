@@ -79,9 +79,12 @@ enum class AppLanguage(val tag: String, val nativeLabel: String) {
     EN("en", "English");
 
     companion object {
+        // KO remains a decoder hint for legacy subtitle/document metadata only.
+        val selectable = entries.filterNot { it == KO }
+
         fun fromStorage(raw: String?): AppLanguage {
             val normalized = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return SYSTEM
-            entries.firstOrNull {
+            selectable.firstOrNull {
                 it.name.equals(normalized, ignoreCase = true) || it.tag.equals(normalized, ignoreCase = true)
             }?.let { return it }
             val parts = normalized.lowercase().split('-', '_').filter { it.isNotEmpty() }
@@ -94,7 +97,7 @@ enum class AppLanguage(val tag: String, val nativeLabel: String) {
                     parts.size == 1 || parts.any { it in SIMPLIFIED_CHINESE_REGIONS } -> ZH_CN
                     else -> SYSTEM
                 }
-                "ko" -> KO
+                "ko" -> EN
                 "ja" -> JA
                 "en" -> EN
                 else -> SYSTEM

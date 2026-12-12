@@ -80,6 +80,7 @@ kotlin {
             implementation(libs.cmp.material.icons.extended)
             implementation(libs.mediamp.all)
             implementation(libs.kotlinx.serialization.json)
+            implementation("org.jmdns:jmdns:3.6.3")
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.okhttp)
             implementation(libs.ktor.client.content.negotiation)
@@ -379,13 +380,13 @@ compose.desktop {
             appResourcesRootDir = layout.buildDirectory.dir("appResources")
             // Compose 默认的 jlink 模块集之外补 jdk.unsupported（sun.misc.Unsafe）；桌面 SQLite 已切换至 sqlite-bundled，无需 java.sql。
             // suggestRuntimeModules 还列了 java.instrument 与 java.management，只有协程调试代理用到
-            modules("jdk.unsupported")
+            modules("jdk.unsupported", "jdk.httpserver", "java.sql")
             // MSI 安装器：开始菜单快捷方式、按用户安装（magnet 协议与 Toast 的 AUMID 都登记在 HKCU），
             // 并自带 JDK 25 运行时（FFM 原生调用与 AOT 缓存都要求）。
             // packageVersion 与 release tag（vMAJOR.MINOR.PATCH）对齐，CI 打包时可覆写：
             //   ./gradlew :desktopApp:packageReleaseMsi -PpikoDesktopVersion=1.2.3
-            // 插件只为宿主系统能打的格式注册任务：Windows 上是 MSI，macOS 上是 DMG
-            targetFormats(TargetFormat.Msi, TargetFormat.Dmg)
+            // 插件只为宿主系统能打的格式注册任务：Windows 上是 MSI 和 EXE，macOS 上是 DMG
+            targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Dmg)
             packageName = desktopPackageName
             packageVersion = desktopPackageVersion
             vendor = "NihilDigit"
@@ -546,6 +547,17 @@ tasks.matching { it.name == "createReleaseAotArchive" }.configureEach {
         launcherConfig.writeText(lines.joinToString(newline, postfix = newline))
         // 训练进程开了日志就说明它读到了这个属性；没有日志则它仍在用别处的数据目录
         check(trainingHome.resolve("logs").isDirectory) { "AOT 训练没有写进 $trainingHome，piko.home 没有生效" }
+        // 缓存里记着打包机上类路径的目录，带着用户名。换成一样长的占位：JVM 先去掉两边各自的公共前缀再比，
+        // 前缀写什么都不影响缓存能不能用
+        val aot = launcherConfig.resolveSibling("app.aot")
+        if (aot.isFile) {
+            val home = File(System.getProperty("user.home"))
+            val modified = aot.lastModified()
+            val content = String(aot.readBytes(), Charsets.ISO_8859_1)
+            val masked = content.replace(home.path, home.path.dropLast(home.name.length) + "x".repeat(home.name.length))
+            aot.writeBytes(masked.toByteArray(Charsets.ISO_8859_1))
+            aot.setLastModified(modified)
+        }
     }
 }
 tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(bundledAppResources) }

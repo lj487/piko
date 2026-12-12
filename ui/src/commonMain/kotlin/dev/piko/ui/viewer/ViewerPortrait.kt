@@ -28,6 +28,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.TextButton
+import dev.piko.ui.components.PikoDialog
+import dev.piko.ui.components.PikoDialogConfirm
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,7 +58,7 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.decodeToImageBitmap
 
 /**
- * 重新获取头像：从这个人自己的海报、截图和视频里找本人的脸，一张张列出来，点一张就换。不用网站上的照片。
+ * 重新获取头像：从这个人自己的海报、截图和视频里找本人的脸，一张张列出来，点选后预览确认。不用网站上的照片。
  * 「像不像」「角度」改了就在已经找到的里重挑，不用再找；选的记在设置里。
  */
 @Composable
@@ -97,6 +100,36 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
     val title = tr("给「${person.name}」换头像", "New portrait for “${person.name}”", "「${person.name}」の顔写真", "'${person.name}' 프로필 사진", "給「${person.name}」換頭像")
     PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
         val sheet = this
+        var candidate by remember(person.id) { mutableStateOf<HeadShot?>(null) }
+        candidate?.let { shot ->
+            val preview = remember(shot) { shot.bytes.decodeToImageBitmap() }
+            PikoDialog(
+                onDismissRequest = { candidate = null },
+                title = { Text(title) },
+                text = {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Image(preview, contentDescription = person.name, modifier = Modifier.heightIn(max = 240.dp))
+                        Note(tr("画质合格不代表身份正确。请核对本人后再提交云端修改。",
+                            "Image quality does not verify identity. Check the person before submitting the cloud edit.",
+                            "画質だけでは本人と確認できません。送信前にご確認ください。", "",
+                            "畫質合格不代表身分正確。請核對本人後再提交雲端修改。"))
+                    }
+                },
+                confirmButton = {
+                    PikoDialogConfirm(tr("确认更换", "Change portrait", "変更する", "", "確認更換"), onClick = {
+                        candidate = null
+                        sheet.hideThen {
+                            data.useHead(person.id, shot) { failure ->
+                                onNotice(failure ?: tr("换好了，已提交云端修改", "Changed. Cloud edit submitted", "変更をクラウドに送信しました", "클라우드에 변경 사항을 보냈습니다", "換好了，已提交雲端修改"))
+                            }
+                        }
+                    })
+                },
+                dismissButton = {
+                    TextButton(onClick = { candidate = null }) { Text(tr("取消", "Cancel", "キャンセル", "", "取消")) }
+                },
+            )
+        }
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (!sheet.isSideSheet) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -121,8 +154,8 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
                         "找到 ${options.size} 張臉，按現在的「像不像」「角度」沒有合適的；放寬一點，或者再找一批",
                     )
                     !busy && picked.shots.isEmpty() -> tr("没找到够清楚的本人的脸，再找一批看别的地方", "No clear face of this person found. Try another batch", "本人のはっきりした顔が見つかりません。もう一度お試しください", "본인의 또렷한 얼굴을 찾지 못했습니다. 다시 찾아보세요", "沒找到夠清楚的本人的臉，再找一批看別的地方")
-                    picked.how == ShotCheck.SAMPLE -> tr("和电脑认过的本人的脸比过，只列本人的，点一张就换", "Compared with this person's known face; only theirs are shown. Tap one to use it", "既知の顔と照合済み。本人のみ表示。タップで変更", "알려진 얼굴과 비교해 본인만 표시합니다. 눌러서 바꾸기", "和電腦認過的本人的臉比過，只列本人的，點一張就換") + progress
-                    picked.how == ShotCheck.MOST_SEEN -> tr("列的是在这个人最多片子里都出现的那张脸，点一张就换", "Showing the face seen in most of this person's videos. Tap one to use it", "最も多くの動画に出てくる顔を表示。タップで変更", "가장 많은 동영상에 나오는 얼굴입니다. 눌러서 바꾸기", "列的是在這個人最多片子裡都出現的那張臉，點一張就換") + progress
+                    picked.how == ShotCheck.SAMPLE -> tr("和电脑认过的本人的脸比过，只列本人的，点选后预览确认", "Compared with this person's known face; only theirs are shown. Tap to preview", "既知の顔と照合済み。本人のみ表示。タップで確認", "알려진 얼굴과 비교해 본인만 표시합니다. 눌러서 바꾸기", "和電腦認過的本人的臉比過，只列本人的，點選後預覽確認") + progress
+                    picked.how == ShotCheck.MOST_SEEN -> tr("列的是在这个人最多片子里都出现的那张脸，点选后预览确认", "Showing the face seen in most of this person's videos. Tap to preview", "最も多くの動画に出てくる顔を表示。タップで確認", "가장 많은 동영상에 나오는 얼굴입니다. 눌러서 바꾸기", "列的是在這個人最多片子裡都出現的那張臉，點選後預覽確認") + progress
                     picked.how == ShotCheck.UNSURE -> tr("还分不出哪张是本人，可能有别人的脸；再找一批会看更多片子", "Cannot tell who is who yet; other people may be shown. Find more to look at other videos", "まだ本人を判別できず、他の人が含まれる可能性があります", "아직 본인을 구별하지 못해 다른 사람이 섞일 수 있습니다", "還分不出哪張是本人，可能有別人的臉；再找一批會看更多片子") + progress
                     picked.how == ShotCheck.NO_MODEL -> tr("手机上没有认脸模型，可能有别人的脸；在「我的」里装上模型就只列本人的", "No face model on this phone, so other people may be shown. Install it in Me to show only this person", "顔モデルがないため他の人が含まれる可能性があります", "얼굴 모델이 없어 다른 사람이 섞일 수 있습니다", "手機上沒有認臉模型，可能有別人的臉；在「我的」裡裝上模型就只列本人的") + progress
                     else -> tr("从自己的海报、截图和视频里找本人的脸…", "Looking for this person's face in their own posters and videos…", "本人のポスターと動画から探しています…", "본인의 포스터와 동영상에서 찾는 중…", "從自己的海報、截圖和影片裡找本人的臉…") + progress
@@ -158,11 +191,7 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
                     contentDescription = tr("用这一张", "Use this one", "この画像にする", "이 사진 사용", "用這一張"),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)).clickable {
-                        sheet.hideThen {
-                            data.useHead(person.id, shot) { failure ->
-                                onNotice(failure ?: tr("换好了，已提交云端修改", "Changed. Cloud edit submitted", "変更をクラウドに送信しました", "클라우드에 변경 사항을 보냈습니다", "換好了，已提交雲端修改"))
-                            }
-                        }
+                        candidate = shot
                     },
                 )
             }

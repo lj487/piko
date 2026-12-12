@@ -211,12 +211,14 @@ class ViewerData(
         val buildIndex = generate || settings.flow.value.autoPeopleIndex
         scan.run(owner, if (settings.flow.value.autoPeopleIndex) 1 else settings.flow.value.libraryScanHours, manual, writeIndex = buildIndex) {
             val driveRepository = repository()
+            val previous = people.indexFor(owner)
             people.open(owner, force = true) { known ->
                 if (driveRepository.currentAccount != owner) error("Scan account changed")
                 val loaded = loadPeople(drive, driveRepository, known, preferFormal = false)
                 if (driveRepository.currentAccount != owner) error("Scan account changed")
                 loaded
             }
+            settings.reconcileFavourites(owner, previous, people.indexFor(owner))
             val problem = people.state.value.problem
             when {
                 problem == LoadProblem.NEWER_INDEX -> LibraryScanPhase.WAITING_INDEX
@@ -231,7 +233,9 @@ class ViewerData(
     suspend fun refreshPeople(force: Boolean = false) = withContext(Dispatchers.Default) {
         val account = client()?.account ?: return@withContext
         open(account)
+        val previous = people.indexFor(account)
         people.open(account, force)
+        settings.reconcileFavourites(account, previous, people.indexFor(account))
         val state = people.state.value
         state.index?.edits?.let { edits.settle(it) }
         state.plain?.takeIf { !it.fromFolders && state.checkedAt > 0 }?.let { gone.settle(it) }

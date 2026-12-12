@@ -45,24 +45,6 @@ internal fun createDesktopLocalImageGuardInterceptor(
     },
 )
 
-internal fun createDesktopLocalImageGuardInterceptor(
-    maxBytes: Long = MAX_LOCAL_IMAGE_BYTES,
-): LocalImageGuardInterceptor = LocalImageGuardInterceptor(
-    maxBytes = maxBytes,
-    platformLocalPath = { data ->
-        when (data) {
-            is File -> data.toOkioPath()
-            is NioPath -> data.toOkioPath()
-            is URI -> if (data.scheme.equals("file", ignoreCase = true)) {
-                runCatching { File(data).toOkioPath() }.getOrNull()
-            } else {
-                null
-            }
-            else -> null
-        }
-    },
-)
-
 /**
  * Coil 在桌面端默认把磁盘缓存放在系统临时目录的 `coil3_disk_cache`：缩略图是网盘里的私人内容，那里不随数据根目录走，
  * 便携版会留在宿主机上，卸载也不清。改放进数据根目录的 `cache/images`，并显式设定磁盘上限，避免低磁盘余量时

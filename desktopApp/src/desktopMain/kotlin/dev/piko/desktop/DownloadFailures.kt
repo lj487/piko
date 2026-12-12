@@ -12,6 +12,7 @@ internal object DownloadFailures {
         "quota_exceeded" to "quota", "rate_limited" to "rate_limit",
         "server_unavailable" to "server_busy", "body_stall" to "transport_stall",
         "disk_full" to "disk", "access_denied" to "disk",
+        "dns_resolution" to "network", "network_unreachable" to "network",
         "timeout" to "network", "connection" to "network",
         "invalid_range" to "verification", "checksum" to "verification",
         "unknown" to "failed",

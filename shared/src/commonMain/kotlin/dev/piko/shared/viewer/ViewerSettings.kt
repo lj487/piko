@@ -24,6 +24,8 @@ data class ViewerChoices(
     val peopleSort: PeopleSort = PeopleSort.LATEST,
     val videoSort: VideoSort = VideoSort.NEW,
     val favourites: Set<String> = emptySet(),
+    val videoFavourites: Set<String> = emptySet(),
+    val unifiedUi: Boolean = true,
     /** 放完一个接着放下一个。 */
     val playNext: Boolean = true,
     /** 系统能直接放的就让系统自己从网盘取，不在应用里转手，省电、不烫；卡住了自动改回去。 */
@@ -61,6 +63,8 @@ val LIBRARY_SCAN_HOURS = listOf(0, 1, 6, 12, 24, 48)
 class ViewerSettings(private val store: PikoCacheStore, private val scope: CoroutineScope) {
     private val choices = MutableStateFlow(ViewerChoices())
     private val saving = Mutex()
+    private val layout = androidx.compose.runtime.mutableStateOf(true)
+    val unifiedUi: Boolean get() = layout.value
     private var account = ""
 
     val flow: StateFlow<ViewerChoices> = choices.asStateFlow()
@@ -70,10 +74,12 @@ class ViewerSettings(private val store: PikoCacheStore, private val scope: Corou
         val loaded = store.read(key(account))?.let(::parseChoices) ?: ViewerChoices()
         this.account = account
         choices.value = loaded
+        layout.value = loaded.unifiedUi
     }
 
     fun change(block: (ViewerChoices) -> ViewerChoices) {
         choices.update(block)
+        layout.value = choices.value.unifiedUi
         val target = account
         if (target.isEmpty()) return
         scope.launch {
@@ -88,6 +94,13 @@ class ViewerSettings(private val store: PikoCacheStore, private val scope: Corou
                 }
             }
         }
+    }
+
+    internal fun reconcileFavourites(owner: String, previous: PeopleIndex?, current: PeopleIndex?) {
+        if (owner != account || previous == null || current == null) return
+        val old = choices.value
+        val rebound = rebindFavourites(old.favourites, previous, current)
+        if (rebound != old.favourites) change { it.copy(favourites = rebindFavourites(it.favourites, previous, current)) }
     }
 
     fun toggleFavourite(personId: String) = change {
@@ -117,6 +130,8 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("clipboard", choices.clipboard)
     put("libraryScanHours", choices.libraryScanHours)
     put("autoPeopleIndex", choices.autoPeopleIndex)
+    put("unifiedUi", choices.unifiedUi)
+    put("videoFavourites", buildJsonArray { choices.videoFavourites.forEach { add(it) } })
     put("favourites", buildJsonArray { choices.favourites.forEach { add(it) } })
 }.toString()
 
@@ -127,6 +142,8 @@ internal fun parseChoices(text: String): ViewerChoices? {
     return ViewerChoices(
         peopleSort = PeopleSort.entries.firstOrNull { it.name == word("peopleSort") } ?: defaults.peopleSort,
         videoSort = VideoSort.entries.firstOrNull { it.name == word("videoSort") } ?: defaults.videoSort,
+        unifiedUi = word("unifiedUi").toBooleanStrictOrNull() ?: defaults.unifiedUi,
+        videoFavourites = (root["videoFavourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),
         favourites = (root["favourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),
         playNext = word("playNext").toBooleanStrictOrNull() ?: defaults.playNext,
         directPlay = word("directPlay").toBooleanStrictOrNull() ?: defaults.directPlay,
@@ -148,4 +165,15 @@ internal fun parseChoices(text: String): ViewerChoices? {
         libraryScanHours = word("libraryScanHours").toIntOrNull()?.takeIf { it in LIBRARY_SCAN_HOURS } ?: defaults.libraryScanHours,
         autoPeopleIndex = word("autoPeopleIndex").toBooleanStrictOrNull() ?: defaults.autoPeopleIndex,
     )
+}
+
+internal fun rebindFavourites(ids: Set<String>, previous: PeopleIndex, current: PeopleIndex): Set<String> {
+    val bySource = current.people.flatMap { person -> person.sourceIds.map { it to person.id } }
+        .groupBy({ it.first }, { it.second })
+    return ids.mapTo(mutableSetOf()) { id ->
+        if (current.person(id) != null) id else {
+            previous.person(id)?.sourceIds.orEmpty().flatMap { bySource[it].orEmpty() }
+                .distinct().singleOrNull() ?: id
+        }
+    }
 }

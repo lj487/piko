@@ -1,5 +1,6 @@
 package dev.piko.desktop.media
 
+import dev.piko.desktop.media.FfmpegLayout.AVERROR_EOF
 import dev.piko.desktop.media.FfmpegLayout.AV_PIX_FMT_RGB24
 import dev.piko.desktop.media.FfmpegLayout.AV_PKT_DATA_DISPLAYMATRIX
 import dev.piko.desktop.media.FfmpegLayout.AVIO_BUFFER
@@ -9,13 +10,14 @@ import dev.piko.desktop.media.FfmpegLayout.FORMAT_DURATION
 import dev.piko.desktop.media.FfmpegLayout.FORMAT_NB_STREAMS
 import dev.piko.desktop.media.FfmpegLayout.FORMAT_PB
 import dev.piko.desktop.media.FfmpegLayout.FORMAT_SIZE
+import dev.piko.desktop.media.FfmpegLayout.FORMAT_START_TIME
 import dev.piko.desktop.media.FfmpegLayout.FORMAT_STREAMS
 import dev.piko.desktop.media.FfmpegLayout.FRAME_FORMAT
 import dev.piko.desktop.media.FfmpegLayout.FRAME_HEIGHT
 import dev.piko.desktop.media.FfmpegLayout.FRAME_LINESIZE
-import dev.piko.desktop.media.FfmpegLayout.FRAME_PREFIX_SIZE
+import dev.piko.desktop.media.FfmpegLayout.FRAME_PTS
+import dev.piko.desktop.media.FfmpegLayout.FRAME_WITH_PTS_SIZE
 import dev.piko.desktop.media.FfmpegLayout.FRAME_WIDTH
-import dev.piko.desktop.media.FfmpegLayout.PACKET_PTS
 import dev.piko.desktop.media.FfmpegLayout.PACKET_SIZE
 import dev.piko.desktop.media.FfmpegLayout.PACKET_STREAM_INDEX
 import dev.piko.desktop.media.FfmpegLayout.PAR_CODEC_ID
@@ -29,10 +31,12 @@ import dev.piko.desktop.media.FfmpegLayout.SIDE_DATA_PREFIX_SIZE
 import dev.piko.desktop.media.FfmpegLayout.SIDE_DATA_SIZE
 import dev.piko.desktop.media.FfmpegLayout.STREAM_CODECPAR
 import dev.piko.desktop.media.FfmpegLayout.STREAM_SIZE
+import dev.piko.desktop.media.FfmpegLayout.STREAM_START_TIME
 import dev.piko.desktop.media.FfmpegLayout.STREAM_TIME_BASE
 import dev.piko.desktop.media.FfmpegLayout.SWS_BILINEAR
 import dev.piko.shared.media.RandomAccessMediaSource
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout.ADDRESS
@@ -44,20 +48,26 @@ import kotlin.math.roundToInt
 /** 一张画面：紧凑排列的红绿蓝，已经按视频的旋转转正。 */
 internal class RgbFrame(val width: Int, val height: Int, val rgb: ByteArray)
 
-/**
- * 看片版取视频画面（海报、大头照、认脸、按画面查重），和缩略图一样用随包的 FFmpeg，经 [AvioReader] 从网盘按偏移读，
- * 不开网络、不起外部进程。跳到 [fraction]（0 到 1）前面的关键帧，往后解到那一刻再取，最长边不超过 [maxSide]。
- * 取不到（没有视频轨、解不开、太短）为 null；读网盘出的错原样抛出。
- */
-internal fun grabFrame(ff: Ffmpeg, source: RandomAccessMediaSource, fraction: Double, maxSide: Int, job: Job): RgbFrame? = Arena.ofConfined().use { arena ->
-    val reader = AvioReader(source, job)
-    val avioRef = arena.allocate(ADDRESS).apply { set(ADDRESS, 0, MemorySegment.NULL) }
-    val inputRef = arena.allocate(ADDRESS).apply { set(ADDRESS, 0, MemorySegment.NULL) }
-    val decoderRef = arena.allocate(ADDRESS).apply { set(ADDRESS, 0, MemorySegment.NULL) }
-    val frameRef = arena.allocate(ADDRESS).apply { set(ADDRESS, 0, MemorySegment.NULL) }
-    val packetRef = arena.allocate(ADDRESS).apply { set(ADDRESS, 0, MemorySegment.NULL) }
-    val optionsRef = arena.allocate(ADDRESS).apply { set(ADDRESS, 0, MemorySegment.NULL) }
-    try {
+internal fun grabFrame(ff: Ffmpeg, source: RandomAccessMediaSource, fraction: Double, maxSide: Int, job: Job): RgbFrame? =
+    VideoFrameSession(ff, source, job).use { it.frame(fraction, maxSide, job) }
+
+/** 一次打开的视频共用解复用器和解码器。调用方串行取帧和关闭，线程可以随协程切换。 */
+internal class VideoFrameSession(private val ff: Ffmpeg, source: RandomAccessMediaSource, job: Job) : AutoCloseable {
+    private val arena = Arena.ofShared()
+    private val reader = AvioReader(source, job)
+    private val avioRef = arena.allocate(ADDRESS)
+    private val inputRef = arena.allocate(ADDRESS)
+    private val decoderRef = arena.allocate(ADDRESS)
+    private val frameRef = arena.allocate(ADDRESS)
+    private val packetRef = arena.allocate(ADDRESS)
+    private val video by lazy(::open)
+
+    private class Video(
+        val index: Int, val originUs: Long, val durationUs: Long,
+        val timeNum: Int, val timeDen: Int, val streamStart: Long, val angle: Int,
+    )
+
+    private fun open(): Video? {
         avioRef.set(ADDRESS, 0, reader.open(ff, arena))
         val context = ff.allocContext.invokeWithArguments() as MemorySegment
         if (context == MemorySegment.NULL) throw FfmpegException("Out of memory: avformat_alloc_context")
@@ -67,68 +77,111 @@ internal fun grabFrame(ff: Ffmpeg, source: RandomAccessMediaSource, fraction: Do
         val input = inputRef.get(ADDRESS, 0).reinterpret(FORMAT_SIZE)
         reader.guarded { ff.check(ff.findStreamInfo.invokeWithArguments(input, MemorySegment.NULL) as Int, "Read stream info") }
         val index = reader.guarded { ff.findBestStream.invokeWithArguments(input, 0, -1, -1, MemorySegment.NULL, 0) as Int }
-        if (index < 0) return@use null
+        if (index < 0) return null
         val durationUs = input.get(JAVA_LONG, FORMAT_DURATION)
-        if (durationUs <= 0 || durationUs == AV_NOPTS_VALUE) return@use null
+        if (durationUs <= 0) return null
+        val originUs = input.get(JAVA_LONG, FORMAT_START_TIME).takeUnless { it == AV_NOPTS_VALUE } ?: 0L
         val count = input.get(JAVA_INT, FORMAT_NB_STREAMS)
         val stream = input.get(ADDRESS, FORMAT_STREAMS).reinterpret(count * 8L).getAtIndex(ADDRESS, index.toLong()).reinterpret(STREAM_SIZE)
         val timeNum = stream.get(JAVA_INT, STREAM_TIME_BASE)
         val timeDen = stream.get(JAVA_INT, STREAM_TIME_BASE + 4)
         val parameters = stream.get(ADDRESS, STREAM_CODECPAR).reinterpret(PAR_VIDEO_PREFIX_SIZE)
-        if (parameters.get(JAVA_INT, PAR_WIDTH) <= 0 || parameters.get(JAVA_INT, PAR_HEIGHT) <= 0) return@use null
+        if (parameters.get(JAVA_INT, PAR_WIDTH) <= 0 || parameters.get(JAVA_INT, PAR_HEIGHT) <= 0) return null
         val angle = rotationOf(ff, parameters)
         val codec = ff.decoderFind.invokeWithArguments(parameters.get(JAVA_INT, PAR_CODEC_ID)) as MemorySegment
-        if (codec == MemorySegment.NULL) return@use null
+        if (codec == MemorySegment.NULL) return null
         val decoder = ff.decoderAlloc.invokeWithArguments(codec) as MemorySegment
         if (decoder == MemorySegment.NULL) throw FfmpegException("Out of memory: avcodec_alloc_context3")
         decoderRef.set(ADDRESS, 0, decoder)
         ff.check(ff.parametersToContext.invokeWithArguments(decoder, parameters) as Int, "Configure video decoder")
         // 在后台慢慢做，不和播放器、游戏抢核
-        ff.dictSet.invokeWithArguments(optionsRef, arena.allocateFrom("threads"), arena.allocateFrom("2"), 0)
-        ff.check(ff.decoderOpen.invokeWithArguments(decoder, codec, optionsRef) as Int, "Open video decoder")
+        val optionsRef = arena.allocate(ADDRESS)
+        try {
+            ff.dictSet.invokeWithArguments(optionsRef, arena.allocateFrom("threads"), arena.allocateFrom("2"), 0)
+            ff.check(ff.decoderOpen.invokeWithArguments(decoder, codec, optionsRef) as Int, "Open video decoder")
+        } finally {
+            ff.dictFree.invokeWithArguments(optionsRef)
+        }
         val frame = (ff.frameAlloc.invokeWithArguments() as MemorySegment).also { if (it == MemorySegment.NULL) throw FfmpegException("Out of memory: av_frame_alloc") }
-            .reinterpret(FRAME_PREFIX_SIZE)
         frameRef.set(ADDRESS, 0, frame)
         val packet = (ff.packetAlloc.invokeWithArguments() as MemorySegment).also { if (it == MemorySegment.NULL) throw FfmpegException("Out of memory: av_packet_alloc") }
-            .reinterpret(PACKET_SIZE)
         packetRef.set(ADDRESS, 0, packet)
-        val targetUs = (durationUs * fraction.coerceIn(0.0, 0.98)).toLong()
-        reader.guarded { ff.seekFrame.invokeWithArguments(input, -1, targetUs, AVSEEK_FLAG_BACKWARD) }
-        // 目标时刻换成这条轨的时间单位；不知道时间单位就取关键帧那一张
-        val target = if (timeNum > 0 && timeDen > 0) (targetUs.toDouble() / 1_000_000.0 * timeDen / timeNum).toLong() else Long.MIN_VALUE
-        var reached = false
+        return Video(index, originUs, durationUs, timeNum, timeDen, stream.get(JAVA_LONG, STREAM_START_TIME), angle)
+    }
+
+    fun frame(fraction: Double, maxSide: Int, job: Job): RgbFrame? {
+        job.ensureActive()
+        reader.job = job
+        val video = video ?: return null
+        val input = inputRef.get(ADDRESS, 0)
+        val decoder = decoderRef.get(ADDRESS, 0)
+        val packet = packetRef.get(ADDRESS, 0).reinterpret(PACKET_SIZE)
+        val frame = frameRef.get(ADDRESS, 0).reinterpret(FRAME_WITH_PTS_SIZE)
+        val targetUs = video.originUs + (video.durationUs * fraction.coerceIn(0.0, 0.98)).toLong()
+        val hasTimeBase = video.timeNum > 0 && video.timeDen > 0
+        val target = if (hasTimeBase) (targetUs.toDouble() / 1_000_000.0 * video.timeDen / video.timeNum).toLong() else Long.MIN_VALUE
+        val seek = reader.guarded {
+            if (hasTimeBase) {
+                // MPEG-TS seeks by decode timestamp. With reordered frames the first
+                // keyframe DTS precedes streamStart (PTS). Seek before it, then
+                // decode up to the requested presentation time, also on reverse seeks.
+                val start = if (video.streamStart > 0L) {
+                    (target - 2L * video.timeDen / video.timeNum).coerceAtLeast(0L)
+                } else maxOf(target, video.streamStart)
+                ff.seekFrame.invokeWithArguments(input, video.index, start, AVSEEK_FLAG_BACKWARD) as Int
+            } else {
+                ff.seekFrame.invokeWithArguments(input, -1, targetUs, AVSEEK_FLAG_BACKWARD) as Int
+            }
+        }
+        if (seek < 0) return null
+        ff.flushBuffers.invokeWithArguments(decoder)
+
+        fun receive(): RgbFrame? {
+            while ((ff.receiveFrame.invokeWithArguments(decoder, frame) as Int) >= 0) {
+                try {
+                    job.ensureActive()
+                    val pts = frame.get(JAVA_LONG, FRAME_PTS)
+                    if (pts == AV_NOPTS_VALUE || pts >= target) {
+                        return Arena.ofConfined().use { scratch -> rotated(frameToRgb(ff, frame, scratch, maxSide), video.angle) }
+                    }
+                } finally {
+                    ff.frameUnref.invokeWithArguments(frame)
+                }
+            }
+            return null
+        }
+
         // 有界：坏文件、解不开的轨不能一直读下去（一个 GOP 通常几百个包）
         for (attempt in 0 until 3000) {
-            if (!job.isActive) return@use null
+            job.ensureActive()
             val result = reader.guarded { ff.readFrame.invokeWithArguments(input, packet) as Int }
-            if (result < 0) break
+            if (result == AVERROR_EOF) {
+                if ((ff.sendPacket.invokeWithArguments(decoder, MemorySegment.NULL) as Int) < 0) return null
+                return receive()
+            }
+            ff.check(result, "Read video packet")
             try {
-                if (packet.get(JAVA_INT, PACKET_STREAM_INDEX) != index) continue
-                val pts = packet.get(JAVA_LONG, PACKET_PTS)
-                if (pts != AV_NOPTS_VALUE && pts >= target) reached = true
+                if (packet.get(JAVA_INT, PACKET_STREAM_INDEX) != video.index) continue
                 if ((ff.sendPacket.invokeWithArguments(decoder, packet) as Int) < 0) continue
-                if ((ff.receiveFrame.invokeWithArguments(decoder, frame) as Int) < 0) continue
-                // 包里没写时间的，解出第一张就用
-                if (!reached && pts != AV_NOPTS_VALUE) {
-                    ff.frameUnref.invokeWithArguments(frame)
-                    continue
-                }
-                return@use rotated(frameToRgb(ff, frame, arena, maxSide), angle)
+                receive()?.let { return it }
             } finally {
                 ff.packetUnref.invokeWithArguments(packet)
             }
         }
-        null
-    } finally {
-        ff.dictFree.invokeWithArguments(optionsRef)
-        if (packetRef.get(ADDRESS, 0) != MemorySegment.NULL) ff.packetFree.invokeWithArguments(packetRef)
-        if (frameRef.get(ADDRESS, 0) != MemorySegment.NULL) ff.frameFree.invokeWithArguments(frameRef)
-        if (decoderRef.get(ADDRESS, 0) != MemorySegment.NULL) ff.decoderFree.invokeWithArguments(decoderRef)
-        if (inputRef.get(ADDRESS, 0) != MemorySegment.NULL) ff.closeInput.invokeWithArguments(inputRef)
-        if (avioRef.get(ADDRESS, 0) != MemorySegment.NULL) {
-            val avio = avioRef.get(ADDRESS, 0).reinterpret(FfmpegLayout.AVIO_SIZE)
-            ff.freep.invokeWithArguments(avio.asSlice(AVIO_BUFFER))
-            ff.avioContextFree.invokeWithArguments(avioRef)
+        return null
+    }
+
+    override fun close() {
+        arena.use {
+            if (packetRef.get(ADDRESS, 0) != MemorySegment.NULL) ff.packetFree.invokeWithArguments(packetRef)
+            if (frameRef.get(ADDRESS, 0) != MemorySegment.NULL) ff.frameFree.invokeWithArguments(frameRef)
+            if (decoderRef.get(ADDRESS, 0) != MemorySegment.NULL) ff.decoderFree.invokeWithArguments(decoderRef)
+            if (inputRef.get(ADDRESS, 0) != MemorySegment.NULL) ff.closeInput.invokeWithArguments(inputRef)
+            if (avioRef.get(ADDRESS, 0) != MemorySegment.NULL) {
+                val avio = avioRef.get(ADDRESS, 0).reinterpret(FfmpegLayout.AVIO_SIZE)
+                ff.freep.invokeWithArguments(avio.asSlice(AVIO_BUFFER))
+                ff.avioContextFree.invokeWithArguments(avioRef)
+            }
         }
     }
 }

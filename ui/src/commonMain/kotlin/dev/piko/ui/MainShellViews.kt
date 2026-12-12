@@ -226,6 +226,7 @@ internal fun MainHomeContent(
     onOpenLibraryFromProfile: (DriveLibrary) -> Unit,
 ) {
     val motion = LocalPikoMotion.current
+    var viewerTasks by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf(false) }
     val mainContent: @Composable () -> Unit = {
         AnimatedContent(
             targetState = currentTab,
@@ -274,13 +275,26 @@ internal fun MainHomeContent(
                     }
                 }
                 MainTab.TRANSFERS -> {
-                    TransfersScreen(
-                        state = workspaceModel.transfers,
-                        onCreateImport = onCreateImportFromTransfers,
-                        scrollToTopRequests = transfersScrollToTop,
-                        onOpenCloudFile = onOpenCloudFile,
-                        onNavigateToVideoPlayer = onPlayLocal,
-                    )
+                    Column(Modifier.fillMaxSize()) {
+                        if (MainTab.unified) {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                                dev.piko.ui.viewer.ChipRow {
+                                    dev.piko.ui.viewer.Chip(tr("传输与云端", "Transfers", "転送", "", "傳輸與雲端"), !viewerTasks) { viewerTasks = false }
+                                    dev.piko.ui.viewer.Chip(tr("片库与电脑任务", "Library & remote", "ライブラリとリモート", "", "片庫與電腦任務"), viewerTasks) { viewerTasks = true }
+                                }
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            if (MainTab.unified && viewerTasks) viewerTab(tab)
+                            else TransfersScreen(
+                                state = workspaceModel.transfers,
+                                onCreateImport = onCreateImportFromTransfers,
+                                scrollToTopRequests = transfersScrollToTop,
+                                onOpenCloudFile = onOpenCloudFile,
+                                onNavigateToVideoPlayer = onPlayLocal,
+                            )
+                        }
+                    }
                 }
                 MainTab.PEOPLE, MainTab.RECENT -> viewerTab(tab)
                 MainTab.SETTINGS -> {
@@ -684,7 +698,7 @@ private fun MainSidebar(
                 val journalState by LocalPikoServices.current.driveRepository.changes.state.collectAsStateWithLifecycle()
                 val undoableCount = journalState.available.size
                 SectionLabel(tr("库", "Library", "ライブラリ", "라이브러리", "資料庫"))
-                for (entry in LibraryEntries.filter { !ViewerMode.active || it.screen !in setOf(Screen.MyShares, Screen.OperationHistory) }) {
+                for (entry in LibraryEntries.filter { !ViewerMode.active || MainTab.unified || it.screen !in setOf(Screen.MyShares, Screen.OperationHistory) }) {
                     val library = entry.library
                     val targetScreen = entry.screen ?: library?.let { Screen.Library(it.id) }
                     SidebarItem(
@@ -708,7 +722,7 @@ private fun MainTabSwitch(currentTab: MainTab?, onTabClick: (MainTab) -> Unit, c
     val shortcutModifier = LocalPikoPlatform.current.shortcutModifier
     if (ViewerMode.active) {
         // 五个入口不能挤在同一行；展开和收起侧栏时都保留独立的人物入口。
-        (MainTab.shown + MainTab.TRANSFERS).forEach { tab ->
+        (MainTab.shown + MainTab.TRANSFERS).distinct().forEach { tab ->
             val selected = tab == currentTab
             if (tab == MainTab.TRANSFERS) {
                 CollapsedTransfersSidebarItem(

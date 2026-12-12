@@ -61,6 +61,7 @@ case "$1" in
     APP="$RUNNER_TEMP/piko-build/Build/Products/$CONFIGURATION-iphoneos/Piko.app"
     test -f "$APP/Piko"
     lipo -verify_arch arm64 "$APP/Piko"
+    lipo -verify_arch arm64 "$APP/Frameworks/MobileVLCKit.framework/MobileVLCKit"
     mkdir -p "$RUNNER_TEMP/piko-payload/Payload"
     cp -R "$APP" "$RUNNER_TEMP/piko-payload/Payload/"
     OUT="$ROOT/dist/piko-ios-arm64-$VERSION-$CONFIGURATION.ipa"
@@ -74,7 +75,8 @@ with zipfile.ZipFile(path) as z:
     assert z.testzip() is None, "IPA CRC failure"
     assert prefix + "Piko" in names
     assert any(n.startswith(prefix + "compose-resources/") and not n.endswith("/") for n in names)
-    assert prefix + "silero_vad_v5_16k.fp16" in names
+    assert prefix + "Frameworks/MobileVLCKit.framework/MobileVLCKit" in names
+    assert prefix + "COPYING.txt" in names
     info = plistlib.loads(z.read(prefix + "Info.plist"))
     assert info["MinimumOSVersion"] == "15.0", info
     assert info["CFBundleShortVersionString"] == version, info

@@ -4,6 +4,8 @@ Windows、macOS 与 Linux 的应用入口、原生系统能力实现及独立播
 
 ## Windows 与通用桌面运行时
 
+Windows 版启动时发布 `_piko-cast._tcp.local.`，以本机一次性口令绑定遥控会话。投屏单独占用一个播放器窗口，复用当前账号和云端取流。协议、状态和联调步骤见 [Piko Cast v1](../docs/development/windows-piko-cast-v1.md)。
+
 ### 界面库与播放器版本锁定
 
 - **双端统一版本组合**：Android（`compose-bom-beta:2026.11.00`）与桌面端统一使用 Compose Multiplatform `1.13.0-rc01`、Material 3 `1.5.0-rc01`（`cmp-material3 1.13.0-rc01`）、Skiko `0.156.1` 与 MediaMP `0.5.3`。桌面端播放器通过自研 `PikoMpvVideoSurface` 经 Skiko `0.156.1` 的 `FrameDriver` → `Direct3DRenderer`（Windows D3D11→D3D12 72B FFM 零拷贝环）/ `MetalRenderer` / `LinuxOpenGLRenderer` 渲染（含 `CpuReadbackConsumer` + `frameTick` 软件回退；`PikoSurfaceController` 以内部 `stateLock` 同步 `configureIfReady`/`drawCurrentFrame`/`release` 并在最小化恢复时补发 `missedFrameWhileMinimized` 帧刷新，兼容 `direct3DSynchronousLiveResize` 同步缩放线程），不再依赖 MediaMP 旧版 `Direct3DRedrawer` 反射。
@@ -29,6 +31,8 @@ Windows、macOS 与 Linux 的应用入口、原生系统能力实现及独立播
 - **显卡设备复位恢复与 COM FFM 缓存（`GpuDeviceWatch`、`ComInterop`）**：显卡驱动发生复位（NVIDIA 事件 153 / Windows TDR）后 D3D11/D3D12 设备即失效，未检测设备丢失时窗口调整尺寸易触发原生崩溃。`GpuDeviceWatch` 在每次改尺寸前及定时轮询（窗口不可见时暂停）通过反射读取 Skiko `0.156.1` 的 `SkiaLayer.getFrameDriver$org_jetbrains_skiko_skiko()` → `Direct3DRenderer.device` 经 `ComInterop` 缓存的 FFM downcall 句柄调用 `GetDeviceRemovedReason`（避免高频重绑虚表描述符），一旦检测到设备失效即驱动 `PikoWindow` 递增 `generation` 重建全部窗口（升级 Skiko 时须通过 `rtx source SkiaLayer --artifact skiko` 等命令对照源码核对内部字段布局；管理员权限执行 `dxcap -forcetdr` 后拖拽窗口即可复现验证）。MediaMP 的底层 mpv 日志经 `MpvLogBridge` 桥接至 `PikoLog`（tag 为 `mpv`）。
 
 ### 弹层销毁崩溃规避、模态文件框隔离与窗口外壳
+
+看片版用 `VideoFrameSession` 在同一次打开视频期间复用 FFmpeg 解复用器和解码器。每次定位以容器起点换算时间戳，跳转后清空解码缓冲，按解码帧 PTS 选图。Windows 关窗时同时检查 `ViewerBusy.working`，让看片版移动和插件替换结束后再自动退出。
 
 - **测量途中销毁弹层崩溃规避**：Compose Desktop 每帧先拷贝一份「主场景 + 各弹层」列表再依次测量；若测量主层期间某个弹层（菜单、工具提示、对话框）因重组离开组合被立即 `dispose`，轮到测量列表中该弹层时便会抛出 `RootNodeOwner is already disposed` 并终止出帧协程（Compose 上游未修复缺陷）。在测量阶段才触发子组合的容器（`SubcomposeLayout`、`BoxWithConstraints`、`Scaffold` 槽位、懒加载网格）最易触发。多层防御约定：
   1. 包含弹层的自定义布局一律使用普通 `Layout`，禁止使用 `SubcomposeLayout`（如 `CommandBarLayout`、`FloatingPanel` 均因此采用普通 `Layout`；表单下拉不使用自建弹层的 `ExposedDropdownMenuBox`）。

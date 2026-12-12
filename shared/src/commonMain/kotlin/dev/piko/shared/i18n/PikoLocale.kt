@@ -27,7 +27,11 @@ object PikoLocale {
     }
 
     fun resolve(preference: AppLanguage): AppLanguage =
-        if (preference != AppLanguage.SYSTEM) preference else resolveTag(systemLanguageTag)
+        when (preference) {
+            AppLanguage.SYSTEM -> resolveTag(systemLanguageTag)
+            AppLanguage.KO -> AppLanguage.EN
+            else -> preference
+        }
 
     fun resolveTag(languageTag: String): AppLanguage {
         val parts = languageTag.trim().lowercase().split('-', '_', '#').filter { it.isNotEmpty() }
@@ -39,13 +43,12 @@ object PikoLocale {
                 else -> AppLanguage.ZH_CN
             }
             "ja" -> AppLanguage.JA
-            "ko" -> AppLanguage.KO
             else -> AppLanguage.EN
         }
     }
 
     fun apply(preference: AppLanguage) {
-        currentPreference = preference
+        currentPreference = if (preference == AppLanguage.KO) AppLanguage.EN else preference
         updateEffectiveLanguage(resolve(preference))
     }
 
@@ -59,11 +62,11 @@ object PikoLocale {
     private val TRADITIONAL_REGIONS = setOf("tw", "hk", "mo")
 }
 
+@Suppress("UNUSED_PARAMETER")
 fun tr(zh: String, en: String, ja: String, ko: String, zhHant: String): String = when (PikoLocale.effectiveLanguage) {
     AppLanguage.ZH_CN -> zh
     AppLanguage.ZH_HANT -> zhHant
     AppLanguage.JA -> ja
-    AppLanguage.KO -> ko
     else -> en
 }
 

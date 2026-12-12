@@ -26,9 +26,9 @@ class ViewerCommandsTest {
 
     @Test
     fun `the app opens on people and only this build has those tabs`() {
-        assertEquals(listOf(MainTab.PEOPLE, MainTab.RECENT, MainTab.FILES, MainTab.SETTINGS), MainTab.shown)
+        assertEquals(listOf(MainTab.PEOPLE, MainTab.RECENT, MainTab.FILES, MainTab.TRANSFERS, MainTab.SETTINGS), MainTab.shown)
         assertEquals(MainTab.PEOPLE, MainTab.home)
-        assertEquals(MainTab.SETTINGS, MainTab.TRANSFERS.inBar)
+        assertEquals(MainTab.TRANSFERS, MainTab.TRANSFERS.inBar)
         ViewerMode.gate = null
         assertEquals(listOf(MainTab.FILES, MainTab.TRANSFERS, MainTab.SETTINGS), MainTab.shown)
         assertEquals(MainTab.FILES, MainTab.home)

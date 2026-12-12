@@ -16,8 +16,8 @@ class ViewerParityEntryTest {
             ViewerMode.gate = ViewOnlyGate()
             assertEquals(MainTab.PEOPLE, MainTab.home)
             assertEquals(
-                listOf(MainTab.PEOPLE, MainTab.RECENT, MainTab.FILES, MainTab.SETTINGS, MainTab.TRANSFERS),
-                MainTab.shown + MainTab.TRANSFERS,
+                listOf(MainTab.PEOPLE, MainTab.RECENT, MainTab.FILES, MainTab.TRANSFERS, MainTab.SETTINGS),
+                MainTab.shown,
             )
             ViewerMode.gate = null
             assertEquals(MainTab.FILES, MainTab.home)

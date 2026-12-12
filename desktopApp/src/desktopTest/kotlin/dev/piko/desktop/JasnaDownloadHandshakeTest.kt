@@ -56,6 +56,17 @@ class JasnaDownloadHandshakeTest {
         }
     }
 
+    @Test fun generationAndProcessMustBothMatchAfterLookup() {
+        val original = request.copy(generation = other, autoResume = true)
+        with(JasnaDownloadBridge) {
+            assertTrue(valid(original, original.key))
+            assertFalse(valid(original.copy(generation = "invalid"), original.key))
+            assertFalse(sameActiveRequest(original, original.copy(generation = nonce)))
+            assertFalse(sameActiveRequest(original, original.copy(instanceId = other)))
+            assertTrue(sameActiveRequest(original, original.copy()))
+        }
+    }
+
     @Test fun serializationKeepsLegacyAndHandshakeFields() {
         val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
         val encoded = json.encodeToString(JasnaDownloadBridge.Request.serializer(), request)

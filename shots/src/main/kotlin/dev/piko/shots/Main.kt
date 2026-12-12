@@ -759,6 +759,13 @@ fun main(args: Array<String>) {
             "verify-tab-reorder" -> { verifyTabReorder(); 0 }
             "verify-viewer-edit" -> { verifyViewerEdit(); 0 }
             "verify-viewer-alike" -> { verifyViewerAlike(); 0 }
+            "verify-unified" -> try {
+                verifyViewerImport(unifiedPreview = true)
+                0
+            } catch (failure: Throwable) {
+                failure.printStackTrace()
+                1
+            }
             "verify-viewer-import" -> { verifyViewerImport(); 0 }
             "verify-viewer-plugins" -> { verifyViewerPlugins(); 0 }
             "verify-viewer-faces" -> { verifyViewerFaces(); 0 }

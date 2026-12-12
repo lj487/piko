@@ -189,6 +189,12 @@ internal object JasnaUploadBridge {
         }
         val client = services.clientManager.currentClient.value ?: run { publish("waiting_login", task); return }
         if (manager.isRestoring.value) { publish("restoring"); return }
+        // Do not consume the durable submission intent while the Viewer disallows file uploads.
+        if (dev.piko.shared.viewer.ViewerMode.locked && task?.status != UploadStatus.COMPLETED) {
+            if (task?.status?.isActive == true) manager.pauseForBridge(id)
+            publish("paused", task, reason = "viewer_locked")
+            return
+        }
         val source = root.parent.resolve(r.batch).resolve(r.source).normalize()
         if (!source.startsWith(root.parent.resolve(r.batch).resolve("output")) ||
             !Files.isRegularFile(source) || Files.isSymbolicLink(source) ||

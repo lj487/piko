@@ -1,0 +1,44 @@
+name: Piko 2.0 unified UI preview
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: unified-ui-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  windows:
+    uses: ./.github/workflows/windows-package-verification.yml
+    with:
+      version: '2.0.0'
+  ios:
+    uses: ./.github/workflows/ios-ipa.yml
+    with:
+      version: '2.0.0'
+      version-code: '2000000'
+      artifact-name: piko-2.0.0-ios-${{ github.sha }}
+  regression:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Test shared state, actions, navigation and desktop bridges
+        shell: pwsh
+        run: |
+          .\gradlew.bat '-Ppiko.enableAndroid=false' :shared:desktopTest :ui-core:desktopTest :ui-drive:desktopTest :desktopApp:desktopTest --continue
+      - name: Render the unified layout using the fake drive
+        shell: pwsh
+        run: .\gradlew.bat '-Ppiko.enableAndroid=false' :shots:run --args=verify-unified
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: piko-2.0.0-checks-${{ github.sha }}
+          path: |
+            build/unified-preview/
+            */build/reports/tests/
+          if-no-files-found: error

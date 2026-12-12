@@ -726,7 +726,7 @@ internal class SqliteConnectionSlot(
                 runCatching { entry.stmt.close() }
             }
         }
-    
+
         } finally {
             accessLock.unlock()
         }
@@ -768,7 +768,7 @@ internal class SqliteConnectionSlot(
         val cursor = SlotCursor(entry.stmt, cachedEntry = entry)
         openCursors.add(cursor)
         return cursor
-    
+
         } finally {
             accessLock.unlock()
         }
@@ -794,7 +794,7 @@ internal class SqliteConnectionSlot(
         queryRaw(sql, parameters).use { cursor ->
             return if (cursor.next()) cursor.string(0) else null
         }
-    
+
         } finally {
             accessLock.unlock()
         }
@@ -818,7 +818,7 @@ internal class SqliteConnectionSlot(
         } finally {
             stmt.close()
         }
-    
+
         } finally {
             accessLock.unlock()
         }
@@ -850,7 +850,7 @@ internal class SqliteConnectionSlot(
         } finally {
             stmt.close()
         }
-    
+
         } finally {
             accessLock.unlock()
         }
@@ -864,7 +864,7 @@ internal class SqliteConnectionSlot(
         for (cursor in snapshot) {
             runCatching { cursor.close() }
         }
-    
+
         } finally {
             accessLock.unlock()
         }
@@ -907,7 +907,7 @@ internal class SqliteConnectionSlot(
             record(error)
         }
         failure?.let { throw it }
-    
+
         } finally {
             accessLock.unlock()
         }

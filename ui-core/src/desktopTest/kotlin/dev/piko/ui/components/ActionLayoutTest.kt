@@ -69,6 +69,29 @@ class ActionLayoutTest {
     }
 
     @Test
+    fun `compact iOS only folds management in long menus and retains all actions`() {
+        val quick = (1..4).map { action("quick$it", ActionTier.Quick, ActionGroup.Open) }
+        val move = action("move", group = ActionGroup.Organize)
+        val archive = action("archive", group = ActionGroup.Manage)
+        val preview = action("preview", group = ActionGroup.Manage)
+        val all = quick + listOf(move, archive, preview, properties, trash)
+        val layout = layoutActions(all)
+        val compact = compactActionSections(layout)
+        assertEquals(listOf(move), compact.primary.flatten())
+        assertEquals(listOf(archive, preview), compact.advanced.flatten())
+        assertEquals(all.toSet(), (layout.quick + compact.primary.flatten() + compact.advanced.flatten() + layout.properties + layout.danger).toSet())
+        assertEquals(listOf(trash), layout.danger)
+    }
+
+    @Test
+    fun `compact iOS leaves short or only management menus flat`() {
+        val small = layoutActions(listOf(action("move", group = ActionGroup.Organize), action("archive", group = ActionGroup.Manage)))
+        assertTrue(compactActionSections(small).advanced.isEmpty())
+        val onlyManage = layoutActions((1..7).map { action("manage$it", group = ActionGroup.Manage) })
+        assertTrue(compactActionSections(onlyManage).advanced.isEmpty())
+    }
+
+    @Test
     fun `pointerMenuPosition flips per overflowing axis and hugs window edge when oversized`() {
         val window = IntSize(1440, 900)
         val menu = IntSize(280, 400)

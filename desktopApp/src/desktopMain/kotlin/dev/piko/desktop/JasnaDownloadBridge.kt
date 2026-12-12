@@ -322,6 +322,7 @@ internal object JasnaDownloadBridge {
             Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() - 15_000) return
         // Bound repeated metadata requests without deleting the existing task or cache.
         if (previous?.state == "metadata_error" && previous.attempt == request.attempt &&
+            sameAttemptSeries(request, previous.requestId, previous.instanceId, instanceId) &&
             (!autoRecovery || previous.generation == request.generation) &&
             Files.getLastModifiedTime(statusPath).toMillis() > System.currentTimeMillis() -
                 (if (previous.reason in setOf("server_busy", "rate_limit", "transport_stall")) 120_000L else 30_000L)) return

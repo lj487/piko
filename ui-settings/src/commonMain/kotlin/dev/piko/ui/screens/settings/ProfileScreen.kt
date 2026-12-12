@@ -110,6 +110,7 @@ import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.adaptive.readableSidePadding
 import dev.piko.ui.adaptive.readableWidth
 import dev.piko.ui.components.toReadableSize
+import dev.piko.ui.navigation.MainTab
 import dev.piko.ui.navigation.Screen
 import io.github.nihildigit.pikpak.CountQuota
 import io.github.nihildigit.pikpak.TransferAllowances
@@ -223,7 +224,7 @@ fun ProfileScreen(
 
                 viewerRows?.invoke()
                 // 最近添加、星标与播放历史是看内容的入口，排在前面；分享、回收站与设置是管理，排在后面
-                if (viewerRows == null) SettingsGroup(null) {
+                if (viewerRows == null || MainTab.unified) SettingsGroup(null) {
                     SettingsNavigationRow(
                         icon = DriveLibrary.RECENT.icon,
                         selectedIcon = DriveLibrary.RECENT.selectedIcon,
@@ -247,7 +248,7 @@ fun ProfileScreen(
                     )
                 }
 
-                if (viewerRows == null) SettingsGroup(null) {
+                if (viewerRows == null || MainTab.unified) SettingsGroup(null) {
                     SettingsNavigationRow(
                         icon = Icons.Outlined.FolderShared,
                         selectedIcon = Icons.Filled.FolderShared,
@@ -256,7 +257,7 @@ fun ProfileScreen(
                         onClick = { onOpenPane(Screen.MyShares) },
                         selected = selectedPane == Screen.MyShares,
                     )
-                    SettingsNavigationRow(
+                    if (viewerRows == null) SettingsNavigationRow(
                         icon = Icons.Outlined.PieChart,
                         selectedIcon = Icons.Filled.PieChart,
                         title = tr("空间分布", "Space usage", "ストレージ内訳", "공간 분포", "空間分佈"),
@@ -297,7 +298,7 @@ fun ProfileScreen(
                         supporting = tr("恢复或彻底删除已移入回收站的文件", "Restore or permanently delete trashed files", "ゴミ箱内のファイルを復元または完全に削除", "휴지통 파일 복원 또는 영구 삭제", "還原或永久刪除已移至資源回收筒的檔案"),
                         onClick = { onOpenLibrary(DriveLibrary.TRASH) },
                     )
-                    SettingsNavigationRow(
+                    if (viewerRows == null) SettingsNavigationRow(
                         icon = Icons.Outlined.Settings,
                         selectedIcon = Icons.Filled.Settings,
                         title = tr("设置", "Settings", "設定", "설정", "設定"),

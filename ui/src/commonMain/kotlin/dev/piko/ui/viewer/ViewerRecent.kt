@@ -70,8 +70,11 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     val tuning by ViewerTuning.state.collectAsStateWithLifecycle()
     // 没整理的照目录摆，不用问网盘
     val loose = remember(unsorted) { unsorted.associate { it.id to it.toFile() } }
-    val resume = remember(history) { history.filter { it.resumable }.take(ROW_ITEMS) }
-    val seen = remember(history, resume) { history.filter { it !in resume }.take(ROW_ITEMS) }
+    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("all") }
+    val unified = dev.piko.ui.navigation.MainTab.unified
+    val mode = if (unified) section else "all"
+    val resume = remember(history, mode) { history.filter { it.resumable }.take(if (mode == "resume") history.size else ROW_ITEMS) }
+    val seen = remember(history, resume, mode) { if (mode == "history") history else history.filter { it !in resume }.take(ROW_ITEMS) }
     val listed = remember(index, unsorted, tuning.recentItems) { recentAdded(index, unsorted, tuning.recentItems) }
     // 插件可以再筛、再排（见 plugins/Plugins.kt）
     val added = withPlugins(data, PluginHooks.RECENT, listed) { ids ->
@@ -112,16 +115,25 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
 
     PikoScaffold(topBar = { PikoTopBar(title = tr("最近", "Recent", "最近", "최근", "最近")) }) { padding ->
         val failed = problem
-        if (resume.isEmpty() && seen.isEmpty() && added.isEmpty()) {
+        if (resume.isEmpty() && seen.isEmpty() && added.isEmpty() && loose.isEmpty()) {
             PikoEmptyState(
                 title = tr("还没有看过的", "Nothing watched yet", "まだ視聴履歴がありません", "아직 본 것이 없습니다", "還沒有看過的"),
-                description = tr("看过的会记在这台手机上", "What you watch is kept on this phone only", "視聴履歴はこの端末にだけ保存されます", "시청 기록은 이 기기에만 저장됩니다", "看過的會記在這台手機上"),
+                description = tr("观看记录只保存在当前设备", "What you watch is kept on this device only", "視聴履歴はこの端末にだけ保存されます", "시청 기록은 이 기기에만 저장됩니다", "觀看記錄只儲存在目前裝置"),
                 modifier = Modifier.padding(padding).fillMaxSize(),
             )
             return@PikoScaffold
         }
         RefreshBox(isRefreshing = state.refreshing, onRefresh = { scope.launch { data.refreshPeople(force = true) } }, modifier = Modifier.padding(padding)) {
         PosterGrid(PaddingValues(), grid) {
+            if (unified) item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+                ChipRow {
+                    Chip(tr("全部", "All", "すべて", "", "全部"), mode == "all") { section = "all" }
+                    Chip(tr("续播", "Continue", "続き", "", "續播"), mode == "resume") { section = "resume" }
+                    Chip(tr("最近添加", "Added", "最近追加", "", "最近新增"), mode == "added") { section = "added" }
+                    Chip(tr("观看历史", "History", "履歴", "", "觀看歷史"), mode == "history") { section = "history" }
+                    Chip(tr("未整理", "Unsorted", "未整理", "", "未整理"), mode == "loose") { section = "loose" }
+                }
+            }
             if (failed != null) {
                 item(key = "problem", span = { GridItemSpan(maxLineSpan) }) { ProblemLine(failed) { attempt++ } }
             }
@@ -129,7 +141,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                 Triple("resume", tr("接着看", "Continue watching", "続きから再生", "이어 보기", "接著看"), resume),
                 Triple("seen", tr("看过的", "Watched", "視聴済み", "본 것", "看過的"), seen),
             ).forEach { (key, title, entries) ->
-                if (entries.isNotEmpty()) {
+                if (mode == "all" && entries.isNotEmpty()) {
                     item(key = "$key-title", span = { GridItemSpan(maxLineSpan) }) { SectionTitle(title) }
                     item(key = key, span = { GridItemSpan(maxLineSpan) }) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -145,9 +157,18 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                     }
                 }
             }
-            val fresh = added.mapNotNull { loose[it] ?: if (it in files) files[it] else index?.file(it) }
+            if (mode == "history" || mode == "resume") {
+                val entries = if (mode == "history") seen else resume
+                items(entries, key = { "history-${it.fileId}" }) { entry ->
+                    card(entry)?.let { file ->
+                        Poster(file.withPoster(index), progress = if (entry.finished) 1f else entry.progress,
+                            onLongClick = { forgetting = entry }) { play(file, entry.person) }
+                    }
+                }
+            }
+            val fresh = if (mode == "loose") loose.values.toList() else if (mode == "all" || mode == "added") added.mapNotNull { loose[it] ?: if (it in files) files[it] else index?.file(it) } else emptyList()
             if (fresh.isNotEmpty()) {
-                item(key = "added-title", span = { GridItemSpan(maxLineSpan) }) { SectionTitle(tr("最近添加", "Recently added", "最近追加", "최근 추가", "最近新增")) }
+                item(key = "added-title", span = { GridItemSpan(maxLineSpan) }) { SectionTitle(if (mode == "loose") tr("未整理", "Unsorted", "未整理", "", "未整理") else tr("最近添加", "Recently added", "最近追加", "최근 추가", "最近新增")) }
                 items(fresh, key = { "added-${it.id}" }) { file ->
                     val isLoose = file.id in loose
                     Poster(

@@ -144,7 +144,7 @@ internal fun AppearanceSettingsSection(
             title = tr("语言", "Language", "言語", "언어", "語言"),
             onDismiss = { showLanguage = false },
         ) {
-            AppLanguage.entries.forEach { language ->
+            AppLanguage.selectable.forEach { language ->
                 SettingsChoiceOption(
                     title = if (language == AppLanguage.SYSTEM) systemLanguageLabel else language.nativeLabel,
                     selected = appLanguage == language,

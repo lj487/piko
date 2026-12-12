@@ -210,6 +210,16 @@ fun ViewerPersonScreen(
         PosterGrid(padding) {
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (choices.unifiedUi && chosen == null && editable && person != null &&
+                        index != null && data.canChangePortrait(index)
+                    ) {
+                        val covers by data.people.coverLinks.collectAsStateWithLifecycle()
+                        val localHeads = data.work?.pictures?.localHeads?.collectAsStateWithLifecycle()?.value.orEmpty()
+                        Poster(personCard(person, index, covers, localHeads), modifier = Modifier.width(78.dp)) {
+                            editing = Editing.Portrait(person)
+                        }
+                        Note(tr("点击头像查看候选", "Tap the portrait to review candidates", "画像をタップして候補を確認", "", "點擊頭像查看候選"))
+                    }
                     ChipRow {
                         SortChip(videoSorts(), choices.videoSort) { sort -> data.settings.change { it.copy(videoSort = sort) } }
                         Chip(tr("没看完", "Unwatched", "未視聴", "안 본 것", "沒看完"), onlyUnwatched) { onlyUnwatched = !onlyUnwatched }

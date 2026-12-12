@@ -135,7 +135,7 @@ internal fun LinkInput(state: InstantSheetState) {
                 "无法读取 $failed 个文件，$limited 个文件受批量上限限制",
                 "$failed unreadable files; $limited files affected by import limits",
                 "読み込み失敗 $failed 件、上限の対象 $limited 件",
-                "읽기 실패 $failed개, 한도 제한 $limited개",
+                "읽기 실패 ${failed}개, 한도 제한 ${limited}개",
                 "無法讀取 $failed 個檔案，$limited 個檔案受批次上限限制",
             )
         } else {

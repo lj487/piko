@@ -813,7 +813,7 @@ fun PikoMainScaffold(
                                             feedFrame = feedFrame,
                                             onSelectMainTab = { currentTab = it },
                                             viewerTab = { tab ->
-                                                viewerStates.SaveableStateProvider(tab.name) {
+                                                viewerStates.SaveableStateProvider("$account/${tab.name}") {
                                                     ViewerTab(
                                                         tab = tab,
                                                         scrollToTop = viewerScrollToTop,

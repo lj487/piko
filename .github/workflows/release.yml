@@ -29,7 +29,7 @@ on:
       version:
         description: 演练用的版本号（MAJOR.MINOR.PATCH），不发布
         required: true
-        default: '9.9.9'
+        default: '2.0.0'
       windows-only:
         description: 仅演练 Windows 签名（仍运行两个架构的桌面单测）
         type: boolean

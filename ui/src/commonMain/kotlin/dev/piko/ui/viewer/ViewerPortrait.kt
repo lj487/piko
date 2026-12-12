@@ -160,7 +160,7 @@ internal fun PortraitSheet(data: ViewerData, person: Person, onDismiss: () -> Un
                     modifier = Modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)).clickable {
                         sheet.hideThen {
                             data.useHead(person.id, shot) { failure ->
-                                onNotice(failure ?: tr("换好了，已提交云端修改", "Changed. Cloud edit submitted", "変更しました。パソコンが1～2分で読み取ります", "바꿨습니다. 컴퓨터가 1~2분 안에 읽습니다", "換好了，電腦一兩分鐘內讀到"))
+                                onNotice(failure ?: tr("换好了，已提交云端修改", "Changed. Cloud edit submitted", "変更をクラウドに送信しました", "클라우드에 변경 사항을 보냈습니다", "換好了，已提交雲端修改"))
                             }
                         }
                     },

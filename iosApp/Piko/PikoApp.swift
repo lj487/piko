@@ -242,6 +242,7 @@ private final class PikoContainerViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if let scene = view.window?.windowScene { PrivacyLock.shared.attach(to: scene) }
         #if DEBUG && targetEnvironment(simulator)
         VlcSimulatorPlaybackCheck.start(in: view)
         #endif

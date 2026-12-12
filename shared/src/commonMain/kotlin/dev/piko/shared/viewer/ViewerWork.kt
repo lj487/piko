@@ -27,6 +27,7 @@ import dev.piko.shared.viewer.imports.JobState
 import dev.piko.shared.viewer.imports.ImportRules
 import dev.piko.shared.viewer.imports.RuleData
 import io.github.nihildigit.pikpak.PikPakClient
+import io.github.nihildigit.pikpak.listFiles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +107,7 @@ class ViewerWork(
     val catalog = DriveCatalog.of(client, cache, RepositoryTree(repository), now)
     private val context = WorkContext(kept, scope, client, repository, people, now, web, tools, catalog, onProblem)
     val avbase = Avbase(cache, web, now)
+    private val metadata = CloudMetadata(context)
     val tpdb = Tpdb(web) { secrets?.read(TPDB_KEY) }
     val copies = DuplicateWork(context) { moved ->
         onMoved(moved)
@@ -117,8 +119,31 @@ class ViewerWork(
 
     /** 网盘 /_片库/插件 里的设置和脚本（见 plugins/Plugins.kt）。 */
     val plugins = ViewerPlugins(kept, scripts, object : PluginSource {
-        override suspend fun list() = context.shelf.files(PLUGIN_FOLDER).orEmpty()
-        override suspend fun read(file: FileStat) = context.shelf.read(file)
+        override suspend fun list(): List<FileStat> {
+            val drive = context.drive()
+            val owner = drive.account
+            fun guard() { check(context.owner == owner && account == owner) { "插件账号已变化" } }
+            suspend fun exact(parent: String, name: String): String? {
+                guard()
+                val entries = drive.listFiles(parent).filter { !it.trashed && it.name.equals(name, ignoreCase = true) }
+                guard()
+                check(entries.size <= 1 && entries.all { it.isFolder && it.name == name }) { "插件目录重名或类型冲突" }
+                return entries.singleOrNull()?.id
+            }
+            val library = exact("", LIBRARY_FOLDER) ?: return emptyList()
+            val folder = exact(library, PLUGIN_FOLDER) ?: return emptyList()
+            return drive.listFiles(folder).also { guard() }
+        }
+        override suspend fun read(file: FileStat): String {
+            val owner = context.owner
+            val repository = context.repository()
+            check(owner == account && repository.currentAccount == owner) { "插件账号已变化" }
+            val bytes = repository.readBytes(file.id).getOrThrow()
+            check(context.owner == owner && repository.currentAccount == owner && account == owner) { "插件账号已变化" }
+            check(bytes.size.toLong() == file.sizeBytes && bytes.size.toLong() in 1..dev.piko.shared.viewer.plugins.PLUGIN_MAX) { "插件文件大小不一致" }
+            if (processedVideoKey(file.hash) != null) check(gcidOf(bytes) == file.hash.uppercase()) { "插件文件指纹不一致" }
+            return bytes.decodeToString()
+        }
     }, now)
 
     /** 唤醒长期没看的视频（见 WarmWork.kt）。 */
@@ -254,7 +279,21 @@ class ViewerWork(
 
     // ---- 新视频进人物 ----
 
-    internal suspend fun scanCompleteTree(owner: String, generateIndex: Boolean = false, forceIndex: Boolean = false, report: (LibraryScanStage, Int?) -> Unit = { _, _ -> }): LibraryScanPhase = turn.withLock {
+    internal suspend fun scanCompleteTree(owner: String, generateIndex: Boolean = false, forceIndex: Boolean = false, report: (LibraryScanStage, Int?) -> Unit = { _, _ -> }): LibraryScanPhase {
+        repeat(3) { attempt ->
+            try { return scanCompleteTreeOnce(owner, generateIndex, forceIndex, report) }
+            catch (e: CloudIndexConflict) {
+                if (forceIndex || attempt == 2) {
+                    indexProgress.value = IndexProgress(context.reason(e))
+                    return LibraryScanPhase.FAILED
+                }
+                kotlinx.coroutines.delay((attempt + 1) * 1500L + kotlin.random.Random.nextLong(1000L))
+            }
+        }
+        return LibraryScanPhase.FAILED
+    }
+
+    private suspend fun scanCompleteTreeOnce(owner: String, generateIndex: Boolean, forceIndex: Boolean, report: (LibraryScanStage, Int?) -> Unit): LibraryScanPhase = turn.withLock {
         if (context.owner != owner || account != owner) return@withLock LibraryScanPhase.FAILED
         // A pending manual draft is never silently uploaded or replaced by an automatic scan.
         val building = generateIndex && (forceIndex || indexDraft == null)
@@ -264,7 +303,7 @@ class ViewerWork(
         }
         try {
             val base = if (building) phoneIndex.readBase(owner) else null
-            val index = if (building) base?.index ?: PeopleIndex(emptyList(), updated = "19700102-000000")
+            val index = if (building) base?.let(::uneditedPeople) ?: PeopleIndex(emptyList(), updated = "19700102-000000")
                 else indexedPeople() ?: return@withLock LibraryScanPhase.WAITING_INDEX
             report(LibraryScanStage.SYNC_DIRECTORY, null)
             if (building) indexProgress.value = IndexProgress("正在同步完整网盘目录", 1, running = true)
@@ -284,8 +323,14 @@ class ViewerWork(
             report(LibraryScanStage.CLASSIFY, view.videos.size)
             val rules = peopleRules(index) ?: if (building) context.bookOf(organizationRules) else null
             if (building) indexProgress.value = IndexProgress("正在汇总人物、视频和字幕", 2, running = true)
+            context.processing.refresh(owner)
             var generated = show(index, view, rules)
             report(LibraryScanStage.LOOKUP, null)
+            if (tpdb.ready) {
+                try {
+                    if (askTpdb(view, index).matched > 0) generated = show(index, view, rules)
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
+            }
             if (building) indexProgress.value = IndexProgress("正在核对人物分类资料", 3, running = true)
             if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules) + unknownCodes(fresh, rules))) {
                 if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
@@ -299,10 +344,18 @@ class ViewerWork(
                     subtitled = view.videos.filter { (row, path) -> subtitleCopies.of(row, path).subtitles.isNotEmpty() }
                         .mapTo(HashSet()) { (row, _) -> row.id },
                 )
-                val draft = makePhoneIndexDraft(++indexSequence, owner, checkNotNull(base), current, indexCatalogDigest(view))
-                if (forceIndex) {
+                val cloudBase = checkNotNull(base)
+                val projected = projectCloudPeople(cloudBase, current, context.drive().cloudPeopleCommands(cloudBase.folder, context.repository(), cloudCommands(cloudBase.raw).mapTo(HashSet()) { it.id }))
+                val shown = parsePeopleIndex(projected.toString()) ?: throw dev.piko.shared.viewer.imports.ImportProblem("人物索引投影失败")
+                val original = makePhoneIndexDraft(++indexSequence, owner, cloudBase, shown, indexCatalogDigest(view))
+                val draftRoot = cloudRoot(original.text)
+                val merged = kotlinx.serialization.json.JsonObject(projected + (CONFLICT_REVIEWS to draftRoot.getValue(CONFLICT_REVIEWS)))
+                val draft = original.copy(text = merged.toString(), preview = original.preview.copy(
+                    unchanged = !cloudProjectionChanged(cloudBase, merged), bytes = merged.toString().encodeToByteArray().size))
+                if (forceIndex || draft.preview.conflicts.isNotEmpty()) {
                     indexDraft = draft
-                    indexProgress.value = IndexProgress("生成完成，等待确认上传", 4, preview = draft.preview)
+                    val message = if (draft.preview.conflicts.isNotEmpty()) "发现同名人物冲突，等待人工审核" else "生成完成，等待确认上传"
+                    indexProgress.value = IndexProgress(message, 4, preview = draft.preview)
                 } else {
                     indexProgress.value = IndexProgress("正在核验并上传网盘索引", 4, running = true)
                     val latest = catalog.completeTreeView(owner) ?: throw dev.piko.shared.viewer.imports.ImportProblem("目录未同步完成，已取消上传")
@@ -311,8 +364,11 @@ class ViewerWork(
                     indexProgress.value = IndexProgress(result, 5)
                 }
             }
+            if (!forceIndex && generateIndex && context.owner == owner) phoneIndex.cleanup(owner)
             if (context.owner == owner) LibraryScanPhase.COMPLETED else LibraryScanPhase.FAILED
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: CloudIndexConflict) {
             throw e
         } catch (e: Exception) {
             if (building) indexProgress.value = IndexProgress(context.reason(e))
@@ -322,13 +378,47 @@ class ViewerWork(
         }
     }
 
+    /** Apply every client's durable commands even when full library scans are disabled. */
+    private var lastCloudEditOwner = ""
+    private var lastCloudEditCheck: Long? = null
+
+    suspend fun syncCloudEdits(owner: String, force: Boolean = false) = turn.withLock {
+        if (context.owner != owner || account != owner) return@withLock
+        if (!force && lastCloudEditOwner == owner && lastCloudEditCheck?.let { context.now() - it in 0 until 3_600_000L } == true) return@withLock
+        repeat(4) { attempt ->
+            try {
+                val base = phoneIndex.readBase(owner)
+                val unedited = uneditedPeople(base) ?: return@withLock
+                val waiting = context.drive().cloudPeopleCommands(base.folder, context.repository(), cloudCommands(base.raw).mapTo(HashSet()) { it.id })
+                if (!context.processing.refresh(owner)) throw dev.piko.shared.viewer.imports.ImportProblem("云端图片处理记录读取失败")
+                val projected = projectCloudPeople(base, pictures.cloudArtwork(unedited), waiting)
+                val draft = cloudEditDraft(++indexSequence, owner, base, projected)
+                phoneIndex.publish(owner, draft, draft.catalogDigest)
+                reloadPublishedIndex(owner)
+                lastCloudEditOwner = owner
+                lastCloudEditCheck = context.now()
+                try { phoneIndex.cleanup(owner) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { context.note(e) }
+                return@withLock
+            } catch (e: CloudIndexConflict) {
+                if (attempt == 3) throw e
+                kotlinx.coroutines.delay((attempt + 1) * 1500L + kotlin.random.Random.nextLong(1000L))
+            }
+        }
+    }
+
     suspend fun publishPeopleIndex(owner: String, draftId: Long) = turn.withLock {
         if (account != owner || context.owner != owner) return@withLock
         val draft = indexDraft?.takeIf { it.preview.id == draftId } ?: return@withLock
+        if (draft.preview.conflicts.isNotEmpty()) {
+            indexProgress.value = IndexProgress("请先完成同名人物审核", 4, preview = draft.preview)
+            return@withLock
+        }
         indexProgress.value = IndexProgress("正在检查网盘变化并上传", 4, running = true, preview = draft.preview)
         try {
             val latest = catalog.completeTreeView(owner) ?: throw dev.piko.shared.viewer.imports.ImportProblem("目录未同步完成，请重试")
-            val result = phoneIndex.publish(owner, draft, indexCatalogDigest(latest))
+            val result = phoneIndex.publish(owner, draft, indexCatalogDigest(latest), manual = true)
             indexDraft = null
             reloadPublishedIndex(owner)
             indexProgress.value = IndexProgress(result, 5)
@@ -336,6 +426,19 @@ class ViewerWork(
             indexProgress.value = IndexProgress("上传中断，请核对云端后重试", 4, preview = draft.preview)
             throw e
         } catch (e: Exception) {
+            indexProgress.value = IndexProgress(context.reason(e), 4, preview = draft.preview)
+        }
+    }
+
+    suspend fun reviewPeopleConflict(owner: String, draftId: Long, conflictId: String, keepId: String?) = turn.withLock {
+        if (owner != account || owner != context.owner) return@withLock
+        val draft = indexDraft?.takeIf { it.preview.id == draftId } ?: return@withLock
+        try {
+            val next = reviewPhoneIndexDraft(draft, ++indexSequence, conflictId, keepId, context.now() / 1000)
+            indexDraft = next
+            val message = if (next.preview.conflicts.isEmpty()) "审核完成，等待确认上传" else "剩余 ${next.preview.conflicts.size} 对人物待审核"
+            indexProgress.value = IndexProgress(message, 4, preview = next.preview)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
             indexProgress.value = IndexProgress(context.reason(e), 4, preview = draft.preview)
         }
     }
@@ -480,8 +583,9 @@ class ViewerWork(
         val identified = mutableMapOf<String, List<AvbaseActor>>()
         val titleInfo = if (rules != null) context.infoIn(view, rules) else emptyMap()
         if (rules != null) {
+            val evidence = metadata.read()
             for (code in titleInfo.values.mapNotNull { it?.code }.distinct()) {
-                avbase.known(code)?.takeIf { it.found }?.let { work ->
+                weightedWork(code, avbase.known(code), evidence)?.takeIf { it.found }?.let { work ->
                     codes[code] = work.actors
                     identified[code] = work.cast.orEmpty()
                 }
@@ -502,8 +606,10 @@ class ViewerWork(
             return dress(personNames.applyConfirmedDisplay(current.index.growing(current.videos)).present(view).recognised(recognised))
         }
         val rendered = render(index)
-        context.people.grow(local = { if (index.updated == "19700102-000000") rendered else it.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
-            if (plain === index) rendered else render(plain)
+        // An authoritative cloud projection must not be modified by a local-only growth pass:
+        // it could revive hidden or detached people. The next complete scan republishes its baseline.
+        context.people.grow(local = { plain -> if (plain.cloudManaged) plain else if (index.updated == "19700102-000000") rendered else plain.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
+            if (plain.cloudManaged) dress(plain) else if (plain === index) rendered else render(plain)
         }
         return rendered
     }
@@ -520,21 +626,44 @@ class ViewerWork(
 
     // ---- 插件的按钮 ----
 
-    /** 点了插件的按钮：给它网盘目录，拿回单子并核对。插件没回话为 null。 */
-    suspend fun planAction(action: PluginAction): PluginPlan? {
-        val owner = context.owner ?: return null
-        val view = catalog.view(owner, fresh = 0)
+    private val pluginPlanLock = Mutex()
+    private var pendingPluginPlan: PluginPlan? = null
+
+    /** A preview is single-use and bound to the account, plugin version, grants and source files. */
+    suspend fun planAction(action: PluginAction): PluginPlan? = pluginPlanLock.withLock {
+        pendingPluginPlan = null
+        val owner = context.owner ?: return@withLock null
+        if (!plugins.refreshForAction()) return@withLock null
+        val access = plugins.access(action)?.takeIf { it.account == owner } ?: return@withLock null
+        var view = catalog.completeTreeView(owner)
+        if (view == null) {
+            val repository = context.repository()
+            if (repository.currentAccount != owner) return@withLock null
+            repository.probeRemoteChanges(force = true, incrementalOnly = false).getOrThrow()
+            view = catalog.completeTreeView(owner)
+        }
+        val complete = view ?: return@withLock null
         val rules = context.rules()?.let(context::bookOf)
-        val reply = plugins.run(action, pluginSnapshot(view, rules)) ?: return null
-        return pluginPlan(action, reply, view)
+        val reply = plugins.run(action, pluginSnapshot(complete, rules, dev.piko.shared.viewer.plugins.PluginPermission.SUBTITLES in access.permissions)) ?: return@withLock null
+        if (context.owner != owner || !plugins.authorized(action, access)) return@withLock null
+        pluginPlan(action, reply, complete, access.permissions, access).also { pendingPluginPlan = it }
     }
 
-    /** 人确认了：照单子做，做完马上对一下目录。 */
-    suspend fun applyPlan(plan: PluginPlan): PluginDone {
-        val done = applyPluginPlan(context, plan)
+    suspend fun applyPlan(plan: PluginPlan): PluginDone = pluginPlanLock.withLock {
+        if (pendingPluginPlan !== plan) return@withLock PluginDone(0, plan.total, "预览已失效，请重新生成")
+        pendingPluginPlan = null
+        val access = plan.access ?: return@withLock PluginDone(0, plan.total, "缺少授权")
+        val owner = access.account
+        fun allowed() = context.owner == owner && plugins.authorized(plan.action, access)
+        if (!allowed() || !plugins.refreshForAction() || !allowed())
+            return@withLock PluginDone(0, plan.total, "插件已更新、权限已撤销或无法核验云端版本，请重新预览")
+        val latest = catalog.completeTreeView(owner)
+        if (latest == null || pluginSourceDigest(latest, plan.sourceIds) != plan.sourceDigest || !allowed())
+            return@withLock PluginDone(0, plan.total, "文件目录已变化，请重新生成预览")
+        val done = applyPluginPlan(context, plan, owner, ::allowed)
         PikoLog.i("ViewerPlugins", "Action ${plan.action.id}: ${done.done} done, ${done.failed} failed")
         refresh(atOnce = true)
-        return done
+        done
     }
 
     /** 从手机的“文件”里挑插件文件（.js、.json，可以多选）传到 /_片库/插件；同名的旧文件移到待删除。返回说给人听的话；没挑为 null。 */

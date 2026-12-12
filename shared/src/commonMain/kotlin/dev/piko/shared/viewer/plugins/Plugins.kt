@@ -4,6 +4,7 @@ import dev.piko.shared.data.PikoCacheStore
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.viewer.KeptState
 import dev.piko.shared.viewer.Person
+import dev.piko.shared.viewer.textDigest
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -52,7 +53,44 @@ import kotlinx.serialization.json.putJsonObject
 data class PluginFile(val name: String, val id: String = "", val hash: String = "", val text: String = "")
 
 @Serializable
-internal data class PluginsSaved(val files: List<PluginFile> = emptyList(), val on: Set<String> = emptySet())
+internal data class PluginsSaved(
+    val files: List<PluginFile> = emptyList(),
+    val on: Set<String> = emptySet(), // legacy name-only approval is intentionally not migrated
+    val grants: Map<String, PluginGrant> = emptyMap(),
+)
+
+@Serializable
+enum class PluginPermission(val label: String) {
+    PEOPLE("读取人物列表并排序"),
+    RECENT("读取最近添加并排序"),
+    VIDEOS("读取人物视频并排序"),
+    CLASSIFY("建议视频人物归类"),
+    ACTION_READ("读取网盘文件信息并生成操作预览"),
+    SUBTITLES("读取及整理配套字幕"),
+    MOVE("移动文件与创建目标文件夹"),
+    RENAME("修改文件名称"),
+    PENDING("移入待删除目录"),
+}
+
+@Serializable
+internal data class PluginGrant(val identity: String, val permissions: Set<PluginPermission>)
+
+data class PluginAccess internal constructor(val account: String, val identity: String, val permissions: Set<PluginPermission>, val generation: Long)
+
+internal fun PluginFile.identity(): String = textDigest(name + "\\n" + id + "\\n" + hash + "\\n" + text)
+
+private fun permissionFor(hook: String): PluginPermission? = when (hook) {
+    PluginHooks.PEOPLE -> PluginPermission.PEOPLE
+    PluginHooks.RECENT -> PluginPermission.RECENT
+    PluginHooks.VIDEOS -> PluginPermission.VIDEOS
+    PluginHooks.CLASSIFY -> PluginPermission.CLASSIFY
+    PluginHooks.ACTIONS, PluginHooks.RUN -> PluginPermission.ACTION_READ
+    else -> null
+}
+
+internal fun validPluginPermissions(permissions: Set<PluginPermission>): Set<PluginPermission> =
+    if (PluginPermission.ACTION_READ in permissions) permissions else permissions - setOf(PluginPermission.SUBTITLES, PluginPermission.MOVE, PluginPermission.RENAME, PluginPermission.PENDING)
+
 
 enum class PluginKind { SETTINGS, SCRIPT }
 
@@ -69,6 +107,9 @@ data class PluginInfo(
     val notes: List<String> = emptyList(),
     val hooks: Set<String> = emptySet(),
     val actions: List<PluginAction> = emptyList(),
+    val identity: String = "",
+    val permissions: Set<PluginPermission> = emptySet(),
+    val account: String = "",
 )
 
 data class PluginsState(
@@ -114,7 +155,7 @@ class ViewerPlugins internal constructor(
 ) {
     internal class Limits(val load: Long = 5_000, val hook: Long = 3_000, val run: Long = 30_000)
 
-    private class Loaded(val name: String, val runner: ScriptRunner, val thread: CoroutineDispatcher) {
+    private class Loaded(val name: String, val runner: ScriptRunner, val thread: CoroutineDispatcher, val access: PluginAccess) {
         @kotlin.concurrent.Volatile
         var broken: String? = null
         var hooks: Set<String> = emptySet()
@@ -126,34 +167,42 @@ class ViewerPlugins internal constructor(
     val state: StateFlow<PluginsState> = states.asStateFlow()
     private val turn = Mutex()
     private var checkedAt = 0L
+    private var account = ""
+    private var generation = 0L
 
     @kotlin.concurrent.Volatile
     private var loaded: List<Loaded> = emptyList()
 
     suspend fun open(account: String) = turn.withLock {
-        saved.open(account)
+        loaded = emptyList()
+        this.account = account
+        saved.open(account) { it.copy(on = emptySet()) }
         checkedAt = 0
         apply()
     }
 
     /** 再去网盘看一眼插件文件夹；[force] 以外十分钟内看过的不再看。没读成照旧用存着的。 */
-    suspend fun refresh(force: Boolean = false) = turn.withLock {
+    suspend fun refresh(force: Boolean = false, verifyContent: Boolean = false) = turn.withLock {
         if (!force && checkedAt > 0 && now() - checkedAt < FRESH) return@withLock
         checkedAt = now()
         try {
             val listed = source.list().filter { !it.isFolder && !it.trashed && PLUGIN_NAME.matches(it.name) && it.sizeBytes in 1..PLUGIN_MAX }
-            // 同名的只认最新的一个
-            val newest = listed.groupBy { it.name }.values.map { same -> same.maxBy { it.modifiedTime } }
+            // Ambiguous names never inherit a grant or execute.
+            val grouped = listed.groupBy { it.name.lowercase() }
+            val duplicates = grouped.values.filter { it.size > 1 }.flatten().map { it.name }
+            val newest = grouped.values.mapNotNull { it.singleOrNull() }
             val old = saved.value.files.associateBy { it.name }
             val files = newest.map { file ->
-                old[file.name]?.takeIf { it.id == file.id && it.hash == file.hash } ?: PluginFile(file.name, file.id, file.hash, source.read(file))
+                old[file.name]?.takeIf { !verifyContent && file.hash.isNotBlank() && it.id == file.id && it.hash == file.hash } ?: PluginFile(file.name, file.id, file.hash, source.read(file))
             }.sortedBy { it.name }
             if (files != saved.value.files) {
                 val names = files.mapTo(HashSet()) { it.name }
-                saved.change { it.copy(files = files, on = it.on.filterTo(HashSet()) { name -> name in names }) }
+                loaded = emptyList()
+                check(saved.changeForDurably(account) { old -> old.copy(files = files, on = emptySet(),
+                    grants = old.grants.filter { (name, grant) -> name in names && files.first { it.name == name }.identity() == grant.identity }) }) { "插件授权保存失败" }
                 apply()
             }
-            states.update { it.copy(problem = null) }
+            states.update { it.copy(problem = duplicates.takeIf { it.isNotEmpty() }?.joinToString("、", prefix = "同名插件已停用：")) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -163,10 +212,43 @@ class ViewerPlugins internal constructor(
     }
 
     /** 打开、关上一个脚本。 */
-    suspend fun enable(name: String, on: Boolean) = turn.withLock {
-        saved.change { it.copy(on = if (on) it.on + name else it.on - name) }
-        apply()
+    /** Writes require a successful fresh cloud read; cached scripts may only serve offline UI hooks. */
+    suspend fun refreshForAction(): Boolean {
+        refresh(force = true, verifyContent = true)
+        return state.value.problem == null
     }
+
+    /** Compatibility entry point grants only metadata hooks and action preview, never file writes. */
+    suspend fun enable(name: String, on: Boolean) {
+        val file = state.value.plugins.firstOrNull { it.name == name } ?: return
+        setPermissions(name, file.identity, if (on) setOf(PluginPermission.PEOPLE, PluginPermission.RECENT,
+            PluginPermission.VIDEOS, PluginPermission.CLASSIFY, PluginPermission.ACTION_READ) else emptySet(), file.account)
+    }
+
+    /** The permission dialog is tied to the exact bytes/version the user reviewed. */
+    suspend fun setPermissions(name: String, identity: String, permissions: Set<PluginPermission>, expectedAccount: String = account) = turn.withLock {
+        if (expectedAccount != account) return@withLock
+        val file = saved.value.files.singleOrNull { it.name == name && pluginKind(it.name) == PluginKind.SCRIPT } ?: return@withLock
+        if (file.identity() != identity) return@withLock
+        val accepted = validPluginPermissions(permissions)
+        loaded = emptyList()
+        try {
+            if (!saved.changeForDurably(account) { old ->
+                old.copy(on = emptySet(), grants = if (accepted.isEmpty()) old.grants - name else old.grants + (name to PluginGrant(identity, accepted)))
+            }) return@withLock
+            apply()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            states.update { it.copy(problem = "授权保存失败：${e.message.orEmpty()}") }
+        }
+    }
+
+    fun access(action: PluginAction): PluginAccess? = loaded.firstOrNull {
+        it.name == action.plugin && it.broken == null && PluginPermission.ACTION_READ in it.access.permissions &&
+            it.actions.any { candidate -> candidate.id == action.id }
+    }?.access
+
+    fun authorized(action: PluginAction, grant: PluginAccess): Boolean = access(action) == grant
+
 
     /** 按存着的文件重新来一遍：设置合起来换上，开着的脚本重新载入。 */
     private suspend fun apply() {
@@ -179,8 +261,13 @@ class ViewerPlugins internal constructor(
             settings[file.name] = PluginInfo(file.name, PluginKind.SETTINGS, true, problem = wrong.singleOrNull()?.takeIf { it == "不是 JSON 对象" }, notes = wrong)
         }
         ViewerTuning.config = config
-        val scripts = files.filter { pluginKind(it.name) == PluginKind.SCRIPT && it.name in saved.value.on }
-        loaded = if (engine == null) emptyList() else scripts.map { load(it) }
+        loaded = emptyList()
+        generation++
+        val scripts = files.filter { pluginKind(it.name) == PluginKind.SCRIPT && saved.value.grants[it.name]?.let { g -> g.identity == it.identity() && g.permissions.isNotEmpty() } == true }
+        loaded = if (engine == null) emptyList() else scripts.map { file ->
+            val grant = saved.value.grants.getValue(file.name)
+            load(file, PluginAccess(account, grant.identity, grant.permissions, generation))
+        }
         publish(files, settings)
         val running = loaded.filter { it.broken == null }
         if (files.isNotEmpty()) PikoLog.i(TAG, "Plugins: ${settings.size} settings, ${running.size}/${scripts.size} scripts running")
@@ -193,24 +280,29 @@ class ViewerPlugins internal constructor(
         lastFiles = files
         lastSettings = settings
         val byName = loaded.associateBy { it.name }
-        val on = saved.value.on
+        val grants = saved.value.grants
         val infos = files.map { file ->
             settings[file.name] ?: run {
                 val running = byName[file.name]
+                val identity = file.identity()
+                val grant = grants[file.name]?.takeIf { it.identity == identity }
                 PluginInfo(
                     name = file.name,
                     kind = PluginKind.SCRIPT,
-                    enabled = file.name in on,
-                    problem = if (file.name in on && engine == null) "这个版本跑不了脚本" else running?.broken,
+                    enabled = grant != null && grant.permissions.isNotEmpty(),
+                    problem = if (grant != null && engine == null) "这个版本跑不了脚本" else running?.broken,
                     hooks = running?.hooks.orEmpty(),
                     actions = running?.actions.orEmpty(),
+                    identity = identity,
+                    permissions = grant?.permissions.orEmpty(),
+                    account = account,
                 )
             }
         }
         states.update { it.copy(plugins = infos, revision = it.revision + 1) }
     }
 
-    private suspend fun load(file: PluginFile): Loaded {
+    private suspend fun load(file: PluginFile, access: PluginAccess): Loaded {
         @OptIn(ExperimentalCoroutinesApi::class)
         val thread = Dispatchers.Default.limitedParallelism(1)
         val runner = try {
@@ -218,17 +310,17 @@ class ViewerPlugins internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return Loaded(file.name, ScriptRunner { _, _ -> null }, thread).apply {
+            return Loaded(file.name, ScriptRunner { _, _ -> null }, thread, access).apply {
                 broken = "载入出错：${e.message ?: e::class.simpleName}"
             }
         }
-        val plugin = Loaded(file.name, runner, thread)
+        val plugin = Loaded(file.name, runner, thread, access)
         val reply = plugin.exec("__piko_load(${jsString(file.text)})", limits.load)
         if (reply != null) {
             (reply["error"] as? JsonPrimitive)?.let { plugin.broken = "载入出错：${it.content}" }
         }
         if (plugin.broken != null) return plugin
-        plugin.hooks = PluginHooks.ALL.filterTo(HashSet()) { hook -> plugin.exec("__piko_has(${jsString(hook)})", limits.load)?.get("ok") == JsonPrimitive(true) }
+        plugin.hooks = PluginHooks.ALL.filterTo(HashSet()) { hook -> permissionFor(hook)?.let { it in access.permissions } == true && plugin.exec("__piko_has(${jsString(hook)})", limits.load)?.get("ok") == JsonPrimitive(true) }
         if (PluginHooks.ACTIONS in plugin.hooks && PluginHooks.RUN in plugin.hooks) {
             val listed = plugin.call(PluginHooks.ACTIONS, JsonNull, limits.hook) as? JsonArray
             plugin.actions = listed.orEmpty().mapNotNull { item ->
@@ -273,7 +365,7 @@ class ViewerPlugins internal constructor(
         if (broken != null) return
         broken = why
         PikoLog.w(TAG, "Plugin stopped: $why")
-        publish()
+        if (this in loaded) publish()
     }
 
     /** 有没有开着、没停下的插件管 [hook]。 */
@@ -285,7 +377,9 @@ class ViewerPlugins internal constructor(
         if (takers.isEmpty()) return null
         var current = start
         for (plugin in takers) {
+            if (plugin !in loaded || permissionFor(hook)?.let { it in plugin.access.permissions } != true) continue
             val reply = plugin.call(hook, input(current), limits.hook) ?: continue
+            if (plugin !in loaded) continue
             val next = output(reply, current)
             if (next == null) plugin.stop("$hook 回的格式不对") else current = next
         }
@@ -369,9 +463,11 @@ class ViewerPlugins internal constructor(
 
     /** 点了插件的按钮：把 [input] 给它，拿回要做的事（还没核对，见 PluginActions）。没回话为 null。 */
     suspend fun run(action: PluginAction, input: JsonObject): JsonElement? {
-        val plugin = loaded.firstOrNull { it.name == action.plugin && it.broken == null } ?: return null
+        val access = access(action) ?: return null
+        val plugin = loaded.firstOrNull { it.name == action.plugin && it.access == access } ?: return null
         val full = JsonObject(input + ("action" to JsonPrimitive(action.id)))
-        return plugin.call(PluginHooks.RUN, full, limits.run)
+        val reply = plugin.call(PluginHooks.RUN, full, limits.run)
+        return reply.takeIf { authorized(action, access) }
     }
 
     /** 插件回的 id 数组 → 原来的东西；不认得的 id 不要。不是数组为 null。 */

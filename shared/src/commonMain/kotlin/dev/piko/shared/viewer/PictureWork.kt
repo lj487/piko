@@ -77,6 +77,7 @@ class PictureWork internal constructor(
     private val pictureState = MutableStateFlow(PictureProgress())
     private val making = Mutex()
     private val candidateAttempts = mutableMapOf<String, Long>()
+    private val candidateCache = Mutex()
     val state: StateFlow<PictureProgress> = pictureState.asStateFlow()
     val canMake: Boolean get() = context.tools != null
     /** 这一轮做大头照用的认脸模型（130 MB）：要用时读一次，这一轮做完放掉。 */
@@ -120,6 +121,17 @@ class PictureWork internal constructor(
             val heads = plain.people.mapNotNull { person -> context.processing.get("head", person.id)?.values?.singleOrNull()?.let { person.id to it } }.toMap() + now.heads
             plain.decorated(byHash, heads, now.chosen)
         }
+    }
+
+    /** Automatic pictures only fill gaps. A verified LOOK in the cloud command log wins on replay. */
+    internal fun cloudArtwork(index: PeopleIndex): PeopleIndex {
+        val posters = index.files.mapNotNull { (id, file) ->
+            processedVideoKey(file.hash)?.let { context.processing.get("poster", it)?.values?.singleOrNull() }?.let { id to it }
+        }.toMap()
+        val heads = index.people.mapNotNull { person ->
+            context.processing.get("head", person.id)?.values?.singleOrNull()?.let { person.id to it }
+        }.toMap()
+        return index.decorated(posters, heads)
     }
 
     private fun recount() {
@@ -475,9 +487,10 @@ class PictureWork internal constructor(
         context.scope.launch { if (context.owner == owner) onMade() }
         try {
             put(HEADS_FOLDER, "$person-${hash.take(8).lowercase()}.jpg", bytes, hash, owner)
-            pictureDirectory(owner, listOf(LIBRARY_FOLDER, CHANGES_FOLDER), true)
             requireOwner(owner)
             context.send(PeopleEdit(context.editId(), context.now() / 1000, EditKind.LOOK, person = person, video = hash))
+            requireOwner(owner)
+            context.scope.launch { if (context.owner == owner) onMade() }
         } catch (e: CancellationException) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 saved.changeFor(owner) { record ->
@@ -556,12 +569,23 @@ class PictureWork internal constructor(
         for (hash in hashes) {
             requireOwner(owner)
             try {
-                val parent = pictureDirectory(owner, listOf(LIBRARY_FOLDER, COVERS_FOLDER, CANDIDATE_FOLDER, hash.take(2)), false) ?: continue
-                val file = pictureFile(context.drive().listFiles(parent), "$hash.jpg") ?: continue
-                if (file.hash.uppercase() != hash || file.sizeBytes !in 2_000L..2_000_000L) continue
-                val bytes = context.repository().readBytes(file.id).getOrThrow()
+                val cacheKey = "portrait-candidate-${accountKey(owner)}-$hash.b64"
+                val bytes = candidateCache.withLock {
+                    requireOwner(owner)
+                    val cached = context.kept.read(cacheKey)?.let { runCatching { Base64.decode(it) }.getOrNull() }
+                    if (cached != null && gcidOf(cached) == hash && validArtworkUpload(tools, cached)) return@withLock cached
+                    val parent = pictureDirectory(owner, listOf(LIBRARY_FOLDER, COVERS_FOLDER, CANDIDATE_FOLDER, hash.take(2)), false) ?: return@withLock null
+                    val file = pictureFile(context.drive().listFiles(parent), "$hash.jpg") ?: return@withLock null
+                    if (file.hash.uppercase() != hash || file.sizeBytes !in 2_000L..2_000_000L) return@withLock null
+                    val fresh = context.repository().readBytes(file.id).getOrThrow()
+                    requireOwner(owner)
+                    if (fresh.size.toLong() != file.sizeBytes || gcidOf(fresh) != hash || !validArtworkUpload(tools, fresh)) return@withLock null
+                    // Cache is an optimization, not authority. A disk error cannot prevent display.
+                    try { context.kept.write(cacheKey, Base64.encode(fresh)) }
+                    catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                    fresh
+                } ?: continue
                 requireOwner(owner)
-                if (bytes.size.toLong() != file.sizeBytes || gcidOf(bytes) != hash || !validArtworkUpload(tools, bytes)) continue
                 onFound(HeadShot(bytes, 1.0, 0.55))
                 shown++
             } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
@@ -624,18 +648,8 @@ class PictureWork internal constructor(
             if (!saved.changeForDurably(owner) { it.copy(receipts = it.receipts + (key to fresh)) }) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
         }
         val edit = PeopleEdit(receipt.id, receipt.at, EditKind.PICTURE, person = key, video = hash)
-        val name = folderName(edit) ?: throw ImportProblem("图片索引记录名称无效")
-        val folder = pictureDirectory(owner, listOf(LIBRARY_FOLDER, CHANGES_FOLDER), create = true) ?: throw ImportProblem("改动目录不存在")
-        val drive = context.drive()
-        val existing = drive.listFiles(folder).filter { !it.trashed && it.name == name }
-        if (existing.size > 1 || existing.any { !it.isFolder }) throw ImportProblem("图片索引记录重名")
-        requireOwner(owner)
-        if (existing.isEmpty()) {
-            context.send(edit)
-            requireOwner(owner)
-            val confirmed = drive.listFiles(folder).filter { !it.trashed && it.name == name }
-            if (confirmed.singleOrNull()?.isFolder != true) throw ImportProblem("图片索引记录尚未核验，请重试")
-        }
+        // sendEdit now verifies the immutable JSON receipt in /_片库 itself.
+        context.send(edit)
         requireOwner(owner)
         if (!saved.changeForDurably(owner) { it.copy(unsent = it.unsent - key, receipts = it.receipts - key) })
             throw LoadFailure(LoadProblem.NOT_SIGNED_IN)

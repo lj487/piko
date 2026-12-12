@@ -81,12 +81,25 @@ internal class PersonNames(index: PeopleIndex, private val rules: RuleData?) {
     }
 
     fun applyConfirmedDisplay(index: PeopleIndex): PeopleIndex {
-        if (translations.isEmpty()) return index
+        // Migrate only original name-derived CODE cards, not arbitrary manually named cards.
+        val renamed = index.edits.orEmpty().filter { it.kind == EditKind.NAME && it.state == DoneEdit.State.OK }
+            .mapTo(mutableSetOf()) { key(it.to) }
+        val approvedLabels = translations.values.flatten().mapTo(mutableSetOf(), ::key)
         val names = index.people.map { person ->
-            val raw = person.automaticNameSource ?: return@map person
-            val approved = translations[key(raw)].orEmpty().distinctBy(::key).singleOrNull()
-                ?.takeUnless { it.isBlank() || key(it) in hidden } ?: return@map person
-            person.changed(name = approved, also = (person.also + raw).distinct(), automaticNameSource = null)
+            val raw = person.automaticNameSource ?: person.name.takeIf {
+                PersonKind.CODE in person.kinds && person.sourceIds.isEmpty() &&
+                    byId[person.id]?.name == it && person.id == personIdOf(it) &&
+                    key(it) !in renamed && key(it) !in approvedLabels
+            } ?: return@map person
+            val approvedNames = translations[key(raw)].orEmpty().distinctBy(::key)
+            if (approvedNames.size > 1) return@map person
+            val approved = approvedNames.singleOrNull()
+            val label = approved ?: japanesePersonDisplay(raw, rules?.trad.orEmpty()) ?: return@map person
+            if (label.isBlank() || key(label) in hidden || key(raw) in hidden) return@map person
+            val original = raw.takeIf { approved == null }
+            val aliases = (person.also + raw).filterNot { it == label }.distinct()
+            if (person.name == label && person.automaticNameSource == original && person.also == aliases) person
+            else person.changed(name = label, also = aliases, automaticNameSource = original)
         }
         return if (names == index.people) index else index.changed(people = names)
     }

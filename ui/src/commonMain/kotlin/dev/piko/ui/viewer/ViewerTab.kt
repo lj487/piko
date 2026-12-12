@@ -60,6 +60,7 @@ import dev.piko.shared.viewer.LIBRARY_SCAN_HOURS
 import dev.piko.shared.viewer.LibraryScanPhase
 import dev.piko.shared.viewer.LibraryScanStage
 import dev.piko.shared.viewer.Person
+import dev.piko.shared.viewer.PersonConflictMember
 import dev.piko.shared.viewer.QUALITIES
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
@@ -103,6 +104,14 @@ fun ViewerTab(
     }
 }
 
+private fun accessDelayLabel(seconds: Int): String = when (seconds) {
+    0 -> "每次从后台返回"
+    15 -> "离开 15 秒"
+    60 -> "离开 1 分钟"
+    300 -> "离开 5 分钟"
+    else -> "离开 15 秒"
+}
+
 /** “我的”里账号卡片下面的几行，换掉原来用不上的入口。 */
 @Composable
 private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (Screen) -> Unit) {
@@ -117,8 +126,20 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
     val pending by data.edits.pending.collectAsStateWithLifecycle()
     val lock = data.lock
     var locked by remember { mutableStateOf(lock?.enabled == true) }
-    var playbackOpen by rememberSaveable { mutableStateOf(platform.closeToTray != null) }
-    var advancedOpen by rememberSaveable { mutableStateOf(platform.closeToTray != null) }
+    var lockDelay by remember { mutableStateOf(lock?.delaySeconds ?: 15) }
+    var lockDelayOpen by remember { mutableStateOf(false) }
+    var changingLock by remember { mutableStateOf(false) }
+    val lockLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lockLifecycle, lock) {
+        lockLifecycle.currentStateFlow.collect {
+            if (it == Lifecycle.State.RESUMED) {
+                locked = lock?.enabled == true
+                lockDelay = lock?.delaySeconds ?: 15
+            }
+        }
+    }
+    var playbackOpen by rememberSaveable { mutableStateOf(false) }
+    var advancedOpen by rememberSaveable { mutableStateOf(false) }
     Column {
         SettingsGroup(tr("常用", "Essentials", "よく使う機能", "자주 쓰는 기능", "常用")) {
             SettingsNavigationRow(
@@ -140,16 +161,6 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                 onClick = { onOpenPane(Screen.Settings) },
             )
         }
-        if (platform.closeToTray != null) {
-            SettingsGroup(tr("版本更新", "Updates", "更新", "업데이트", "版本更新")) {
-                SettingsNavigationRow(
-                    icon = Icons.Outlined.CloudDownload,
-                    title = tr("下载 Windows 新版本", "Download Windows updates", "Windows 更新を取得", "Windows 업데이트 다운로드", "下載 Windows 新版本"),
-                    supporting = tr("当前版本 ${platform.appVersion}，打开项目正式发布页", "Current version ${platform.appVersion}; open official project releases", "現在 ${platform.appVersion}、リリースを開く", "현재 ${platform.appVersion}, 릴리스 열기", "目前版本 ${platform.appVersion}，開啟專案發布頁"),
-                    onClick = { platform.openUrl("https://github.com/lj487/piko/releases") },
-                )
-            }
-        }
         data.work?.let { WorkRows(data, it, onOpenPane) }
         if (data.work == null) {
             SettingsGroup(tr("自动处理", "Automatic processing", "自動処理", "자동 처리", "自動處理")) {
@@ -160,17 +171,48 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
             if (lock != null) {
                 SettingsSwitchRow(
                     icon = Icons.Outlined.Lock,
-                    title = tr("应用锁", "App lock", "アプリロック", "앱 잠금", "應用程式鎖"),
-                    supporting = tr("用面容、指纹或锁屏密码；离开应用时遮住画面", "Face ID, Touch ID or passcode; covers the screen when you leave", "Face ID、Touch ID、パスコード。離れると画面を隠します", "Face ID, Touch ID 또는 암호. 앱을 나가면 화면을 가립니다", "用臉部、指紋或鎖定密碼；離開應用時遮住畫面"),
+                    title = "应用查看权限",
+                    supporting = "Face ID、Touch ID 或设备密码验证；离开前台自动遮挡应用内容",
                     checked = locked,
                     onCheckedChange = { wanted ->
-                        lock.change(wanted) { now ->
-                            locked = now
-                            if (wanted && !now) {
-                                services.postAppNotice(tr("手机没有设锁屏密码，打不开", "This phone has no passcode", "パスコードが設定されていません", "이 기기에 암호가 없습니다", "手機沒有設鎖定密碼，打不開"))
+                        if (!changingLock) {
+                            changingLock = true
+                            lock.change(wanted) { now ->
+                                locked = now
+                                changingLock = false
+                                if (wanted != now) services.postAppNotice("未完成身份验证，原设置保留")
                             }
                         }
                     },
+                )
+                if (locked && lock.supportsAccessOptions) {
+                    SettingsNavigationRow(icon = Icons.Outlined.History, title = "重新验证时间",
+                        supporting = accessDelayLabel(lockDelay),
+                        onClick = { if (!changingLock) lockDelayOpen = true }, trailingIcon = null)
+                    SettingsNavigationRow(icon = Icons.Outlined.Lock, title = "立即锁定应用",
+                        supporting = "再次查看时需要身份验证",
+                        onClick = { if (!changingLock) lock.lockNow() }, trailingIcon = null)
+                }
+                if (lockDelayOpen) PikoDialog(
+                    onDismissRequest = { lockDelayOpen = false },
+                    title = { Text("离开应用多久后需要验证？") },
+                    text = {
+                        Column {
+                            listOf(0, 15, 60, 300).forEach { seconds ->
+                                TextButton(enabled = !changingLock, onClick = {
+                                    lockDelayOpen = false
+                                    changingLock = true
+                                    lock.changeDelay(seconds) { actual ->
+                                        lockDelay = actual
+                                        changingLock = false
+                                        if (actual != seconds) services.postAppNotice("未完成身份验证，原时间保留")
+                                    }
+                                }) { Text(accessDelayLabel(seconds) + if (seconds == lockDelay) " ✓" else "") }
+                            }
+                            Text("始终遮挡后台预览；该设置只影响返回前台时是否需要验证，不改变网盘操作权限。")
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { lockDelayOpen = false }) { Text("关闭") } },
                 )
             }
             data.notices?.let { notices ->
@@ -495,11 +537,11 @@ private fun ComputerTasksRow(data: ViewerData) {
 @Composable
 private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) -> Unit) {
     val choices by data.settings.flow.collectAsStateWithLifecycle()
+    val faces by work.faces.state.collectAsStateWithLifecycle()
     val jobs by work.imports.flow.collectAsStateWithLifecycle()
     var importing by remember { mutableStateOf(false) }
     var keying by remember { mutableStateOf(false) }
-    val tray = LocalPikoPlatform.current.closeToTray
-    var toolsOpen by rememberSaveable { mutableStateOf(tray != null) }
+    var toolsOpen by rememberSaveable { mutableStateOf(false) }
     val active = jobs.count { it.state == JobState.DOWNLOADING || it.state == JobState.ORGANIZING }
     val asking = jobs.count { it.state == JobState.ASKING }
     val failed = jobs.count { it.state == JobState.FAILED }
@@ -523,16 +565,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
             onClick = { onOpenPane(Screen.Duplicates) },
             trailingIcon = null,
         )
-        if (tray != null) {
-            val enabled by tray.enabled.collectAsStateWithLifecycle()
-            SettingsSwitchRow(
-                icon = Icons.Outlined.Bolt,
-                title = tr("App 后台保持", "Keep app running in background", "バックグラウンドで維持", "앱 백그라운드 유지", "App 後台保持"),
-                supporting = tr("关闭窗口后留在系统托盘，任务继续运行。退出托盘或电脑休眠会停止。", "Keep working in the system tray after closing the window. Exit or sleep stops work.", "ウィンドウを閉じてもトレイで継続します。", "창을 닫아도 트레이에서 계속 실행합니다.", "關閉視窗後留在系統匣，任務繼續執行。"),
-                checked = enabled,
-                onCheckedChange = { tray.set(it) },
-            )
-        } else if (data.canKeepAlive) {
+        if (data.canKeepAlive) {
             SettingsSwitchRow(
                 icon = Icons.Outlined.Bolt,
                 title = tr("App 后台保持", "Keep app running in background", "バックグラウンドで維持", "앱 백그라운드 유지", "App 後台保持"),
@@ -574,7 +607,7 @@ private fun WorkRows(data: ViewerData, work: ViewerWork, onOpenPane: (Screen) ->
                 onCheckedChange = { wanted -> data.settings.change { it.copy(clipboard = wanted) } },
             )
             WarmRow(work)
-            if (work.faces.canRecognise && work.faces.canPickModels) ModelRows(work.faces)
+            if (work.faces.canRecognise && work.faces.canPickModels && faces.model < 100) ModelRows(work.faces)
             if (work.canKeepKey) {
                 SettingsNavigationRow(
                     icon = Icons.Outlined.Key,
@@ -602,9 +635,13 @@ private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
     var open by remember { mutableStateOf(false) }
     var confirming by remember { mutableStateOf(false) }
     val draft = progress.preview
+    val conflict = draft?.conflicts?.firstOrNull()
+    var reviewOpen by remember { mutableStateOf(false) }
+    var mergeTarget by remember(draft?.id) { mutableStateOf<String?>(null) }
     val busy = refreshing || progress.running || scan.phase == LibraryScanPhase.RUNNING
     val summary = when {
         progress.running -> progress.message
+        conflict != null -> "有 ${draft?.conflicts?.size ?: 0} 对同名人物待审核"
         draft != null -> "已生成 ${draft.people} 人，等待上传确认"
         progress.message.isNotBlank() -> progress.message
         else -> "${people.index?.people?.size ?: 0} 人 · " + if (auto) "定时自动生成并上传" else "手动生成、确认上传"
@@ -614,7 +651,10 @@ private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
     SettingsNavigationRow(icon = Icons.Outlined.CloudDownload, title = "主动生成人物索引",
         supporting = if (busy) "正在执行索引任务" else "同步完整目录并生成预览，不上传",
         onClick = { open = true; if (!busy && draft == null) data.generatePeopleIndexNow() }, trailingIcon = null)
-    if (draft != null) SettingsNavigationRow(icon = Icons.Outlined.History, title = "上传已生成人物索引",
+    if (conflict != null) SettingsNavigationRow(icon = Icons.Outlined.People, title = "同名人物审核",
+        supporting = "剩余 ${draft?.conflicts?.size ?: 0} 对，审核完成才可上传",
+        onClick = { reviewOpen = true }, trailingIcon = null)
+    if (draft != null && conflict == null) SettingsNavigationRow(icon = Icons.Outlined.History, title = "上传已生成人物索引",
         supporting = "${draft.people} 人 · ${draft.videos} 个视频 · ${draft.bytes / 1024} KiB",
         onClick = { open = true; if (!busy) confirming = true }, trailingIcon = null)
     if (open) PikoDialog(
@@ -633,6 +673,9 @@ private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
                 }
                 if (draft != null) {
                     Text("生成预览（尚未上传）")
+                    if (conflict != null) TextButton(enabled = !busy, onClick = { open = false; reviewOpen = true }) {
+                        Text("审核 ${draft.conflicts.size} 对同名人物")
+                    }
                     Text("人物 ${draft.people} 人 · 视频 ${draft.videos} 个")
                     Text("已归属人物 ${draft.assigned} 个 · 尚未归属 ${draft.videos - draft.assigned} 个")
                     Text("含字幕 ${draft.subtitles} 个 · 海报记录 ${draft.posters} 条")
@@ -663,12 +706,40 @@ private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
         },
         confirmButton = {
             TextButton(enabled = !busy, onClick = {
-                if (draft == null) data.generatePeopleIndexNow() else confirming = true
-            }) { Text(if (draft == null) "立即生成预览" else "确认上传索引") }
+                if (draft == null) data.generatePeopleIndexNow() else if (conflict != null) { open = false; reviewOpen = true } else confirming = true
+            }) { Text(if (draft == null) "立即生成预览" else if (conflict != null) "审核人物冲突" else "确认上传索引") }
         },
         dismissButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
     )
-    if (confirming && draft != null) PikoDialog(
+    if (reviewOpen && mergeTarget == null && draft != null && conflict != null) PikoDialog(
+        onDismissRequest = { reviewOpen = false },
+        title = { Text("同名人物审核 · 剩余 ${draft.conflicts.size} 对") },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                ConflictMemberDetails("人物 A", conflict.first)
+                ConflictMemberDetails("人物 B", conflict.second)
+                Text("来源 ID：${if (conflict.sameSource) "有相同来源" else if (conflict.differentSources) "不同来源 ID，建议分开" else "资料不足"}")
+                Text("原名/别名重合：${conflict.sharedSpellings.joinToString("、").ifBlank { "无" }}")
+                Text("共同视频 ${conflict.sharedVideos} 个，历史归属重合 ${conflict.historicalOverlap} 个。共同视频本身不能证明是同一人。")
+                Text("只有确认同一人时才合并；将保留选中的人物 ID 和头像，汇总双方视频与来源。")
+                TextButton(enabled = !busy, onClick = { mergeTarget = conflict.first.id }) { Text("合并至人物 A") }
+                TextButton(enabled = !busy, onClick = { mergeTarget = conflict.second.id }) { Text("合并至人物 B") }
+            }
+        },
+        confirmButton = { TextButton(enabled = !busy, onClick = { data.reviewPeopleConflictNow(draft.id, conflict.id, null) }) { Text("确认是不同人物") } },
+        dismissButton = { TextButton(onClick = { reviewOpen = false }) { Text("稍后审核") } },
+    )
+    val target = mergeTarget
+    if (target != null && draft != null && conflict != null) PikoDialog(
+        onDismissRequest = { mergeTarget = null },
+        title = { Text("确认合并这两个人物？") },
+        text = { Text("仅修改本次索引预览。保留 ${if (target == conflict.first.id) "人物 A" else "人物 B"} 的 ID，并合并关联视频和来源；不会移动或删除网盘文件。") },
+        confirmButton = { PikoDialogConfirm(label = "确认合并", enabled = !busy, onClick = {
+            mergeTarget = null; data.reviewPeopleConflictNow(draft.id, conflict.id, target)
+        }) },
+        dismissButton = { TextButton(onClick = { mergeTarget = null }) { Text("取消") } },
+    )
+    if (confirming && draft != null && conflict == null) PikoDialog(
         onDismissRequest = { confirming = false },
         title = { Text("上传人物索引？") },
         text = { Text("将已生成的索引上传至 /_片库/people-时间-phone.json。旧索引保留；如目录或云端索引发生变化，将停止上传并要求重新生成。") },
@@ -678,6 +749,16 @@ private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
         },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
     )
+}
+
+@Composable
+private fun ConflictMemberDetails(label: String, member: PersonConflictMember) {
+    Text("$label：${member.name}", style = MaterialTheme.typography.titleSmall)
+    Text("索引 ID：${member.id}")
+    Text("原名/别名：${member.aliases.joinToString("、").ifBlank { "无" }}")
+    Text("来源：${member.sources.joinToString("、").ifBlank { "未确认" }}")
+    Text("视频 ${member.videos} 个，原索引 ${member.historicalVideos} 个")
+    member.examples.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
 }
 
 @Composable

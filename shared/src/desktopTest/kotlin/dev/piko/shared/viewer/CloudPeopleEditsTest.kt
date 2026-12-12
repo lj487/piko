@@ -75,4 +75,16 @@ class CloudPeopleEditsTest {
         val edit = PeopleEdit("edit010", 123, EditKind.NAME, person="p1",name="New",source="ios")
         assertEquals(edit, parseCloudEditFolder(folderName(edit)!!))
     }
+
+    @Test fun portraitCommandsReplayAcrossPlatformsAndUndo() {
+        val a = "A".repeat(40)
+        val b = "B".repeat(40)
+        val old = PeopleEdit("look001", 1, EditKind.LOOK, person="p1", video=a, source="ios")
+        val newer = PeopleEdit("look002", 2, EditKind.LOOK, person="p1", video=b, source="windows")
+        val first = project(base(), newer, old, newer)
+        assertEquals(b, result(first).person("p1")!!.avatarHash)
+        assertEquals(2, cloudCommands(first.toString()).size)
+        val undo = PeopleEdit("look003", 3, EditKind.UNDO, undo="look002", source="ios")
+        assertEquals(a, result(project(base(first.toString()), undo)).person("p1")!!.avatarHash)
+    }
 }

@@ -1,0 +1,31 @@
+name: Artwork contract
+on:
+  push:
+    branches: ['feature/unified-artwork-20261212', 'feature/unified-artwork-windows-20261212']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shared:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v5
+      - run: ./gradlew :shared:desktopTest --tests '*ArtworkPreflightTest*' --tests '*CloudPeopleEditsTest*' --tests '*PictureFallbackTest*' --tests '*ProcessingSyncTest*' :ui:compileKotlinDesktop --no-daemon --stacktrace
+  windows:
+    if: github.ref_name == 'feature/unified-artwork-windows-20261212'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: zulu
+      - uses: gradle/actions/setup-gradle@v5
+      - run: .\gradlew.bat :desktopApp:compileKotlinDesktop :desktopApp:desktopTest --tests '*ViewerParityEntryTest*' --stacktrace

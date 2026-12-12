@@ -144,6 +144,7 @@ class ViewOnlyGateTest {
     @Test
     fun `a move passes only for the permitted files and folder`() = runBlocking {
         val gate = ViewOnlyGate()
+        gate.writes = ViewerWrites.LIBRARY
         fun body(parent: String, vararg ids: String) =
             """{"ids":[${ids.joinToString(",") { "\"$it\"" }}],"to":{"parent_id":"$parent"}}"""
         assertFalse(gate.ask("POST", drive, movePath, body("pending", "a")))
@@ -169,6 +170,7 @@ class ViewOnlyGateTest {
     @Test
     fun `the permit ends when the move fails`() = runBlocking {
         val gate = ViewOnlyGate()
+        gate.writes = ViewerWrites.LIBRARY
         assertFailsWith<IllegalStateException> { gate.permittingMove(setOf("a"), "pending") { error("boom") } }
         assertFalse(gate.ask("POST", drive, movePath, """{"ids":["a"],"to":{"parent_id":"pending"}}"""))
     }
@@ -363,6 +365,7 @@ class ViewOnlyGateTest {
     @Test
     fun `deleting a video moves it and only its own subtitles`() = runBlocking {
         val cloud = Cloud(library)
+        cloud.gate.writes = ViewerWrites.LIBRARY
         val moved = cloud.client.moveToPendingDelete(cloud.gate, listOf("v1"))
         assertEquals("pending", moved.folderId)
         assertEquals(setOf("s1", "s3"), moved.companions.toSet())
@@ -378,10 +381,12 @@ class ViewOnlyGateTest {
     fun `a move that says no but has arrived counts as done`() = runBlocking {
         val already = """{"error":"file_move_or_copy_to_cur","error_code":9,"error_description":"already there"}"""
         val cloud = Cloud(library, refuse = { it.files = it.files.map { f -> if (f.id == "n1") f.copy(parentId = "pending") else f }; already })
+        cloud.gate.writes = ViewerWrites.LIBRARY
         cloud.client.moveSurely(cloud.gate, listOf("n1"), "pending", listOf(0L))
         cloud.client.close()
         // 没到就是没移成
         val stuck = Cloud(library, refuse = { already })
+        stuck.gate.writes = ViewerWrites.LIBRARY
         assertFailsWith<Exception> { stuck.client.moveSurely(stuck.gate, listOf("n1"), "pending", listOf(0L, 1L)) }
         stuck.client.close()
     }
@@ -389,6 +394,7 @@ class ViewOnlyGateTest {
     @Test
     fun `a move that was accepted is waited for outside the gate`() = runBlocking {
         val cloud = Cloud(library)
+        cloud.gate.writes = ViewerWrites.LIBRARY
         assertNull(cloud.client.sendMove(cloud.gate, listOf("n1", "v2"), "pending"))
         // 发出去就不占着放行口，也没留下口子
         assertFailsWith<ViewOnlyException> { cloud.client.batchMove(listOf("v1"), "pending") }
@@ -432,6 +438,7 @@ class ViewOnlyGateTest {
             for (body in listOf(folder(parent = "q"), folder(name = "QXZC"), offline(), """{"kind":"drive#folder","name":"QXZA"}""")) assertFalse(gate.ask("POST", drive, files, body), body)
             assertFalse(gate.ask("PATCH", drive, "$files/a", """{"name":"QXZA"}"""))
         }
+        gate.writes = ViewerWrites.LIBRARY
         gate.permittingRename("abc", "new.mp4") {
             assertTrue(gate.ask("PATCH", drive, "$files/abc", """{"name":"new.mp4"}"""))
             for ((path, body) in listOf("$files/abd" to """{"name":"new.mp4"}""", "$files/abc" to """{"name":"old.mp4"}""", "$files/abc" to """{"name":"new.mp4","trashed":true}""", "$files/trash:empty" to """{"name":"new.mp4"}""")) {
@@ -440,6 +447,7 @@ class ViewOnlyGateTest {
             assertFalse(gate.ask("POST", drive, "$files/abc", """{"name":"new.mp4"}"""))
             assertFalse(gate.ask("DELETE", drive, "$files/abc"))
         }
+        gate.writes = ViewerWrites.VIEW
         gate.permittingOffline("p", magnet) {
             assertTrue(gate.ask("POST", drive, files, offline()))
             for (body in listOf(offline(parent = "q"), offline(url = "https://evil.test/a"), offline(type = "UPLOAD_TYPE_RESUMABLE"), folder())) assertFalse(gate.ask("POST", drive, files, body), body)
@@ -450,6 +458,34 @@ class ViewOnlyGateTest {
         assertFailsWith<IllegalArgumentException> { gate.permittingNewFolder("p", "a/b") {} }
         for (id in listOf("", "trash:empty", "a/b", "a?b")) assertFailsWith<IllegalArgumentException>(id) { gate.permittingRename(id, "x") {} }
         Unit
+    }
+
+    @Test
+    fun protectedModeAllowsMetadataButNeverMovesOriginals() = runBlocking {
+        val gate = ViewOnlyGate()
+        val host = "upload-a10b.mypikpak.com"
+        val path = "/upload_tmp/object"
+        assertFailsWith<ViewOnlyException> { gate.permittingMove(setOf("v"), "pending") { error("moved") } }
+        assertFailsWith<ViewOnlyException> { gate.permittingRename("v", "new.mp4") { error("renamed") } }
+        assertFalse(gate.ask("POST", host, path))
+        gate.permittingIndexCoordination("lib", "people-publish-claim-claim001.json", 71, "H") {
+            for (verb in listOf("POST", "PUT")) assertTrue(gate.ask(verb, host, path, hasQuery = true))
+            assertFalse(gate.ask("DELETE", host, path))
+            assertFalse(gate.ask("PUT", host, path, protocol = "http"))
+            assertFalse(gate.ask("POST", "$host.example.org", path))
+            assertFalse(gate.ask("POST", host, "/drive/v1/files"))
+            assertFalse(gate.ask("POST", host, "/upload_tmp/../drive"))
+            assertFalse(gate.ask("POST", host, "/upload_tmp/%2e%2e/drive"))
+        }
+        gate.permittingUpload("heads", "p0123456789abcdef.jpg", 8000, "H") {
+            assertTrue(gate.ask("POST", host, path))
+        }
+        assertFalse(gate.ask("PUT", host, path))
+        gate.writes = ViewerWrites.LIBRARY
+        gate.permittingMove(setOf("v"), "pending") {
+            gate.writes = ViewerWrites.VIEW
+            assertFalse(gate.ask("POST", drive, movePath, """{"ids":["v"],"to":{"parent_id":"pending"}}"""))
+        }
     }
 
     @Test
@@ -597,6 +633,8 @@ class ViewOnlyGateTest {
         val expired = claim("claim003", "2026-12-12T00:00:00Z")
         assertEquals("claim001", activePublicationWinner(listOf(second, first, expired), now))
         val done = claim("claim001", "2026-12-12T01:01:00Z", "done")
+        assertEquals("claim001", activePublicationWinner(listOf(first, second, done.copy(phase = "PHASE_TYPE_PENDING")), now))
+        assertEquals("claim002", activePublicationWinner(listOf(first.copy(phase = "PHASE_TYPE_PENDING"), second), now))
         assertEquals("claim002", activePublicationWinner(listOf(first, second, expired, done), now))
     }
 

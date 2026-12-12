@@ -121,7 +121,7 @@ internal class ProcessingSync(private val context: WorkContext) {
             for (file in files) {
                 if (context.owner != owner) return@withLock false
                 val mark = recordName.matchEntire(file.name)?.groupValues?.get(1) ?: continue
-                if (file.isFolder || file.trashed) continue
+                if (file.isFolder || file.trashed || file.isPendingUpload) continue
                 if (file.sizeBytes !in 1..PROCESSING_MAX.toLong() || file.hash.uppercase() != mark) { invalid++; continue }
                 if (mark in ledger.value.received) continue
                 val text = context.shelf.read(file)

@@ -134,7 +134,7 @@ class DesktopPikoPlatform(
 
     // 只在 Windows 上：macOS 的拖动区挪不进内容，见 WindowFrame
     override val compactTitleBar: PlatformToggle? =
-        if (WinRTSupport.isWindows) StoredToggle(settings, "window.compactTitleBar", default = true) else null
+        if (WinRTSupport.isWindows) StoredToggle(settings, "window.compactTitleBar", default = false) else null
 
     override val replacePlayerWindow: PlatformToggle =
         StoredToggle(settings, "player.replaceWindow", default = false)

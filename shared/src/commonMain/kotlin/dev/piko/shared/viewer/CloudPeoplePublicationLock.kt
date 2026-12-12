@@ -47,7 +47,7 @@ internal suspend fun PikPakClient.uploadImmutableIndexRecord(
 }
 
 internal fun activePublicationWinner(rows: List<FileStat>, now: Long): String? {
-    val records = rows.filter { !it.trashed && !it.isFolder }.mapNotNull { row ->
+    val records = rows.filter { !it.trashed && !it.isFolder && !it.isPendingUpload }.mapNotNull { row ->
         val match = INDEX_COORDINATION_NAME.matchEntire(row.name) ?: return@mapNotNull null
         Triple(match.groupValues[1], match.groupValues[2], row)
     }

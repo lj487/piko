@@ -438,11 +438,11 @@ internal fun writesLabel(writes: ViewerWrites): String = when (writes) {
 
 private fun writesNote(writes: ViewerWrites): String = when (writes) {
     ViewerWrites.VIEW -> tr(
-        "查重、导入、海报头像、删除（移到 _待删除）照常做，每个改动都逐字核对；文件页不能改网盘",
-        "Duplicates, imports, pictures and delete (to _待删除) work, each change checked exactly; the Files page cannot change the drive",
-        "重複・取り込み・画像・削除（_待删除 へ移動）は動き、変更はすべて厳密に確認。ファイル画面では変更不可",
-        "중복·가져오기·이미지·삭제(_待删除 로 이동)는 동작하며 모든 변경을 정확히 확인. 파일 화면에서는 변경 불가",
-        "查重、匯入、海報頭像、刪除（移到 _待删除）照常做，每個改動都逐字核對；檔案頁不能改網盤",
+        "可更新片库索引、人物归类、封面和头像。不能改名、移动或删除原始资源。",
+        "Update library indexes, assignments, covers and portraits. Original files cannot be renamed, moved or deleted.",
+        "索引、人物の分類、カバー、顔写真を更新できます。元ファイルの名前変更・移動・削除はできません。",
+        "",
+        "可更新片庫索引、人物歸類、封面和頭像。不能重新命名、移動或刪除原始資源。",
     )
     ViewerWrites.LIBRARY -> tr(
         "看片版自己的功能做的时候不再逐字核对；文件页照样不能改，永久删除、清空回收站、分享照样拦",

@@ -45,6 +45,7 @@ import dev.piko.shared.i18n.tr
 import dev.piko.shared.viewer.LoadFailure
 import dev.piko.shared.viewer.LoadProblem
 import dev.piko.shared.viewer.VideoSort
+import dev.piko.shared.viewer.ViewerWrites
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.Watched
@@ -180,7 +181,7 @@ fun ViewerPersonScreen(
                 key = "remove",
             ),
         )
-        else -> listOfNotNull(star, select.takeIf { !all.isNullOrEmpty() }, portrait.takeIf { editable && data.canChangePortrait(index) }, edit.takeIf { editable }, computer.takeIf { person != null && !person.isDraft && person.folderId == null })
+        else -> listOfNotNull(star, select.takeIf { choices.writes != ViewerWrites.VIEW && !all.isNullOrEmpty() }, portrait.takeIf { editable && data.canChangePortrait(index) }, edit.takeIf { editable }, computer.takeIf { person != null && !person.isDraft && person.folderId == null })
     }
     val title = if (chosen != null) tr("已选 ${chosen.size} 个", "${chosen.size} selected", "${chosen.size} 件選択", "${chosen.size}개 선택", "已選 ${chosen.size} 個") else person?.name ?: personName
     PikoScaffold(topBar = { PikoTopBar(title = title, onBackClick = { if (chosen != null) picked = null else onBack() }, actions = bar) }) { padding ->
@@ -244,7 +245,7 @@ fun ViewerPersonScreen(
                     card,
                     progress = history.progressOf(file.id),
                     selected = chosen?.let { file.id in it },
-                    onLongClick = { if (chosen == null) editing = Editing.Video(file, person?.takeIf { editable }) },
+                    onLongClick = { if (chosen == null && (choices.writes != ViewerWrites.VIEW || index?.editable == true)) editing = Editing.Video(file, person?.takeIf { editable }) },
                 ) { if (chosen != null) picked = if (file.id in chosen) chosen - file.id else chosen + file.id else play(file) }
             }
         }

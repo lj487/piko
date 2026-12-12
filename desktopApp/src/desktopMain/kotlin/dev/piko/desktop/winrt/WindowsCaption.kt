@@ -272,6 +272,8 @@ internal class WindowsCaption(private val window: Window) {
                 // 系统改设置时向每个顶层窗口广播一次；开着几个窗口就收到几次，重读很便宜，不去重
                 WM_SETTINGCHANGE -> SystemReducedMotion.onSystemSettingChange()
                 WM_STYLECHANGED, WM_DPICHANGED -> refreshWindowMetrics()
+                // Skiko may create or replace its child after the first WM_SIZE.
+                WM_PARENTNOTIFY -> if (wParam.toInt() and 0xffff == WM_CREATE) hookChildren()
                 WM_ENTERSIZEMOVE -> isSizing = true
                 WM_EXITSIZEMOVE -> isSizing = false
                 WM_SIZE -> {
@@ -280,7 +282,7 @@ internal class WindowsCaption(private val window: Window) {
                         SIZE_RESTORED -> isMaximized = false
                     }
                     refreshWindowMetrics()
-                    if (originalChildProcs.isEmpty()) hookChildren()
+                    hookChildren()
                 }
                 WM_NCDESTROY -> {
                     touch?.close()
@@ -308,6 +310,7 @@ internal class WindowsCaption(private val window: Window) {
                 WM_NCDESTROY -> {
                     User32.setWindowLongPtr(hwnd, GWLP_WNDPROC, original)
                     originalChildProcs.remove(hwnd.address())
+                    if (canvas.address() == hwnd.address()) canvas = MemorySegment.NULL
                 }
             }
             return callWindowProc(original, hwnd, message, wParam, lParam)
@@ -405,12 +408,12 @@ internal class WindowsCaption(private val window: Window) {
     private fun hookChildren() {
         var child = User32.getWindow(frame, GW_CHILD)
         while (child != MemorySegment.NULL) {
+            if (canvas == MemorySegment.NULL) canvas = child
             if (!originalChildProcs.containsKey(child.address())) {
                 // 先登记再替换：替换后到来的第一条消息就要查得到原窗口过程
                 val original = User32.getWindowLongPtr(child, GWLP_WNDPROC)
                 originalChildProcs[child.address()] = original
                 User32.setWindowLongPtr(child, GWLP_WNDPROC, childProcStub)
-                if (canvas == MemorySegment.NULL) canvas = child
             }
             child = User32.getWindow(child, GW_HWNDNEXT)
         }
@@ -558,6 +561,8 @@ internal class WindowsCaption(private val window: Window) {
         const val WM_STYLECHANGED = 0x007D
         const val WM_NCDESTROY = 0x0082
         const val WM_NCCALCSIZE = 0x0083
+        const val WM_CREATE = 0x0001
+        const val WM_PARENTNOTIFY = 0x0210
         const val WM_NCHITTEST = 0x0084
         const val WM_NCACTIVATE = 0x0086
         const val WM_NCMOUSEMOVE = 0x00A0

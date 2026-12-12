@@ -36,12 +36,12 @@ object ViewerMode {
     @Volatile
     var data: ViewerData? = null
 
-    const val REFUSED = "只看模式：看片版不改网盘"
+    const val REFUSED = "只看模式：可更新片库，不能修改原始资源"
 }
 
 /** 看片版改网盘放开到哪一步。在「我的」里选，按账号存，一直保持到再改。 */
 enum class ViewerWrites {
-    /** 看片模式：看片版自己的功能（查重、导入、海报、删到待删除）也只放行一字不差的那一个请求，文件页不能改。 */
+    /** 只看模式保护原始文件；允许片库元数据及图片的受限写入。 */
     VIEW,
 
     /** 放开看片版的功能：它们在做的时候不逐字核对；文件页照样不能改，永久删除、清空回收站、分享照样拦。 */
@@ -93,6 +93,7 @@ class ViewOnlyGate {
     private val permit = MutableStateFlow<Permit?>(null)
 
     private suspend fun <T> permitting(what: String, allows: (Request) -> Boolean, differs: (Request) -> List<String>, block: suspend () -> T): T = turn.withLock {
+        if (writes == ViewerWrites.VIEW && what in RESOURCE_CHANGES) throw ViewOnlyException()
         permit.value = Permit(what, allows, differs)
         try {
             block()
@@ -227,10 +228,18 @@ class ViewOnlyGate {
             val json = request.json
             (request.drive(POST, FILES_PATH) && json != null && json["kind"].text() == "drive#file" && json["upload_type"].text() == "UPLOAD_TYPE_RESUMABLE" &&
                 json["parent_id"].text() == parentId && json["name"].text() == name && json["size"].text() == size.toString() && json["hash"].text() == hash) ||
-                ((request.method == POST || request.method == "PUT") && STORAGE_HOST.matches(request.host))
+                ((request.method == POST || request.method == "PUT") && request.isUploadTarget())
         }, { request ->
-            if (request.host !in DRIVE_HOSTS && !STORAGE_HOST.matches(request.host)) listOf("host") else request.where(POST, FILES_PATH) + request.fields(wanted, exact = false)
+            if (request.host !in DRIVE_HOSTS && !request.isUploadTarget()) listOf("host") else request.where(POST, FILES_PATH) + request.fields(wanted, exact = false)
         }, block)
+    }
+
+    private fun Request.isUploadTarget(): Boolean {
+        if (STORAGE_HOST.matches(host)) return true
+        // The resumable SDK also uses regional temporary object storage.
+        return TEMP_UPLOAD_HOST.matches(host) && path.startsWith("/upload_tmp/") &&
+            path.length > "/upload_tmp/".length && path.split('/').none { it == "." || it == ".." } &&
+            !path.contains("%2e", ignoreCase = true) && !path.contains("%2f", ignoreCase = true)
     }
 
     private fun Request.drive(method: String, path: String) = host in DRIVE_HOSTS && this.method == method && this.path == path
@@ -274,7 +283,8 @@ class ViewOnlyGate {
         val current = permit.value
         // 放开看片版的功能：它在做的时候不逐字核对，只拦删了回不来的和分享
         val stopTask = verb == "DELETE" && cleanPath == TASKS_PATH
-        if (current != null && current.what != OFFLINE_STOP && writes == ViewerWrites.LIBRARY && !stopTask && !lasting(cleanPath)) return true
+        if (current != null && current.what in RESOURCE_CHANGES && writes == ViewerWrites.VIEW) return false
+        if (current != null && current.what !in RESOURCE_CHANGES && current.what != OFFLINE_STOP && writes == ViewerWrites.LIBRARY && !stopTask && !lasting(cleanPath)) return true
         val request = Request(verb, cleanHost, cleanPath, hasQuery, body, query)
         val allowed = (!hasQuery || cleanHost !in DRIVE_HOSTS || (stopTask && current?.what == OFFLINE_STOP)) &&
             current?.allows?.invoke(request) == true
@@ -313,6 +323,7 @@ class ViewOnlyGate {
     private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     private companion object {
+        val RESOURCE_CHANGES = setOf("move", "rename")
         val WORK_ROOTS = setOf(IMPORT_ROOT.removePrefix("/"), LIBRARY_FOLDER, "按人物", "日本番号", "欧美片商", "其他", PENDING_DELETE_FOLDER)
         const val TAG = "ViewOnly"
         const val MAX_NOTES = 40
@@ -343,6 +354,7 @@ class ViewOnlyGate {
         const val MAX_PICTURE = 2_000_000L
 
         /** 收文件内容的那几台。 */
+        val TEMP_UPLOAD_HOST = Regex("""upload-[a-z0-9]{1,12}\.mypikpak\.(?:com|net)""")
         val STORAGE_HOST = Regex("vip-lixian-[0-9]{1,4}\\.mypikpak\\.(?:com|net)")
     }
 }

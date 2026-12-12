@@ -46,7 +46,7 @@ internal suspend fun PikPakClient.cloudPeopleCommands(library: String?, reposito
     val foldersOps = legacy.filter { it.isFolder }.mapNotNull { parseCloudEditFolder(it.name) }.filter { it.kind in cloudKinds }
     // A retry or migration may have the same command in both locations. Read every copy
     // and let combinedCloudCommands reject differing payloads for the same ID.
-    val filesOps = (root + legacy).filter { !it.isFolder && CLOUD_EDIT_FILE.matches(it.name) }.map { row ->
+    val filesOps = (root + legacy).filter { !it.isFolder && !it.isPendingUpload && CLOUD_EDIT_FILE.matches(it.name) }.map { row ->
         if (row.sizeBytes !in 1..CLOUD_EDIT_MAX)
             throw ImportProblem("人物改动文件重名或大小异常")
         check(repository.currentAccount == account)
@@ -71,7 +71,7 @@ internal suspend fun PikPakClient.cloudPeopleCommands(library: String?, reposito
             if (!Regex("p[0-9a-f]{16}").matches(op.person) || processedVideoKey(op.video) != op.video)
                 throw ImportProblem("头像修改参数无效")
             val names = setOf("${op.person}-${op.video.take(8).lowercase()}.jpg", "${op.person}.jpg")
-            val matches = images.filter { it.name in names && !it.isFolder && it.hash.equals(op.video, true) }
+            val matches = images.filter { it.name in names && !it.isFolder && !it.isPendingUpload && it.hash.equals(op.video, true) }
             val image = matches.singleOrNull() ?: throw ImportProblem("头像修改图片不存在或重名")
             if (image.sizeBytes !in 2_000L..2_000_000L) throw ImportProblem("头像图片大小异常")
             check(repository.currentAccount == account)

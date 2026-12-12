@@ -11,9 +11,12 @@ private val generationName = Regex("people-([0-9]{8}-[0-9]{6})(?:-phone)?\\.json
 internal fun peopleGeneration(name: String): String? =
     generationName.matchEntire(name)?.groupValues?.get(1)?.takeIf { stampMillis(it, TimeZone.UTC) != null }
 
+// Pending cloud rows have no readable body. They become eligible on the next listing.
+internal val FileStat.isPendingUpload: Boolean get() = phase == io.github.nihildigit.pikpak.TaskPhase.PENDING
+
 /** Identical primary generation and tie-break ordering to the existing Jasna reader. */
 internal fun selectPeopleGeneration(files: List<FileStat>): FileStat? =
-    files.asSequence().filter { !it.isFolder && !it.trashed && it.id.isNotBlank() && peopleGeneration(it.name) != null }
+    files.asSequence().filter { !it.isFolder && !it.trashed && !it.isPendingUpload && it.id.isNotBlank() && peopleGeneration(it.name) != null }
         .maxWithOrNull(compareBy<FileStat> { peopleGeneration(it.name).orEmpty() }
             .thenBy { it.modifiedTime.ifBlank { it.createdTime } }.thenBy { it.name }.thenBy { it.id })
 

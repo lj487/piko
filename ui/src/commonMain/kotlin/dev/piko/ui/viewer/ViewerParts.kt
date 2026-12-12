@@ -52,6 +52,7 @@ import dev.piko.ui.components.OverflowMenu
 import dev.piko.ui.components.PikoEmptyState
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.ToTopOnTap
+import dev.piko.ui.components.onSecondaryPress
 import dev.piko.ui.screens.drive.PosterCard
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.imageThumbnailUrlOf
@@ -113,7 +114,9 @@ internal fun Poster(
         onSelectToggle = { onClick() },
         onMoreClick = {},
         moreButton = false,
-        modifier = modifier,
+        modifier = if (onLongClick != null && selected == null) {
+            modifier.onSecondaryPress(enabled = true) { onLongClick() }
+        } else modifier,
         watchProgress = progress?.takeIf { it > 0f },
         coverOverlay = if (starred || badge != null) {
             {

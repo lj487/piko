@@ -9,6 +9,7 @@ class UnifiedPeopleIndexTest {
         fun file(name: String, id: String, changed: String = "") =
             FileStat(kind = "drive#file", id = id, name = name, size = "10", modifiedTime = changed)
         val rows = listOf(
+            file("people-20261212-030000.json", "pending").copy(phase = "PHASE_TYPE_PENDING"),
             file("people-20261399-010000.json", "invalid"),
             file("people-20261212-020000.json.tmp", "temp"),
             file("people-20261211-090000.json", "old", "2099"),

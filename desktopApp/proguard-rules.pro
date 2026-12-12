@@ -2,6 +2,12 @@
 # Compose 组件，混淆只再省几个百分点，却让崩溃栈难读、反射查找更易出错。
 -dontobfuscate
 
+# EnumMap obtains the JmDNS enum constants via Class.getEnumConstants().
+-keepclassmembers enum javax.jmdns.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
 # JNA 按接口方法名反射绑定 native 函数，结构体按字段名映射内存布局。
 # mediamp 用它调 kernel32 的 SetDllDirectoryW，mpv 绑定也走 JNA
 -keep class com.sun.jna.** { *; }

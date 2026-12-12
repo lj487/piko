@@ -42,6 +42,7 @@ import dev.piko.shared.viewer.EditKind
 import dev.piko.shared.viewer.PeopleEdit
 import dev.piko.shared.viewer.PeopleIndex
 import dev.piko.shared.viewer.Person
+import dev.piko.shared.viewer.ViewerWrites
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.arrangePeople
 import dev.piko.shared.viewer.cleanPersonName
@@ -114,6 +115,7 @@ internal fun EditPanels(
     onRemoving: () -> Unit = {},
 ) {
     val services = LocalPikoServices.current
+    val canMoveFiles = data.settings.flow.collectAsStateWithLifecycle().value.writes != ViewerWrites.VIEW
     val close = { onChange(null) }
     fun send(kind: EditKind, person: String = "", into: String = "", name: String = "", video: String = "", undo: String = "") {
         data.change(kind, person, into, name, video, undo) { problem -> services.postAppNotice(problem ?: sentNotice()) }
@@ -133,9 +135,9 @@ internal fun EditPanels(
                 SheetAction(Icons.AutoMirrored.Outlined.MergeType, tr("并到另一个人", "Merge into someone else", "別の人物に統合", "다른 인물에 합치기", "併到另一個人"), { onChange(Editing.Join(editing.person)) }),
             ) + listOfNotNull(
                 portraitAction { onChange(Editing.Portrait(editing.person)) }.takeIf { data.canChangePortrait(index) },
-            ) + listOf(
+            ) + listOfNotNull(
                 SheetAction(Icons.Outlined.History, tr("改动记录", "Change log", "変更履歴", "변경 기록", "改動記錄"), { onChange(Editing.Log) }),
-                SheetAction(Icons.Outlined.PersonOff, tr("删除人物…", "Delete person…", "人物を削除…", "인물 삭제…", "刪除人物…"), { onChange(Editing.DropPerson(editing.person)) }, destructive = true),
+                SheetAction(Icons.Outlined.PersonOff, tr("删除人物…", "Delete person…", "人物を削除…", "인물 삭제…", "刪除人物…"), { onChange(Editing.DropPerson(editing.person)) }, destructive = true).takeIf { canMoveFiles || index.can(EditKind.HIDE) },
             ),
             onDismiss = close,
         )
@@ -149,7 +151,7 @@ internal fun EditPanels(
                 }
                 // 只移只有这个人的视频，合演的留给别人
                 val own = editing.person.videoIds.size - index.sharedVideos(editing.person).size
-                add(
+                if (canMoveFiles) add(
                     SheetAction(
                         Icons.Outlined.DeleteSweep,
                         tr("连独有的视频移到待删除（$own 个）", "Also move videos only they are in to _待删除 ($own)", "本人だけの動画も _待删除 に移動（$own 件）", "본인만 나오는 동영상도 _待删除로 이동(${own}개)", "連獨有的影片移到待刪除（$own 個）"),
@@ -296,7 +298,7 @@ internal fun EditPanels(
                         send(EditKind.TAKE, person = from.id, video = editing.file.id)
                     }))
                 }
-                add(SheetAction(Icons.Outlined.Delete, tr("移到待删除…", "Move to _待删除…", "_待删除 に移動…", "_待删除로 이동…", "移到待刪除…"), { onChange(Editing.Remove(listOf(editing.file))) }, destructive = true))
+                if (canMoveFiles) add(SheetAction(Icons.Outlined.Delete, tr("移到待删除…", "Move to _待删除…", "_待删除 に移動…", "_待删除로 이동…", "移到待刪除…"), { onChange(Editing.Remove(listOf(editing.file))) }, destructive = true))
             },
             onDismiss = close,
         )

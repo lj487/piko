@@ -3,7 +3,7 @@ name: Windows Jasna upload recovery
 # its update channel remain unchanged. Build on PR; publish only from main.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, migration/upstream-stage3-cache]
     paths:
       - '.github/workflows/windows-jasna-upload-recovery.yml'
       - 'desktopApp/src/desktopMain/kotlin/dev/piko/desktop/JasnaUploadBridge.kt'
@@ -13,6 +13,9 @@ on:
       - '.github/scripts/verify-jasna-bridge-package.ps1'
       - 'desktopApp/src/desktopTest/kotlin/dev/piko/desktop/JasnaUploadBridgeTest.kt'
       - 'shared/src/commonMain/kotlin/dev/piko/shared/upload/**'
+      - 'shared/src/commonMain/kotlin/dev/piko/shared/download/**'
+      - 'shared/src/commonMain/kotlin/dev/piko/shared/data/**'
+      - 'shared/src/commonMain/kotlin/dev/piko/shared/media/cache/**'
   push:
     branches: [main]
     paths:

@@ -1,0 +1,28 @@
+name: Migration IPA verification
+
+# Build an unsigned IPA for the staged migration PR only. Do not publish, sign, or use production credentials.
+on:
+  pull_request:
+    branches: [migration/upstream-stage3-cache]
+    paths:
+      - '.github/workflows/migration-ipa.yml'
+      - '.github/workflows/ios-ipa.yml'
+      - 'iosApp/**'
+      - 'shared/**'
+      - 'ui/**'
+      - 'ui-core/**'
+      - 'ui-*/**'
+      - 'gradle/**'
+      - 'settings.gradle.kts'
+permissions:
+  contents: read
+concurrency:
+  group: migration-ipa-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  ipa:
+    uses: ./.github/workflows/ios-ipa.yml
+    with:
+      version: '1.2.0'
+      version-code: '12000'
+      artifact-name: migration-ios-arm64.ipa

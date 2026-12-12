@@ -99,14 +99,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
 
       - name: Run iOS simulator tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          chmod +x gradlew
-          ./gradlew :shared:iosSimulatorArm64Test :ui-core:iosSimulatorArm64Test :ui:iosSimulatorArm64Test \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-            -Dkotlin.daemon.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=768m" \
-            --max-workers=1 --no-configuration-cache --build-cache --no-daemon --console=plain --stacktrace
+        uses: ./.github/actions/run-gradle
+        with:
+          command: |
+            chmod +x gradlew
+            ./gradlew :shared:iosSimulatorArm64Test :ui-core:iosSimulatorArm64Test :ui:iosSimulatorArm64Test \
+              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+              -Dkotlin.daemon.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=768m" \
+              --max-workers=1 --no-configuration-cache --build-cache --no-daemon --console=plain --stacktrace
 
       - name: Build iOS 15 host
         shell: bash

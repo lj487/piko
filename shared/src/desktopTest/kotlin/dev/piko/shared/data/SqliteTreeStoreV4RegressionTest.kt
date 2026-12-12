@@ -194,8 +194,23 @@ class SqliteTreeStoreV4RegressionTest {
             assertNotNull(index.file("st1"))
             assertNotNull(index.file("st2"))
             assertEquals(1200L, index.folderUsage("")?.bytes)
+            assertEquals("ok", db.scalarString("PRAGMA quick_check"))
         } finally {
             index.close()
+        }
+
+        // Reopen the upgraded database to verify schema and committed index survive process restart.
+        val reopenedDb = factory.open(account)
+        val reopened = DriveTreeIndex(database = reopenedDb, ownerAccount = account)
+        try {
+            assertEquals("4", reopenedDb.scalarString("SELECT value FROM tree_meta WHERE key='schema_migration'"))
+            assertEquals("ok", reopenedDb.scalarString("PRAGMA integrity_check"))
+            assertTrue(reopened.isComplete)
+            assertNotNull(reopened.file("st1"))
+            assertNotNull(reopened.file("st2"))
+            assertEquals(1200L, reopened.folderUsage("")?.bytes)
+        } finally {
+            reopened.close()
         }
     }
 

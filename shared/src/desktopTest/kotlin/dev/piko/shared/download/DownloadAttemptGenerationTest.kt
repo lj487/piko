@@ -1,6 +1,7 @@
 package dev.piko.shared.download
 
 import dev.piko.download.DownloadStatus
+import dev.piko.download.DownloadControl
 import dev.piko.shared.media.PikoMediaRepository
 import dev.piko.shared.media.cache.PersistentFileStore
 import dev.piko.shared.media.cache.PikoFileCachePool
@@ -198,4 +199,62 @@ class DownloadAttemptGenerationTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun pressurePauseRecoveryPreservesManualOwnershipAndDoesNotStartDuringCooldown() = smoke { scope ->
+        val payload = ByteArray(blockSize * 2) { ((it * 3 + 1) % 251).toByte() }
+        val cooldown = AtomicBoolean(true)
+        val cdnCalls = AtomicInteger(0)
+        val cloud = FakePikPakCloud(
+            origin = payload,
+            beforeCdnRange = { cdnCalls.incrementAndGet() },
+        )
+        val root = Files.createTempDirectory("piko-pressure-attempt").toFile()
+        try {
+            val policy = object : DownloadPressurePolicy {
+                override val automaticBridgeRecovery = true
+                override fun holdReason(account: String): String? = if (cooldown.get()) "server_unavailable" else null
+                override fun recordFailure(account: String, code: String?): String? = holdReason(account)
+            }
+            val coordinator = PikoDownloadCoordinator(
+                clientProvider = cloud.provider,
+                preferences = MemoryPreferences(),
+                storage = DirectoryStorage(root),
+                scope = scope,
+                pressurePolicy = policy,
+            )
+            coordinator.enqueueFiles(
+                listOf(
+                    FileStat(id = "recover", name = "recover.mkv", size = payload.size.toString(), hash = "GCIDRECOVER"),
+                    FileStat(id = "manual", name = "manual.mkv", size = payload.size.toString(), hash = "GCIDMANUAL"),
+                ),
+            )
+            awaitUntil("both tasks pressure paused") {
+                listOf("recover", "manual").all { id ->
+                    coordinator.tasks.value[id]?.let {
+                        it.status == DownloadStatus.PAUSED &&
+                            it.controlSource == "server_unavailable" && it.pressureResumeBridge == true
+                    } == true
+                }
+            }
+            assertEquals(0, cdnCalls.get())
+            assertFalse(coordinator.startBridgeRecoveryDownload("recover"), "cooldown must block recovery")
+            coordinator.pauseDownload("manual")
+            assertEquals(DownloadControl.USER, coordinator.tasks.value["manual"]?.controlSource)
+            assertFalse(coordinator.startBridgeRecoveryDownload("manual"))
+            cooldown.set(false)
+            assertTrue(coordinator.startBridgeRecoveryDownload("recover"))
+            assertFalse(coordinator.startBridgeRecoveryDownload("manual"))
+            awaitUntil("bridge-owned task finishes", 15_000) {
+                coordinator.tasks.value["recover"]?.status == DownloadStatus.COMPLETED
+            }
+            assertContentEquals(payload, root.resolve("recover.mkv").readBytes())
+            assertEquals(DownloadStatus.PAUSED, coordinator.tasks.value["manual"]?.status)
+            assertEquals(DownloadControl.USER, coordinator.tasks.value["manual"]?.controlSource)
+            assertFalse(root.resolve("manual.mkv").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
 }

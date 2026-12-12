@@ -162,3 +162,6 @@
 # Keep the Windows Jasna bridge entry points, generated coroutine classes and serializers.
 -keep class dev.piko.desktop.JasnaDownloadBridge** { *; }
 -keep class dev.piko.desktop.JasnaUploadBridge** { *; }
+
+# FFM captureCallState uses VarHandle for errno.
+-dontwarn java.lang.invoke.VarHandle

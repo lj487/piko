@@ -1,11 +1,13 @@
 package dev.piko.desktop
 
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.media.cache.FileCloneOutcome
 import java.awt.Desktop
 import java.awt.Taskbar
 import java.awt.Window
 import java.awt.desktop.AppReopenedListener
 import java.io.File
+import java.io.IOException
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
@@ -17,6 +19,8 @@ import java.lang.invoke.MethodHandle
 import java.lang.invoke.VarHandle
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.RootPaneContainer
 
 internal val isMacOs: Boolean = System.getProperty("os.name").startsWith("Mac")
@@ -104,12 +108,27 @@ internal object MacOs {
     }
 
     private const val CLONE_NOFOLLOW = 1
+    private const val MACOS_EXDEV = 18
+    private const val MACOS_EINVAL = 22
     private const val MACOS_ENOTSUP = 45
+    private const val MACOS_EOPNOTSUPP = 102
 
-    // Dock 进度通过 AWT Taskbar 同步派发至 AppKit 主线程，放到后台单线程执行以防阻塞或死锁 Swing EDT。
+    internal fun mapCloneErrno(rc: Int): FileCloneOutcome = when (rc) {
+        0 -> FileCloneOutcome.Cloned
+        MACOS_EXDEV, MACOS_ENOTSUP, MACOS_EOPNOTSUPP, MACOS_EINVAL -> FileCloneOutcome.Unsupported
+        else -> throw IOException("APFS clonefile failed (errno=$rc)")
+    }
+
+    private const val DOCK_UNSET = Int.MIN_VALUE
+
+    // Dock 进度通过 AWT Taskbar 同步派发至 AppKit 主线程，放到后台单线程合并最新进度执行以防队列堆积或阻塞 Swing EDT。
     private val dockProgressExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Piko-MacDock").apply { isDaemon = true }
     }
+    private val pendingDockPercent = AtomicInteger(DOCK_UNSET)
+    private val dockUpdateScheduled = AtomicBoolean(false)
+    @Volatile
+    private var lastAppliedDockPercent = DOCK_UNSET
 
     private val capturedStateLayout: StructLayout by lazy { Linker.Option.captureStateLayout() }
     private val errnoHandle: VarHandle by lazy {
@@ -156,12 +175,33 @@ internal object MacOs {
     /** Dock 图标上的进度条。[percent] 为 null 时隐藏；Dock 没有不确定进度的样式。 */
     fun setDockProgress(percent: Int?) {
         if (!isMacOs) return
+        val target = percent?.coerceIn(0, 100) ?: -1
+        pendingDockPercent.set(target)
+        scheduleDockDrain()
+    }
+
+    private fun scheduleDockDrain() {
+        if (!dockUpdateScheduled.compareAndSet(false, true)) return
         dockProgressExecutor.execute {
-            runCatching {
-                if (!Taskbar.isTaskbarSupported()) return@execute
-                val taskbar = Taskbar.getTaskbar()
-                if (!taskbar.isSupported(Taskbar.Feature.PROGRESS_VALUE)) return@execute
-                taskbar.setProgressValue(percent ?: -1)
+            try {
+                while (true) {
+                    val next = pendingDockPercent.getAndSet(DOCK_UNSET)
+                    if (next == DOCK_UNSET) break
+                    if (next == lastAppliedDockPercent) continue
+                    lastAppliedDockPercent = next
+                    runCatching {
+                        if (!Taskbar.isTaskbarSupported()) return@runCatching
+                        val taskbar = Taskbar.getTaskbar()
+                        if (!taskbar.isSupported(Taskbar.Feature.PROGRESS_VALUE)) return@runCatching
+                        taskbar.setProgressValue(next)
+                    }
+                }
+            } finally {
+                dockUpdateScheduled.set(false)
+                val raced = pendingDockPercent.get()
+                if (raced != DOCK_UNSET && raced != lastAppliedDockPercent) {
+                    scheduleDockDrain()
+                }
             }
         }
     }

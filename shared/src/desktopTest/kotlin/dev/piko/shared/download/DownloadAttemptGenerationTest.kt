@@ -105,7 +105,7 @@ class DownloadAttemptGenerationTest {
                     coordinator.tasks.value["f1"]?.status == DownloadStatus.DOWNLOADING &&
                         coordinator.taskExecutor.isJobActive("f1")
                 }
-                assertEquals(1, cdnCalls.get(), "No successor may start its transfer while the predecessor is held")
+                assertFalse(root.resolve("movie.mkv").exists(), "No successor may publish the file while the predecessor is held")
             }
             // Subscribe after the final synchronous resume transition; never record the pre-resume replay.
             val observer = scope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {

@@ -188,7 +188,7 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         val library = root.singleOrNull()?.id ?: return PhoneIndexBase(null, null, null, null)
         val files = drive.listFiles(library)
         val newest = selectPeopleGeneration(files) ?: return PhoneIndexBase(library, null, null, null)
-        if (files.count { !it.trashed && !it.isFolder && it.name == newest.name } != 1 || newest.sizeBytes !in 1..PHONE_INDEX_MAX)
+        if (newest.sizeBytes !in 1..PHONE_INDEX_MAX)
             throw dev.piko.shared.viewer.imports.ImportProblem("最新云端索引重名或大小异常，禁止覆盖")
         val repository = context.repository()
         if (repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
@@ -205,18 +205,19 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         requireCurrentIndexDraft(draft, owner, base, catalogDigest)
         if (draft.preview.unchanged) return@withLock "内容未变化，沿用云端索引"
         val drive = context.drive().takeIf { it.account == owner } ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
-        val cloud = PikPakImportCloud(drive, context.gate())
-        val library = base.folder ?: ImportFolders(cloud).ensure("/$LIBRARY_FOLDER")
-        val lock = CloudPeoplePublicationLock(drive, context.gate(), library, context.now) { context.owner == owner && context.repository().currentAccount == owner }
+        val library = base.folder ?: throw dev.piko.shared.viewer.imports.ImportProblem("请先准备唯一的网盘 /$LIBRARY_FOLDER 目录")
+        val lock = CloudPeoplePublicationLock(drive, context.gate(), context.repository(), library, context.now) { context.owner == owner && context.repository().currentAccount == owner }
         try {
         lock.acquire()
-        // Recheck after obtaining the exclusive publication claim.
+        // Recheck after winning the upload-only publication election.
         val checked = readBase(owner)
         if (checked.folder != library || checked.file != base.file || checked.name != base.name || checked.raw != base.raw)
             throw CloudIndexConflict("云端索引已更新，请重新生成")
         val last = saved.value
         val prior = base.name?.removePrefix("people-")?.removeSuffix(PHONE_INDEX_SUFFIX)?.removeSuffix(".json")?.let { stampMillis(it) } ?: 0L
         var millis = maxOf(context.now(), last.at + 1_000, prior + 1_000, (base.index?.updated?.let { stampMillis(it) } ?: 0L) + 1_000)
+        // Jasna accepts second-resolution names only. Spread simultaneous writers over seconds.
+        millis += kotlin.random.Random.nextLong(0L, 8L) * 1_000L
         val names = drive.listFiles(library).filter { !it.trashed }.mapTo(HashSet()) { it.name }
         var stamp = stampOf(millis)
         while ("people-$stamp$PHONE_INDEX_SUFFIX" in names) {
@@ -240,10 +241,16 @@ internal class PhoneIndexWriter(private val context: WorkContext) {
         if (readBase(owner).signature != checked.signature) throw CloudIndexConflict("云端索引已更新，请重新合并")
         lock.assertHeld()
         val hash = gcidOf(bytes)
-        val id = context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }
+        val id = try {
+            context.gate().permittingIndex(library, name, bytes.size.toLong(), hash) { repository.uploadBytes(library, name, bytes).getOrThrow() }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            if (readBase(owner).signature != checked.signature) throw CloudIndexConflict("其他端已发布，重新合并")
+            throw e
+        }
         if (context.owner != owner || repository.currentAccount != owner) throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
         val listed = drive.listFiles(library).filter { !it.trashed && it.name == name }
-        if (listed.singleOrNull()?.id != id) throw dev.piko.shared.viewer.imports.ImportProblem("上传后文件名或 ID 核验失败，旧索引已保留")
+        if (listed.none { it.id == id && !it.isFolder }) throw CloudIndexConflict("上传后索引尚不可见，重新合并")
         val actual = repository.readBytes(id).getOrThrow()
         if (!actual.contentEquals(bytes)) throw dev.piko.shared.viewer.imports.ImportProblem("上传后内容核验失败，旧索引已保留，请重新扫描")
         saved.changeForDurably(owner) { state ->

@@ -234,64 +234,21 @@ private fun List<Person>.without(video: String, person: String): List<Person> = 
     if (it.id == person && video in it.videoIds) it.changed(videoIds = it.videoIds - video).takeIf { left -> left.videoIds.isNotEmpty() } else it
 }
 
-/**
- * 在 [CHANGES_FOLDER] 里建一个空文件夹，名字就是改动。文件夹不在、有重名都拒绝，什么也不建。
- * 闸门只在这一刻放行“在这个文件夹里建这个名字的文件夹”。
- */
+/** Upload-only edits: all new commands live directly in the existing library folder.
+ * Legacy e1 folders and earlier edit JSON files remain readable. No directory creation,
+ * rename, move or trash is needed to submit an operation. */
 suspend fun PikPakClient.sendEdit(gate: ViewOnlyGate, edit: PeopleEdit, repository: PikoDriveRepository? = null) {
+    val repo = repository ?: throw ViewOnlyException("人物修改需要上传接口")
     val outgoing = edit.copy(source = edit.source.ifEmpty { peopleIndexSource() })
-    val name = folderName(outgoing)
-    if (name == null && (outgoing.kind !in cloudKinds || repository == null)) throw ViewOnlyException("没有改：名字太长")
-    suspend fun ensure(parent: String, wanted: String): String {
-        val found = listFiles(parent).filter { !it.trashed && it.name == wanted }
-        if (found.isEmpty()) {
-            gate.permittingNewFolder(parent, wanted) {
-                try { createFolder(parent, wanted) }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) {
-                    if (listFiles(parent).none { !it.trashed && it.isFolder && it.name == wanted }) throw e
-                }
-            }
-        }
-        return listFiles(parent).singleOrNull { !it.trashed && it.isFolder && it.name == wanted }?.id
-            ?: throw ViewOnlyException("网盘改动目录重名或类型冲突")
-    }
-    val library = ensure("", LIBRARY_FOLDER)
-    val changes = ensure(library, CHANGES_FOLDER)
-    if (name == null) {
-        val repo = checkNotNull(repository)
-        check(repo.currentAccount == account)
-        val fileName = "edit-${outgoing.id}.json"
-        val bytes = editJson(outgoing).toString().encodeToByteArray()
-        val hash = gcidOf(bytes)
-        suspend fun verify(): Boolean {
-            val found = listFiles(changes).filter { !it.trashed && it.name == fileName }
-            if (found.isEmpty()) return false
-            val row = found.singleOrNull()?.takeUnless { it.isFolder }
-                ?: throw ViewOnlyException("人物改动文件重名")
-            check(repo.currentAccount == account)
-            if (row.sizeBytes != bytes.size.toLong() || !repo.readBytes(row.id).getOrThrow().contentEquals(bytes))
-                throw ViewOnlyException("人物改动编号冲突")
-            return true
-        }
-        if (verify()) return
-        try {
-            gate.permittingEditCommand(changes, fileName, bytes.size.toLong(), hash) {
-                repo.uploadBytes(changes, fileName, bytes).getOrThrow()
-            }
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { if (!verify()) throw e }
-        if (!verify()) throw ViewOnlyException("人物改动上传后核验失败")
-        return
-    }
-    if (listFiles(changes).any { !it.trashed && it.isFolder && it.name == name }) return
-    gate.permittingFolder(changes, name) {
-        try { createFolder(changes, name) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) {
-            if (listFiles(changes).none { !it.trashed && it.isFolder && it.name == name }) throw e
-        }
-    }
+    val roots = listFiles("").filter { !it.trashed && it.name == LIBRARY_FOLDER }
+    val library = roots.singleOrNull()?.takeIf { it.isFolder }?.id
+        ?: throw ViewOnlyException("请先准备唯一的网盘 /$LIBRARY_FOLDER 目录")
+    check(repo.currentAccount == account)
+    val fileName = "edit-${outgoing.id}.json"
+    val bytes = editJson(outgoing).toString().encodeToByteArray()
+    if (!CLOUD_EDIT_FILE.matches(fileName) || bytes.size.toLong() !in 1..CLOUD_EDIT_MAX)
+        throw ViewOnlyException("人物改动编号或大小异常")
+    uploadImmutableIndexRecord(gate, repo, library, fileName, bytes, editCommand = true)
 }
 
 /** 发出去、电脑还没读到的改动。存在应用私有目录，按账号分开。 */

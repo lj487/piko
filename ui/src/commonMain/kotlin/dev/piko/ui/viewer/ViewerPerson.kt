@@ -113,7 +113,10 @@ fun ViewerPersonScreen(
     }
     val index = state.index
     // 刚归到别人那里、拿掉的马上不列，不等网盘
-    val all = videos?.filter { person == null || person.folderId != null || it.id in person.videoIds }
+    val membership = remember(person) { person?.takeIf { it.folderId == null }?.videoIds?.toHashSet() }
+    val all = remember(videos, membership) {
+        if (membership == null) videos else videos?.filter { it.id in membership }
+    }
     val retry: () -> Unit = { if (!checking) attempt++ }
     val refresh = iconBarItem(
         icon = Icons.Outlined.CloudDownload,

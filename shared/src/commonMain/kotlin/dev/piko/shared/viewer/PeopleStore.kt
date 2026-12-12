@@ -127,17 +127,51 @@ class PeopleStore(
         }
     }
 
+    /** Restore once before background services start. A cache hit never advances checkedAt. */
+    internal suspend fun preload(account: String, edits: List<PeopleEdit>, hidden: Set<String>) {
+        if (this.account == account) return
+        loading.withLock {
+            turn.withLock {
+                if (this.account != account) {
+                    pending = edits
+                    gone = hidden
+                    restore(account)
+                }
+            }
+        }
+    }
+
+    /** Called with both loading and turn held. Never expose the preceding account during IO. */
+    private suspend fun restore(owner: String) {
+        account = null
+        states.value = PeopleState()
+        covers.value = emptyMap()
+        coversFor = null
+        checkedVideos.clear()
+        grow = { it }
+        displayOnly = { it }
+        val local = try {
+            cached(owner)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PikoLog.w("ViewerPeople", "Local index unavailable: ${e::class.simpleName}")
+            null
+        }
+        account = owner
+        if (local != null) states.value = local
+        try {
+            covers.value = cache.read(coversKey(owner))?.let(::parseCovers).orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PikoLog.w("ViewerPeople", "Local cover cache unavailable: ${e::class.simpleName}")
+        }
+    }
+
     /** 换账号、先给手机上存着的；刚核对过不用再去的为 null。 */
     private suspend fun begin(account: String, force: Boolean): PeopleState? = turn.withLock {
-        if (account != this.account) {
-            this.account = account
-            grow = { it }
-            displayOnly = { it }
-            states.value = cached(account) ?: PeopleState()
-            covers.value = cache.read(coversKey(account))?.let(::parseCovers).orEmpty()
-            coversFor = null
-            checkedVideos.clear()
-        }
+        if (account != this.account) restore(account)
         val known = states.value
         if (!force && known.problem?.retryIndexRead != true && known.index != null &&
             known.checkedAt > 0 && now() - known.checkedAt in 0 until FRESH
@@ -152,8 +186,9 @@ class PeopleStore(
         val owner = account ?: return
         if (coversFor === index || index.fromFolders) return
         // 索引里写着指纹的，封面地址直接拼得出来，不用问
-        val wanted = index.people.filter { it.avatarHash.isBlank() && it.videoIds.first().let { id -> index.posters[id] == null && index.files[id] == null } }
-            .map { it.videoIds.first() }.distinct()
+        val wanted = index.people.asSequence().filter { it.avatarHash.isBlank() }
+            .mapNotNull { it.videoIds.firstOrNull() }
+            .filter { it !in index.posters && it !in index.files }.distinct().toList()
         val known = covers.value
         val missing = wanted.filter { it !in known }
         try {

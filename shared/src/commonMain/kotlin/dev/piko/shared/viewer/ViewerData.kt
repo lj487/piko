@@ -75,6 +75,8 @@ class ViewerData(
     val notices: ViewerNotices? = null,
     /** 入口能不能后台保活。 */
     val canKeepAlive: Boolean = false,
+    /** Restore cached people before opening the task book and viewer workers. */
+    private val preloadPeople: Boolean = false,
 ) {
     /** 现在连着 Wi‑Fi。 */
     val onWifi: Boolean get() = tools?.onWifi == true
@@ -169,14 +171,18 @@ class ViewerData(
     /** 换了账号，或应用刚打开。 */
     suspend fun open(account: String) = opening.withLock {
         if (scan.flow.value.account != account) libraryQuery.value = ""
-        tasks.open(account)
         settings.open(account)
-        scan.open(account)
-        history.open(account)
         edits.open(account)
         gone.open(account)
+        if (preloadPeople) {
+            if (client()?.account != account) return@withLock
+            people.preload(account, edits.pending.value, hidden())
+        }
         people.edited(edits.pending.value)
         people.dropped(hidden())
+        history.open(account)
+        scan.open(account)
+        tasks.open(account)
         work?.let {
             it.tasks = tasks
             it.organization.tasks = tasks

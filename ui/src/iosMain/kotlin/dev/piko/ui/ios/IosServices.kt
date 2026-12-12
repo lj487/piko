@@ -134,6 +134,7 @@ fun createIosServices(
         scripts = dev.piko.shared.viewer.plugins.JscScriptEngine,
         notices = IosViewerNotices,
         canKeepAlive = true,
+        preloadPeople = true,
     )
     ViewerMode.data = viewer
     appScope.launch {

@@ -12,11 +12,11 @@ on:
       version:
         description: 版本号（MAJOR.MINOR.PATCH）
         type: string
-        default: '9.9.9'
+        default: '2.0.0'
       version-code:
         description: 构建号（CFBundleVersion）
         type: string
-        default: '9009009'
+        default: '2000000'
       configuration:
         description: 构建配置
         type: choice
@@ -227,8 +227,8 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     env:
-      VERSION: ${{ inputs.version || '9.9.9' }}
-      VERSION_CODE: ${{ inputs.version-code || '9009009' }}
+      VERSION: ${{ inputs.version || '2.0.0' }}
+      VERSION_CODE: ${{ inputs.version-code || '2000000' }}
       CONFIGURATION_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.configuration || 'Release' }}
       EXPORT_METHOD: ${{ github.event_name == 'workflow_dispatch' && inputs.export-method || 'ad-hoc' }}
       PIKO_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -471,8 +471,8 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.artifact-name || format('piko-ios-arm64-{0}.ipa', inputs.version || '9.9.9') }}
-          path: dist/piko-ios-arm64-${{ inputs.version || '9.9.9' }}.ipa
+          name: ${{ inputs.artifact-name || format('piko-ios-arm64-{0}.ipa', inputs.version || '2.0.0') }}
+          path: dist/piko-ios-arm64-${{ inputs.version || '2.0.0' }}.ipa
           archive: false
           if-no-files-found: error
           retention-days: 7

@@ -299,10 +299,10 @@ val desktopPackageName = providers.gradleProperty("pikoDesktopPackageName").getO
 // 写进 HKCU 的名字（通知的 AUMID、打开方式的 ProgID、Capabilities）由它派生，见 ShellIdentity。测试包用包名，
 // 本机跑安装冒烟时不改、不删装着的 Piko 的登记；正式包不传，名字与发过的版本相同
 val shellId = desktopPackageName
-// 不传版本的是本地或非 tag 构建。默认值取 1.0.0 而不是 0.x：macOS 的 CFBundleVersion 首位必须大于 0，
+// 不传版本的是本地或非 tag 构建。默认值取 2.0.0 而不是 0.x：macOS 的 CFBundleVersion 首位必须大于 0，
 // jpackage 直接拒绝。它与正式版可能同号，所以是不是发布构建另由 piko.release-build 标明，见 DesktopAppUpdater
 val releaseVersion = providers.gradleProperty("pikoDesktopVersion").map { it.trim() }.filter { it.isNotEmpty() }
-val desktopPackageVersion = releaseVersion.getOrElse("1.0.0")
+val desktopPackageVersion = releaseVersion.getOrElse("2.0.0")
 
 // X11 窗口的 WM_CLASS 由 AWT 按主类名生成（dev-piko-desktop-MainKt），桌面环境拿它对 .desktop 文件，
 // 对不上时 Dock 与任务栏认不出 Piko，显示成一个没有图标的 java 窗口。它没有公开的设置方法，
@@ -335,7 +335,7 @@ compose.desktop {
         if (providers.gradleProperty("pikoJasnaStandalone").orNull == "true") jvmArgs += "-Dpiko.jasna.standalone=true"
         if (releaseVersion.isPresent) jvmArgs += "-Dpiko.release-build=true"
         // 本机不带版本号打的包与 :desktopApp:run 一样用 ~/.piko-dev：否则它与装着的正式版共用 ~/.piko 与单实例锁，
-        // 版本号又默认 1.0.0，日志里分不出是谁。CI 的打包与安装冒烟都传版本号，不受影响
+        // 版本号又默认 2.0.0，日志里分不出是谁。CI 的打包与安装冒烟都传版本号，不受影响
         // 写正斜杠：jpackage 的 .cfg 把反斜杠当转义吃掉，C:\Users\x 读回来成了 C:Usersx
         else jvmArgs += "-Dpiko.home=" + File(System.getProperty("user.home"), ".piko-dev").invariantSeparatorsPath
         // 不写 %TEMP%\hsperfdata_<用户>：jps、jstat 因此看不到 Piko，jcmd 按进程号照样可用

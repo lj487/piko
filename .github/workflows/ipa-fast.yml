@@ -6,11 +6,11 @@ on:
     inputs:
       version:
         description: App version
-        default: '1.2.0'
+        default: '2.0.0'
         type: string
       version-code:
         description: Build number
-        default: '12000'
+        default: '2000000'
         type: string
       configuration:
         description: Release for normal use, Debug for fast smoke builds
@@ -36,8 +36,8 @@ concurrency:
 
 env:
   CONFIGURATION: ${{ inputs.configuration || 'Release' }}
-  VERSION: ${{ inputs.version || '1.2.0' }}
-  VERSION_CODE: ${{ inputs.version-code || '12000' }}
+  VERSION: ${{ inputs.version || '2.0.0' }}
+  VERSION_CODE: ${{ inputs.version-code || '2000000' }}
   GRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE: 'true'
 
 jobs:

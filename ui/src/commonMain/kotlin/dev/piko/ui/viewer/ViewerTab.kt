@@ -596,59 +596,87 @@ private fun PeopleIndexRow(data: ViewerData, work: ViewerWork, auto: Boolean) {
     val services = LocalPikoServices.current
     val scope = rememberCoroutineScope()
     val people by data.people.state.collectAsStateWithLifecycle()
-    var refreshing by remember { mutableStateOf(false) }
     val progress by work.peopleIndexProgress.collectAsStateWithLifecycle()
     val scan by data.libraryScan.collectAsStateWithLifecycle()
+    var refreshing by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf(false) }
-    val title = tr("人物分类", "People categories", "人物分類", "인물 분류", "人物分類")
-    val mode = if (auto) tr("扫描完成后自动生成", "Automatic after scanning", "スキャン後に自動生成", "스캔 후 자동 생성", "掃描完成後自動生成")
-        else tr("手动生成", "Manual generation", "手動で生成", "수동 생성", "手動生成")
-    val status = progress.message.ifBlank {
-        when (scan.phase) {
-            LibraryScanPhase.WAITING_DIRECTORY -> tr("等待网盘目录同步", "Waiting for drive sync", "ドライブの同期を待機", "드라이브 동기화 대기", "等待網盤目錄同步")
-            LibraryScanPhase.WAITING_INDEX -> tr("请先更新 App 以读取网盘索引", "Update the app to read the drive index", "インデックスを読むにはアプリを更新してください", "색인을 읽으려면 앱을 업데이트하세요", "請先更新 App 以讀取網盤索引")
-            LibraryScanPhase.RUNNING -> tr("正在扫描网盘", "Scanning the drive", "ドライブをスキャン中", "드라이브 스캔 중", "正在掃描網盤")
-            else -> mode
-        }
+    var confirming by remember { mutableStateOf(false) }
+    val draft = progress.preview
+    val busy = refreshing || progress.running || scan.phase == LibraryScanPhase.RUNNING
+    val summary = when {
+        progress.running -> progress.message
+        draft != null -> "已生成 ${draft.people} 人，等待上传确认"
+        progress.message.isNotBlank() -> progress.message
+        else -> "${people.index?.people?.size ?: 0} 人 · " + if (auto) "定时自动生成并上传" else "手动生成、确认上传"
     }
-    val count = people.index?.people?.size
-    val summary = if (count != null && !progress.running) tr("$count 人，$status", "$count people, $status", "$count 人、$status", "$count 명, $status", "$count 人，$status") else status
-    SettingsNavigationRow(icon = Icons.Outlined.People, title = title, supporting = summary, onClick = { open = true }, trailingIcon = null)
+    SettingsNavigationRow(icon = Icons.Outlined.People, title = "人物索引管理", supporting = summary,
+        onClick = { open = true }, trailingIcon = null)
+    SettingsNavigationRow(icon = Icons.Outlined.CloudDownload, title = "主动生成人物索引",
+        supporting = if (busy) "正在执行索引任务" else "同步完整目录并生成预览，不上传",
+        onClick = { open = true; if (!busy && draft == null) data.generatePeopleIndexNow() }, trailingIcon = null)
+    if (draft != null) SettingsNavigationRow(icon = Icons.Outlined.History, title = "上传已生成人物索引",
+        supporting = "${draft.people} 人 · ${draft.videos} 个视频 · ${draft.bytes / 1024} KiB",
+        onClick = { open = true; if (!busy) confirming = true }, trailingIcon = null)
     if (open) PikoDialog(
         onDismissRequest = { open = false },
-        title = { Text(title) },
+        title = { Text("人物索引管理") },
         text = {
-            Column {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                Text("当前云端：${people.fileName.ifBlank { "尚无索引" }}", style = MaterialTheme.typography.bodySmall)
                 Text(summary)
-                if (progress.running) LinearProgressIndicator(progress = { (progress.step / 3f).coerceIn(0f, 1f) })
-                TextButton(enabled = !refreshing && !progress.running, onClick = {
+                if (progress.message.isNotBlank() && progress.message != summary) Text(progress.message)
+                if (busy) {
+                    val fraction = if (progress.running) (progress.step / 5f).coerceIn(0f, 1f)
+                        else (scan.completedStages.toFloat() / scan.stageTotal).coerceIn(0f, 1f)
+                    LinearProgressIndicator(progress = { fraction })
+                    Text("读取索引 → 同步目录 → 分类 → 核对 → 生成/上传", style = MaterialTheme.typography.bodySmall)
+                }
+                if (draft != null) {
+                    Text("生成预览（尚未上传）")
+                    Text("人物 ${draft.people} 人 · 视频 ${draft.videos} 个")
+                    Text("已归属人物 ${draft.assigned} 个 · 尚未归属 ${draft.videos - draft.assigned} 个")
+                    Text("含字幕 ${draft.subtitles} 个 · 海报记录 ${draft.posters} 条")
+                    Text("索引文件 ${draft.bytes / 1024} KiB")
+                    Text("基于：${draft.baseName ?: "首次生成"}", style = MaterialTheme.typography.bodySmall)
+                    if (draft.unchanged) Text("与云端内容相同，确认后沿用现有索引，不重复上传。")
+                    TextButton(enabled = !busy, onClick = { data.discardPeopleIndexNow(draft.id) }) { Text("放弃本次预览") }
+                }
+                Text("生成仅更新本机预览，不移动网盘视频；上传会检查云端变化，保留旧索引。手动草稿在退出进程后需重新生成。")
+                TextButton(enabled = !busy, onClick = {
                     refreshing = true
                     scope.launch {
                         try {
                             data.refreshPeople(force = true)
-                            services.postAppNotice(data.people.state.value.problem?.label ?: tr("人物分类已更新", "People categories updated", "人物分類を更新しました", "인물 분류 업데이트됨", "人物分類已更新"))
-                        } finally {
-                            refreshing = false
-                        }
+                            services.postAppNotice(data.people.state.value.problem?.label ?: "云端索引已刷新")
+                        } finally { refreshing = false }
                     }
-                }) {
-                    Text(if (refreshing) tr("正在刷新", "Refreshing", "更新中", "새로고침 중", "正在重新整理")
-                        else tr("从云端刷新", "Refresh from cloud", "クラウドから更新", "클라우드에서 새로고침", "從雲端重新整理"))
+                }) { Text("读取最新云端索引") }
+                Text("自动模式：仅在已开启定时扫描时自动生成并上传；手动预览等待确认期间不会自动上传。")
+                TextButton(enabled = !busy, onClick = { data.settings.change { it.copy(autoPeopleIndex = false) } }) {
+                    Text("手动生成、确认上传" + if (!auto) " ✓" else "")
                 }
-                TextButton(onClick = { data.settings.change { it.copy(autoPeopleIndex = true) } }) {
-                    Text(tr("自动生成", "Automatic", "自動生成", "자동 생성", "自動生成") + if (auto) " ✓" else "")
+                TextButton(enabled = !busy, onClick = { data.settings.change { it.copy(autoPeopleIndex = true) } }) {
+                    Text("定时自动生成并上传" + if (auto) " ✓" else "")
                 }
-                TextButton(onClick = { data.settings.change { it.copy(autoPeopleIndex = false) } }) {
-                    Text(tr("手动生成", "Manual", "手動生成", "수동 생성", "手動生成") + if (!auto) " ✓" else "")
-                }
+                if (draft != null) TextButton(enabled = !busy, onClick = data::generatePeopleIndexNow) { Text("重新生成预览") }
             }
         },
         confirmButton = {
-            TextButton(onClick = data::generatePeopleIndexNow, enabled = scan.phase != LibraryScanPhase.RUNNING && !progress.running && !refreshing) {
-                Text(tr("重新生成分类", "Rebuild categories", "分類を再生成", "분류 다시 생성", "重新產生分類"))
-            }
+            TextButton(enabled = !busy, onClick = {
+                if (draft == null) data.generatePeopleIndexNow() else confirming = true
+            }) { Text(if (draft == null) "立即生成预览" else "确认上传索引") }
         },
-        dismissButton = { TextButton(onClick = { open = false }) { Text(tr("关闭", "Close", "閉じる", "닫기", "關閉")) } },
+        dismissButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
+    )
+    if (confirming && draft != null) PikoDialog(
+        onDismissRequest = { confirming = false },
+        title = { Text("上传人物索引？") },
+        text = { Text("将已生成的索引上传至 /_片库/people-时间-phone.json。旧索引保留；如目录或云端索引发生变化，将停止上传并要求重新生成。") },
+        confirmButton = {
+            PikoDialogConfirm(label = if (draft.unchanged) "确认沿用" else "上传并核验",
+                enabled = !busy, onClick = { confirming = false; data.uploadPeopleIndexNow(draft.id) })
+        },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
     )
 }
 

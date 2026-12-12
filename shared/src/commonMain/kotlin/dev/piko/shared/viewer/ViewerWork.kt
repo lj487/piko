@@ -195,6 +195,7 @@ class ViewerWork(
             context.processing.open(account)
             copies.open(account)
             organization.open(account)
+            indexDraft = null
             indexProgress.value = IndexProgress()
             val upgraded = pictures.open(account)
             faces.open(account, again = upgraded)
@@ -255,44 +256,102 @@ class ViewerWork(
 
     internal suspend fun scanCompleteTree(owner: String, generateIndex: Boolean = false, forceIndex: Boolean = false, report: (LibraryScanStage, Int?) -> Unit = { _, _ -> }): LibraryScanPhase = turn.withLock {
         if (context.owner != owner || account != owner) return@withLock LibraryScanPhase.FAILED
-        val formal = indexedPeople()
-        val index = formal ?: if (generateIndex) PeopleIndex(emptyList(), updated = "19700102-000000")
-            else return@withLock LibraryScanPhase.WAITING_INDEX
-        report(LibraryScanStage.SYNC_DIRECTORY, null)
-        val view = catalog.completeTreeView(owner) ?: return@withLock LibraryScanPhase.WAITING_DIRECTORY
-        if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
-        report(LibraryScanStage.CLASSIFY, view.videos.size)
-        val rules = peopleRules(index) ?: if (generateIndex) context.bookOf(organizationRules) else null
-        if (generateIndex) indexProgress.value = IndexProgress("正在汇总扫描结果", 1, running = true)
+        // A pending manual draft is never silently uploaded or replaced by an automatic scan.
+        val building = generateIndex && (forceIndex || indexDraft == null)
+        if (building) {
+            if (forceIndex) indexDraft = null
+            indexProgress.value = IndexProgress("正在读取云端索引", 0, running = true)
+        }
         try {
+            val base = if (building) phoneIndex.readBase(owner) else null
+            val index = if (building) base?.index ?: PeopleIndex(emptyList(), updated = "19700102-000000")
+                else indexedPeople() ?: return@withLock LibraryScanPhase.WAITING_INDEX
+            report(LibraryScanStage.SYNC_DIRECTORY, null)
+            if (building) indexProgress.value = IndexProgress("正在同步完整网盘目录", 1, running = true)
+            var view = catalog.completeTreeView(owner)
+            if (view == null && forceIndex && building) {
+                // Manual generation may actively build the repository's tree; scheduled scans remain incremental only.
+                val repository = context.repository()
+                if (repository.currentAccount != owner) return@withLock LibraryScanPhase.FAILED
+                repository.probeRemoteChanges(force = true, incrementalOnly = false).getOrThrow()
+                view = catalog.completeTreeView(owner)
+            }
+            if (view == null) {
+                if (building) indexProgress.value = IndexProgress("完整目录尚未同步，请稍后重新生成")
+                return@withLock LibraryScanPhase.WAITING_DIRECTORY
+            }
+            if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
+            report(LibraryScanStage.CLASSIFY, view.videos.size)
+            val rules = peopleRules(index) ?: if (building) context.bookOf(organizationRules) else null
+            if (building) indexProgress.value = IndexProgress("正在汇总人物、视频和字幕", 2, running = true)
             var generated = show(index, view, rules)
             report(LibraryScanStage.LOOKUP, null)
+            if (building) indexProgress.value = IndexProgress("正在核对人物分类资料", 3, running = true)
             if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules) + unknownCodes(fresh, rules))) {
                 if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
                 generated = show(index, view, rules)
             }
-            if (generateIndex && generated != null && context.owner == owner) {
+            if (building && generated != null && context.owner == owner) {
                 report(LibraryScanStage.WRITE_INDEX, null)
                 val subtitleCopies = Copies(view)
-                val current = if (view.videos.isEmpty()) generated else generated.changed(
+                val current = generated.changed(
                     files = view.videos.associate { (row, _) -> row.id to IndexedVideo(row.name, row.size, row.created, row.hash) },
                     subtitled = view.videos.filter { (row, path) -> subtitleCopies.of(row, path).subtitles.isNotEmpty() }
                         .mapTo(HashSet()) { (row, _) -> row.id },
                 )
-                indexProgress.value = IndexProgress("正在写入网盘索引", 2, running = true)
-                phoneIndex.write(owner, formal, current, context.people.baseText(), forceIndex)
-                context.people.open(owner, force = true)
-                indexProgress.value = IndexProgress("已生成人物索引，${generated.people.size} 人", 3)
+                val draft = makePhoneIndexDraft(++indexSequence, owner, checkNotNull(base), current, indexCatalogDigest(view))
+                if (forceIndex) {
+                    indexDraft = draft
+                    indexProgress.value = IndexProgress("生成完成，等待确认上传", 4, preview = draft.preview)
+                } else {
+                    indexProgress.value = IndexProgress("正在核验并上传网盘索引", 4, running = true)
+                    val latest = catalog.completeTreeView(owner) ?: throw dev.piko.shared.viewer.imports.ImportProblem("目录未同步完成，已取消上传")
+                    val result = phoneIndex.publish(owner, draft, indexCatalogDigest(latest))
+                    reloadPublishedIndex(owner)
+                    indexProgress.value = IndexProgress(result, 5)
+                }
             }
             if (context.owner == owner) LibraryScanPhase.COMPLETED else LibraryScanPhase.FAILED
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (generateIndex) indexProgress.value = IndexProgress(context.reason(e))
+            if (building) indexProgress.value = IndexProgress(context.reason(e))
             LibraryScanPhase.FAILED
         } finally {
-            if (indexProgress.value.running) indexProgress.value = IndexProgress()
+            if (building && indexProgress.value.running) indexProgress.value = IndexProgress("生成中断，请重新生成")
         }
+    }
+
+    suspend fun publishPeopleIndex(owner: String, draftId: Long) = turn.withLock {
+        if (account != owner || context.owner != owner) return@withLock
+        val draft = indexDraft?.takeIf { it.preview.id == draftId } ?: return@withLock
+        indexProgress.value = IndexProgress("正在检查网盘变化并上传", 4, running = true, preview = draft.preview)
+        try {
+            val latest = catalog.completeTreeView(owner) ?: throw dev.piko.shared.viewer.imports.ImportProblem("目录未同步完成，请重试")
+            val result = phoneIndex.publish(owner, draft, indexCatalogDigest(latest))
+            indexDraft = null
+            reloadPublishedIndex(owner)
+            indexProgress.value = IndexProgress(result, 5)
+        } catch (e: CancellationException) {
+            indexProgress.value = IndexProgress("上传中断，请核对云端后重试", 4, preview = draft.preview)
+            throw e
+        } catch (e: Exception) {
+            indexProgress.value = IndexProgress(context.reason(e), 4, preview = draft.preview)
+        }
+    }
+
+    suspend fun discardPeopleIndex(owner: String, draftId: Long) = turn.withLock {
+        if (owner == account && owner == context.owner && indexDraft?.preview?.id == draftId) {
+            indexDraft = null
+            indexProgress.value = IndexProgress("已放弃本次预览，未上传")
+        }
+    }
+
+    private suspend fun reloadPublishedIndex(owner: String) {
+        val drive = context.drive().takeIf { it.account == owner } ?: return
+        val repository = context.repository()
+        if (repository.currentAccount != owner) return
+        context.people.open(owner, force = true) { known -> loadPeople(drive, repository, known, preferFormal = false) }
     }
 
     /** 看有没有新来的视频，先用已经知道的显示，再去查不知道的。出错只记一笔：没有它人物照样能看。 */
@@ -389,7 +448,9 @@ class ViewerWork(
     }
 
     private val phoneIndex = PhoneIndexWriter(context)
-    data class IndexProgress(val message: String = "", val step: Int = 0, val running: Boolean = false)
+    private var indexSequence = 0L
+    private var indexDraft: PhoneIndexDraft? = null
+    data class IndexProgress(val message: String = "", val step: Int = 0, val running: Boolean = false, val preview: PhoneIndexPreview? = null)
     private val indexProgress = MutableStateFlow(IndexProgress())
     val peopleIndexProgress: StateFlow<IndexProgress> = indexProgress.asStateFlow()
 

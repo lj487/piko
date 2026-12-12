@@ -1,5 +1,7 @@
 package dev.piko.shared.viewer
 
+import dev.piko.shared.viewer.imports.ImportProblem
+import kotlin.test.assertFailsWith
 import kotlinx.datetime.TimeZone
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -72,5 +74,41 @@ class PhoneIndexTest {
         assertEquals(indexDigest(index), indexDigest(assertNotNull(parsePeopleIndex(base))))
         assertNotEquals(indexDigest(index), indexDigest(index.changed(people = index.people.map { it.changed(avatarHash = "NEW") })))
         assertNotEquals(indexDigest(index), indexDigest(index.without(setOf("v2"))))
+    }
+
+    @Test
+    fun `manual preview records exact content and rejects a changed base or account`() {
+        val source = PhoneIndexBase("folder", "file", "people-20261201-100000.json", base)
+        val index = assertNotNull(source.index)
+        val draft = makePhoneIndexDraft(42, "owner", source, index, "directory-a")
+        assertEquals(42L, draft.preview.id)
+        assertEquals(1, draft.preview.people)
+        assertEquals(2, draft.preview.videos)
+        assertEquals(2, draft.preview.assigned)
+        assertEquals(1, draft.preview.subtitles)
+        assertTrue(draft.preview.unchanged)
+        assertEquals(root(base)["future"], root(draft.text)["future"])
+        requireCurrentIndexDraft(draft, "owner", source, "directory-a")
+        assertFailsWith<ImportProblem> { requireCurrentIndexDraft(draft, "other", source, "directory-a") }
+        assertFailsWith<ImportProblem> { requireCurrentIndexDraft(draft, "owner", source.copy(file = "new"), "directory-a") }
+        assertFailsWith<ImportProblem> { requireCurrentIndexDraft(draft, "owner", source.copy(raw = base.replace("Amy", "New")), "directory-a") }
+        assertFailsWith<ImportProblem> { requireCurrentIndexDraft(draft, "owner", source, "directory-b") }
+        val changed = index.changed(people = index.people.map { it.changed(also = listOf("Different")) })
+        assertFalse(makePhoneIndexDraft(43, "owner", source, changed, "directory-a").preview.unchanged)
+        assertFailsWith<ImportProblem> { makePhoneIndexDraft(44, "owner", source, PeopleIndex(emptyList()), "directory-a") }
+    }
+
+    @Test
+    fun `draft directory fingerprint notices video and subtitle changes`() {
+        val root = CatalogRow("folder", "", "按人物", true)
+        val child = CatalogRow("person", "folder", "Example", true)
+        val video = CatalogRow("video", "person", "a.mp4", false, 100, "HASH")
+        val sub = CatalogRow("sub", "person", "a.srt", false, 5, "SUB")
+        fun digest(vararg rows: CatalogRow) = indexCatalogDigest(CatalogView(rows.associateBy { it.id }))
+        val before = digest(root, child, video, sub)
+        assertEquals(before, digest(sub, video, child, root))
+        assertNotEquals(before, digest(root, child, video))
+        assertNotEquals(before, digest(root, child, CatalogRow("video", "person", "b.mp4", false, 100, "HASH"), sub))
+        assertNotEquals(before, digest(root, CatalogRow("person", "folder", "Renamed", true), video, sub))
     }
 }

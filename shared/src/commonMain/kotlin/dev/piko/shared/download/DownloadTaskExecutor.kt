@@ -37,7 +37,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -71,6 +70,9 @@ internal class DownloadTaskExecutor(
     private val attemptLock = PikoLock()
     private var nextAttemptId = 0L
     private val activeAttempts = HashMap<String, Long>()
+    // Track all unfinished generations, not just the newest job. A cancelled
+    // successor waiting for its predecessor must not lose the original cleanup barrier.
+    private val unfinishedJobs = HashMap<String, MutableSet<Job>>()
     private val partialPlaybackEpoch = MutableStateFlow(0L)
     private var lastGroup: String? = null
     @kotlin.concurrent.Volatile
@@ -313,6 +315,8 @@ internal class DownloadTaskExecutor(
                     var claimedAttemptId = 0L
                     withPikoLock(attemptLock) {
                         store.updateTask(next.taskId) { current ->
+                            claimedTask = null
+                            claimedAttemptId = 0L
                             if (current.status == DownloadStatus.PENDING && store.belongsToCurrent(current) && !isJobActive(next.taskId)) {
                                 val hold = pressurePolicy?.holdReason(store.currentAccount())
                                 if (hold != null && !current.isSegment) {
@@ -344,36 +348,30 @@ internal class DownloadTaskExecutor(
     }
 
     private suspend fun rebalanceConcurrency(limit: Int) {
-        val toRequeue = queueLock.withLock {
-            val activeIds = jobs.value.filterValues { it.isActive }.keys
-            val excess = activeIds.size - limit
-            if (excess <= 0) return@withLock emptyList()
-            val candidates = store.tasks.value.values
-                .filter { it.taskId in activeIds && it.status == DownloadStatus.DOWNLOADING && !it.converting && !it.isSegment }
-                .sortedByDescending { it.createdAtMs }
-                .take(excess)
-                .map { it.taskId }
-            if (candidates.isNotEmpty()) {
-                withPikoLock(attemptLock) {
-                    for (id in candidates) {
-                        activeAttempts[id] = ++nextAttemptId
-                    }
-                    store.updateTasks { tasks ->
-                        tasks + candidates.mapNotNull { id ->
-                            tasks[id]?.takeIf { it.status == DownloadStatus.DOWNLOADING }?.let {
-                                id to it.copy(status = DownloadStatus.PENDING, speedBytesPerSec = 0L)
-                            }
+        val toCancel = queueLock.withLock {
+            withPikoLock(attemptLock) {
+                val activeIds = jobs.value.filterValues { it.isActive }.keys
+                val excess = activeIds.size - limit
+                if (excess <= 0) return@withPikoLock emptyList<Job>()
+                val candidates = store.tasks.value.values
+                    .filter { it.taskId in activeIds && it.status == DownloadStatus.DOWNLOADING && !it.converting && !it.isSegment }
+                    .sortedByDescending { it.createdAtMs }
+                    .take(excess)
+                    .map { it.taskId }
+                val cancelled = candidates.mapNotNull { jobs.value[it] }
+                for (id in candidates) activeAttempts[id] = ++nextAttemptId
+                store.updateTasks { tasks ->
+                    tasks + candidates.mapNotNull { id ->
+                        tasks[id]?.takeIf { it.status == DownloadStatus.DOWNLOADING }?.let {
+                            id to it.copy(status = DownloadStatus.PENDING, speedBytesPerSec = 0L)
                         }
                     }
                 }
+                cancelled
             }
-            candidates
         }
-        if (toRequeue.isNotEmpty()) {
-            toRequeue.forEach { jobs.value[it]?.cancel() }
-        } else {
-            pumpQueue()
-        }
+        toCancel.forEach { it.cancel() }
+        pumpQueue()
     }
 
     fun startDownload(taskId: String, bridge: Boolean = false, pressureRecovery: Boolean = false): Boolean {
@@ -617,14 +615,14 @@ internal class DownloadTaskExecutor(
 
     fun cancelDownloadInternal(taskId: String, log: Boolean): Job? {
         store.clearInterruptedTask(taskId)
-        val job: Job?
+        val retiring: List<Job>
         val task: DownloadTask?
         withPikoLock(attemptLock) {
             activeAttempts.remove(taskId)
-            job = jobs.value[taskId]
+            retiring = unfinishedJobs[taskId]?.toList().orEmpty()
             task = store.removeTask(taskId)
         }
-        job?.cancel()
+        retiring.forEach { it.cancel() }
         if (task == null) {
             pumpQueue()
             return null
@@ -641,7 +639,7 @@ internal class DownloadTaskExecutor(
             if (task.sparseCache) {
                 discardCache()
             }
-            runSuspendCatching { job?.cancelAndJoin() }
+            runSuspendCatching { retiring.joinAll() }
                 .logFailure(DOWNLOAD_LOG_TAG, "Error while awaiting cancelled download job: task=${logDownloadTask(taskId)}")
             runSuspendCatching { fileCachePool.discardByOwner(taskId) }
                 .logFailure(DOWNLOAD_LOG_TAG, "Failed to release owner cache pins for cancelled task=${logDownloadTask(taskId)}, ${logFile(task.fileId, task.fileName)}")
@@ -812,7 +810,7 @@ internal class DownloadTaskExecutor(
                 withContext(NonCancellable) { hook(taskId, attemptId) }
             }
             val held = lease?.entry?.store?.heldBytes?.value
-            val updatedByAttempt = updateTaskForAttempt(taskId, attemptId) {
+            updateTaskForAttempt(taskId, attemptId) {
                 it.copy(
                     status = if (it.status == DownloadStatus.PENDING) it.status else DownloadStatus.PAUSED,
                     downloadedBytes = held ?: it.downloadedBytes,
@@ -821,17 +819,8 @@ internal class DownloadTaskExecutor(
                     progressFraction = null,
                 )
             }
-            if (!updatedByAttempt && held != null) {
-                withPikoLock(attemptLock) {
-                    store.updateTask(taskId) {
-                        if (it.status == DownloadStatus.PAUSED && held > it.downloadedBytes) {
-                            it.copy(downloadedBytes = held)
-                        } else {
-                            it
-                        }
-                    }
-                }
-            }
+            // Superseded attempts must not mutate any newer task snapshot.
+            // Their retained sparse bytes remain available on the next acquisition.
             throw e
         } catch (e: Throwable) {
             if (isAttemptCurrent(taskId, attemptId)) {
@@ -1101,39 +1090,33 @@ internal class DownloadTaskExecutor(
     }
 
     private fun launchTracked(taskId: String, attemptId: Long, block: suspend () -> Unit) {
-        var previous: Job? = null
-        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            val self = currentCoroutineContext()[Job]
-            try {
-                previous?.join()
+        withPikoLock(attemptLock) {
+            if (activeAttempts[taskId] != attemptId || isJobActive(taskId)) return
+            val predecessors = unfinishedJobs[taskId]?.toList().orEmpty()
+            val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                // Same-file work waits for every unfinished generation. Other
+                // tasks can still claim the freed concurrency slot immediately.
+                predecessors.joinAll()
                 if (!isAttemptCurrent(taskId, attemptId)) return@launch
                 if (store.tasks.value[taskId]?.status != DownloadStatus.DOWNLOADING) return@launch
                 block()
-            } finally {
-                jobs.update { current -> if (current[taskId] === self) current - taskId else current }
+            }
+            unfinishedJobs.getOrPut(taskId) { mutableSetOf() }.add(job)
+            jobs.update { it + (taskId to job) }
+            // Completion handlers run even when a lazy job is cancelled before its body starts.
+            job.invokeOnCompletion {
+                withPikoLock(attemptLock) {
+                    unfinishedJobs[taskId]?.let { pending ->
+                        pending.remove(job)
+                        if (pending.isEmpty()) unfinishedJobs.remove(taskId)
+                    }
+                    jobs.update { current -> if (current[taskId] === job) current - taskId else current }
+                    if (activeAttempts[taskId] == attemptId) activeAttempts.remove(taskId)
+                }
                 pumpQueue()
             }
+            job.start()
         }
-        val registered = withPikoLock(attemptLock) {
-            if (activeAttempts[taskId] != attemptId) {
-                false
-            } else {
-                var ok = false
-                jobs.update { current ->
-                    val existing = current[taskId]
-                    if (existing?.isActive == true) {
-                        ok = false
-                        current
-                    } else {
-                        ok = true
-                        previous = existing
-                        current + (taskId to job)
-                    }
-                }
-                ok
-            }
-        }
-        if (registered) job.start() else job.cancel()
     }
 
     companion object {

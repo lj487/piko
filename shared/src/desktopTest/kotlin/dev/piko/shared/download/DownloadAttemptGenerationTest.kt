@@ -14,6 +14,7 @@ import dev.piko.shared.smoke.smoke
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -49,6 +50,7 @@ class DownloadAttemptGenerationTest {
             },
         )
         val root = Files.createTempDirectory("piko-attempt-gen").toFile()
+        val releasePredecessor = CompletableDeferred<Unit>()
         try {
             val coordinator = PikoDownloadCoordinator(
                 clientProvider = cloud.provider,
@@ -58,7 +60,6 @@ class DownloadAttemptGenerationTest {
             )
 
             val predecessorEnteredCatch = CompletableDeferred<Unit>()
-            val releasePredecessor = CompletableDeferred<Unit>()
             val cancelledAttempts = AtomicInteger(0)
             coordinator.taskExecutor.beforeCancellationPublish = { taskId, _ ->
                 if (taskId == "f1" && cancelledAttempts.incrementAndGet() == 1) {
@@ -80,18 +81,16 @@ class DownloadAttemptGenerationTest {
 
             // Record every status transition after immediate Resume to verify attempt 1 never clobbers attempt 2.
             val statusesAfterResume = CopyOnWriteArrayList<DownloadStatus>()
-            val resumeStarted = AtomicBoolean(false)
-            val observer = scope.launch(Dispatchers.Default) {
+            allowSecondAttempt.set(true)
+            coordinator.startDownload("f1")
+            assertTrue(coordinator.tasks.value["f1"]?.status in setOf(DownloadStatus.PENDING, DownloadStatus.DOWNLOADING),
+                "Resume must synchronously leave PAUSED")
+            // Subscribe after the synchronous resume transition; never record the pre-resume replay.
+            val observer = scope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                 coordinator.tasks.collect { map ->
-                    if (resumeStarted.get()) {
-                        map["f1"]?.status?.let { statusesAfterResume.add(it) }
-                    }
+                    map["f1"]?.status?.let { statusesAfterResume.add(it) }
                 }
             }
-
-            allowSecondAttempt.set(true)
-            resumeStarted.set(true)
-            coordinator.startDownload("f1")
 
             // Attempt 2 must be claimed and active even while attempt 1 is still parked in catch(CancellationException).
             awaitUntil("second attempt claimed DOWNLOADING while predecessor is still exiting") {
@@ -100,6 +99,7 @@ class DownloadAttemptGenerationTest {
             }
 
             // Now let attempt 1 execute its CancellationException state publication and finally cleanup.
+            holdAttempt1Cdn.complete(Unit)
             releasePredecessor.complete(Unit)
 
             awaitUntil("resumed attempt completes cleanly", 15_000) {
@@ -113,6 +113,7 @@ class DownloadAttemptGenerationTest {
             )
             assertContentEquals(payload, root.resolve("movie.mkv").readBytes())
         } finally {
+            releasePredecessor.complete(Unit)
             holdAttempt1Cdn.complete(Unit)
             root.deleteRecursively()
         }

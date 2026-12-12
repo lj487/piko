@@ -152,6 +152,11 @@ fun main(args: Array<String>) {
     dev.piko.shared.media.player.SubtitleEncoding.install(dev.piko.shared.media.player.JvmSubtitleTextTranscoder)
     dev.piko.shared.media.reader.DocumentTextDecoder.install(dev.piko.shared.media.reader.JvmDocumentCharsetDecoder)
     // 最先做：之后任何一处碰到 JNA / sqlite-bundled 都会让它们按当时的属性初始化
+    if (isMacOs) {
+        dev.piko.shared.media.cache.PlatformFileClone.tryClone = { src, dst ->
+            MacOs.mapCloneErrno(MacOs.tryCloneFile(src, dst))
+        }
+    }
     useBundledJnaDispatch()
     useBundledSqlite()
     // 走系统代理：JVM 默认只认 http.proxyHost 一类属性，不看 Windows 与 macOS 设置里的代理，

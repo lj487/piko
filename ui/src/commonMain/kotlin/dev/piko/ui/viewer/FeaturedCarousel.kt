@@ -45,17 +45,28 @@ internal fun FeaturedCarousel(
     files: List<FileStat>, index: PeopleIndex?, choices: ViewerChoices, data: ViewerData,
     history: List<Watched>, play: (FileStat) -> Unit,
 ) {
+    if (files.isEmpty()) return
+    var paused by rememberSaveable { mutableStateOf(false) }
+    // Keep the page count, key lookup and in-flight scrolls on one snapshot of the IDs.
+    key(files.map { it.id }) {
+        FeaturedPages(files, index, choices, data, history, play, paused) { paused = !paused }
+    }
+}
+
+@Composable
+private fun FeaturedPages(
+    files: List<FileStat>, index: PeopleIndex?, choices: ViewerChoices, data: ViewerData,
+    history: List<Watched>, play: (FileStat) -> Unit, paused: Boolean, togglePause: () -> Unit,
+) {
     val pager = rememberPagerState { files.size }
     val scope = rememberCoroutineScope()
     val prefs = LocalPikoServices.current.preferences
     val concealed by prefs.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = prefs.currentSnapshot.spoilerBlurEnabled)
     val reduced = LocalPikoMotion.current.reduced
-    var paused by rememberSaveable { mutableStateOf(false) }
-    val ids = files.map { it.id }
     val dragging by pager.interactionSource.collectIsDraggedAsState()
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     // 自动滚动也会触发 isScrollInProgress，不能用它作为启动动画的 effect 键。
-    LaunchedEffect(ids, pager.settledPage, dragging, paused, reduced, lifecycle) {
+    LaunchedEffect(pager, pager.settledPage, dragging, paused, reduced, lifecycle) {
         if (paused || reduced || dragging || files.size < 2 || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
         delay(6500)
         if (!pager.isScrollInProgress) pager.animateScrollToPage((pager.currentPage + 1) % files.size)
@@ -143,7 +154,7 @@ internal fun FeaturedCarousel(
             TextButton(onClick = { move(-1) }) { Text("上一部") }
             Text("${pager.currentPage.coerceAtMost(files.lastIndex) + 1} / ${files.size}")
             TextButton(onClick = { move(1) }) { Text("下一部") }
-            if (!reduced) TextButton(onClick = { paused = !paused }) { Text(if (paused) "自动轮播" else "暂停轮播") }
+            if (!reduced) TextButton(onClick = togglePause) { Text(if (paused) "自动轮播" else "暂停轮播") }
         }
     }
 }

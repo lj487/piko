@@ -32,6 +32,7 @@ final class LiveProbe: NSObject, ObservableObject, IosActivityDelegate {
     func accountChanged(account: String) {
         let next = account.isEmpty ? "" : SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
         guard owner != next else { return }
+        if !owner.isEmpty { PlayerScreen.current?.invalidateAccount() }
         owner = next
         presented = false
         if defaults.string(forKey: ownerKey) != next {
@@ -163,6 +164,7 @@ struct ProbeSettings: View {
     var body: some View {
         NavigationView {
             Form {
+                PlaybackOptions()
                 Section {
                     Toggle("启用本地测试活动", isOn: Binding(get: { probe.enabled }, set: probe.setEnabled))
                     Text(probe.status)

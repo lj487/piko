@@ -104,6 +104,8 @@ jobs:
           set -euo pipefail
           swiftc iosApp/Piko/PrivacyAccessPolicy.swift scripts/viewer/PrivacyAccessPolicyTests.swift -o "$RUNNER_TEMP/privacy-access-tests"
           "$RUNNER_TEMP/privacy-access-tests"
+          swiftc iosApp/Piko/PlaybackPolicy.swift scripts/viewer/PlaybackPolicyTests.swift -o "$RUNNER_TEMP/playback-policy-tests"
+          "$RUNNER_TEMP/playback-policy-tests"
 
       - name: Run iOS simulator tests
         shell: bash

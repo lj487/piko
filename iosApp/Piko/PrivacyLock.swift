@@ -227,6 +227,7 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
     }
 
     private func render(_ access: SceneAccess) {
+        if access.policy.locked { PlayerScreen.current?.privacyChanged(true) }
         if !access.policy.covered { hide(access); return }
         if access.coverWindow == nil {
             let cover = UIWindow(windowScene: access.scene)
@@ -262,6 +263,7 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
         access.coverWindow?.isHidden = true
         access.coverWindow?.rootViewController = nil
         access.coverWindow = nil
+        if permitsLiveDetails { PlayerScreen.current?.privacyChanged(false) }
         LiveProbe.shared.resumeLink()
     }
 }

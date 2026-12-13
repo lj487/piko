@@ -23,6 +23,8 @@ struct DLNACastControls: View {
     @State private var busy = false
     @State private var receiver: DLNARenderer?
     @State private var index = -1
+    @Environment(\.scenePhase) private var scene
+    @State private var confirmed: Date?
     @State private var phase = ""
     @State private var elapsed: Int?
     @State private var duration: Int?
@@ -33,6 +35,11 @@ struct DLNACastControls: View {
             Form {
                 if let receiver {
                     Section(receiver.name) {
+                        if let confirmed {
+                            Text("上次确认 \(confirmed.formatted(date: .omitted, time: .standard))")
+                                .foregroundColor(.secondary)
+                        }
+                        if phase.isEmpty { Text("状态已过期，正在重新连接") }
                         Text(host.queueName(index: Int32(index)))
                         Text("\(elapsed.map(DLNARenderer.clock) ?? "–") / \(duration.map(DLNARenderer.clock) ?? "–")")
                             .monospacedDigit()
@@ -53,6 +60,7 @@ struct DLNACastControls: View {
                                 else { try await receiver.play() }
                             }
                         }
+                        .disabled(phase.isEmpty)
                         Button("下一支") { start(receiver, index: index + 1, position: 0) }
                             .disabled(index < 0 || index + 1 >= Int(host.queueCount))
                         Button("停止投屏", role: .destructive) { run { try await stop(receiver) } }
@@ -98,13 +106,17 @@ struct DLNACastControls: View {
         }
         .navigationViewStyle(.stack)
         .task { search() }
+        .onChange(of: scene) { value in
+            if value != .active { phase = ""; elapsed = nil; duration = nil }
+        }
         .task(id: receiver?.id) {
             guard let receiver else { return }
             while !Task.isCancelled {
-                if !busy {
+                if !busy && scene == .active {
                     do { try await progress(receiver) }
                     catch {
                         if !Task.isCancelled && !busy {
+                            phase = ""
                             elapsed = nil
                             duration = nil
                             message = "暂时读不到电视进度。"
@@ -144,7 +156,7 @@ struct DLNACastControls: View {
                 host.dlnaSources(index: Int32(index), reply: DLNASourcesReply { continuation.resume(returning: $0) })
             }
             guard !sources.isEmpty else { message = "这段视频没有可投屏的网盘来源。"; return }
-            let title = host.queueName(index: Int32(index))
+            let title = UserDefaults.standard.bool(forKey: PlaybackPreferences.reveal) ? host.queueName(index: Int32(index)) : "Piko 播放中"
             for source in sources {
                 guard let url = URL(string: source.url), url.scheme == "https", url.host != nil else { continue }
                 do { try await device.open(url: url, mime: source.mime, title: title) }
@@ -153,6 +165,7 @@ struct DLNACastControls: View {
                 self.receiver = device
                 self.index = index
                 self.phase = "PLAYING"
+                confirmed = Date()
                 elapsed = nil
                 duration = nil
                 if position > 0 {
@@ -161,7 +174,7 @@ struct DLNACastControls: View {
                 }
                 return
             }
-            if self.receiver?.id == device.id { self.phase = "STOPPED" }
+            if self.receiver?.id == device.id { self.phase = "" }
             throw DLNARenderer.Failure.playback
         }
     }
@@ -171,7 +184,9 @@ struct DLNACastControls: View {
         let state = try await device.state()
         let info = try await device.call("GetPositionInfo")
         guard !Task.isCancelled, !busy, receiver?.id == device.id, index == track else { return }
+        guard scene == .active else { return }
         phase = state
+        confirmed = Date()
         elapsed = DLNARenderer.seconds(info["RelTime"])
         duration = DLNARenderer.seconds(info["TrackDuration"])
         if message == "暂时读不到电视进度。" { message = "" }

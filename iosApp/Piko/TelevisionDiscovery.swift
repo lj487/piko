@@ -1,4 +1,5 @@
 import Darwin
+import SwiftUI
 import Network
 import UIKit
 import dnssd
@@ -9,7 +10,7 @@ final class TelevisionDiscovery: UITableViewController, NetServiceDelegate {
 
     private var browser: NWBrowser?
     var media: (() -> (id: String, position: Int)?)?
-    var started: (() -> Void)?
+    var started: ((UIViewController) -> Void)?
     private var devices: [NWEndpoint] = []
     private var resolver: NetService?
     private var operation: Task<Void, Never>?
@@ -243,7 +244,20 @@ final class TelevisionDiscovery: UITableViewController, NetServiceDelegate {
                     switch state["state"] as? String {
                     case "playing", "paused":
                         guard let current = media?(), current.id == movie.id else { throw Failure("手机已切换影片") }
-                        dismiss(animated: true, completion: started)
+                        let panel = WindowsControls(initial: state) { [self] action, position in
+                            guard media?()?.id == movie.id else { throw Failure("手机已切换影片") }
+                            var body: [String: Any] = ["playbackId": id]
+                            if let position { body["positionMillis"] = position }
+                            let result = try await request(receiver, action, body: action == "status" ? nil : body, token: token)
+                            guard result["playbackId"] as? String == id, result["fileId"] as? String == movie.id else {
+                                throw Failure("电脑端已切换或关闭影片")
+                            }
+                            return result
+                        }
+                        let controller = UIHostingController(rootView: panel)
+                        let confirmed = started
+                        started = nil
+                        dismiss(animated: true) { confirmed?(controller) }
                         return
                     case "preparing":
                         guard ProcessInfo.processInfo.systemUptime < deadline else { throw Failure("电脑仍在加载，请查看电脑端") }
@@ -309,5 +323,78 @@ final class TelevisionDiscovery: UITableViewController, NetServiceDelegate {
             }
         }
         return json
+    }
+}
+
+private struct WindowsControls: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scene
+    let request: (String, Int?) async throws -> [String: Any]
+    @State private var data: [String: Any]
+    @State private var confirmed = Date()
+    @State private var stale = false
+    @State private var busy = false
+    @State private var epoch = 0
+
+    init(initial: [String: Any], request: @escaping (String, Int?) async throws -> [String: Any]) {
+        _data = State(initialValue: initial)
+        self.request = request
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                let phase = data["state"] as? String ?? ""
+                let time = data["positionMillis"] as? Int ?? 0
+                let duration = data["durationMillis"] as? Int ?? 0
+                Section("Piko 电脑") {
+                    if stale {
+                        Text("状态已过期，正在重新连接")
+                    } else {
+                        Text(["paused": "已暂停", "playing": "播放中", "ended": "已结束", "error": "播放失败"][phase] ?? "正在加载")
+                        Text("\(DLNARenderer.clock(time / 1000)) / \(DLNARenderer.clock(duration / 1000))").monospacedDigit()
+                    }
+                    Text("上次确认 \(confirmed.formatted(date: .omitted, time: .standard))").foregroundColor(.secondary)
+                }
+                Section {
+                    Button(phase == "playing" ? "暂停" : "继续") { send(phase == "playing" ? "pause" : "resume") }
+                    Button("快退 10 秒") { send("seek", max(0, time - 10000)) }
+                    Button("快进 10 秒") { send("seek", min(duration, time + 10000)) }.disabled(duration <= 0)
+                }.disabled(stale || busy || !["playing", "paused"].contains(phase))
+                Text("关闭面板后电脑可继续播放。从播放器的更多菜单可返回控制页。")
+            }
+            .navigationTitle("电脑投屏")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { dismiss() } }
+        }
+        .navigationViewStyle(.stack)
+        .onDisappear { stale = true; epoch += 1; busy = false }
+        .task(id: scene) {
+            guard scene == .active else { stale = true; return }
+            while !Task.isCancelled {
+                if !busy { await refresh("status", nil) }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    private func send(_ action: String, _ time: Int? = nil) {
+        Task { @MainActor in await refresh(action, time) }
+    }
+
+    @MainActor private func refresh(_ action: String, _ time: Int?) async {
+        epoch += 1
+        let ticket = epoch
+        busy = action != "status"
+        defer { if epoch == ticket { busy = false } }
+        do {
+            let result = try await request(action, time)
+            guard epoch == ticket, !Task.isCancelled else { return }
+            data = result
+            confirmed = Date()
+            stale = false
+        } catch {
+            if epoch == ticket { stale = true }
+        }
     }
 }

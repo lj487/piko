@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import SwiftUI
 import PikoKit
 import UIKit
 
@@ -113,6 +114,19 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     private var wantedBrightness: CGFloat?
 
     private var pip: AVPictureInPictureController?
+    static weak var current: PlayerScreen?
+    private var media: PlaybackMedia?
+    private var choice: ExitMode?
+    private weak var prompt: UIAlertController?
+    private var sleepTimer: Timer?
+    private var privacyBlocked = false
+    private var interrupted = false
+    private var computerPanel: UIViewController?
+    private var casting = false
+    private var restoring = false
+    private var reason: String?
+    private var lockCheck: DispatchWorkItem?
+    private var pipCheck: DispatchWorkItem?
     private var pipOn = false
     private var pipByButton = false
 
@@ -171,6 +185,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         rightGroup.isHidden = false
         self.player = player
         self.host = host
+        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        activateMedia()
+        DispatchQueue.main.async { [weak self] in self?.askIfNeeded() }
         if #available(iOS 16.0, *) { player.defaultRate = speed }
         picture.playerLayer.player = player
         picture.playerLayer.videoGravity = gravity
@@ -228,6 +245,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         picture.playerLayer.player = nil
         closePanel()
         compatibility = engine
+        activateMedia()
         compatibilitySurface = surface
         compatibilityFailed = false
         compatibilityPlayingRequested = playing
@@ -291,6 +309,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     func cancelCompatibility() {
         guard compatibility != nil else { return }
         removeCompatibility()
+        activateMedia()
         picture.playerLayer.player = player
         route.isHidden = false
         pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
@@ -349,6 +368,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     func close() {
         guard !closed else { return }
         closed = true
+        sleepTimer?.invalidate()
+        sleepTimer = nil
         drop()
         restoreBrightness(forget: true)
         hiding?.cancel()
@@ -1000,6 +1021,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private func togglePlay() {
+        if !requested {
+            guard !interrupted else { return }
+            do { try AVAudioSession.sharedInstance().setActive(true) }
+            catch { tell(text: "无法启用音频，请稍后重试"); return }
+            casting = false
+            if media == nil { activateMedia() }
+        }
         if let compatibility {
             guard compatibilityStart == nil, !compatibilityFailed, compatibility.state != .error else { return }
             compatibilityPlayingRequested = !compatibilityPlayingRequested || compatibility.state == .ended
@@ -1096,6 +1124,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         }
         speedButton.setTitle(Self.speedText(speed), for: .normal)
         speedButton.accessibilityValue = Self.speedText(speed)
+        updateMedia()
     }
 
     private func use(_ value: AVLayerVideoGravity) {
@@ -1139,6 +1168,21 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     /// 放下现在这个片子，界面还在。
     private func drop() {
+        lockCheck?.cancel()
+        pipCheck?.cancel()
+        computerPanel = nil
+        choice = nil
+        casting = false
+        restoring = false
+        reason = nil
+        interrupted = false
+        clearMedia()
+        if Self.current === self {
+            player?.pause()
+            compatibility?.pause()
+            if closed { releaseAudio() }
+            Self.current = nil
+        }
         earlyCompatibility = nil
         touchTimer?.cancel()
         touchTimer = nil
@@ -1196,7 +1240,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         notice.isHidden = !(failed || stuck || player.isExternalPlaybackActive)
         retry.isHidden = !(failed || stuck)
         if #unavailable(iOS 16.0), player.rate > 0, !fastOn, abs(player.rate - speed) > 0.01 { player.rate = speed }
-        pip?.canStartPictureInPictureAutomaticallyFromInline = going && !failed
+        pip?.canStartPictureInPictureAutomaticallyFromInline = going && !failed && exitMode == .pip && !privacyBlocked && !casting && !player.isExternalPlaybackActive
         tickUi()
     }
 
@@ -1213,6 +1257,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private func tickUi() {
+        updateMedia()
         guard chromeShown, !locked, isViewLoaded, player != nil else { return }
         let length = duration
         let shown = timelinePosition
@@ -1358,10 +1403,11 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 guard let self, host.castFileId == id else { return nil }
                 return (id, Int(max(0, min(self.timelinePosition * 1000, 604_800_000))))
             }
-            discovery.started = { [weak self] in
+            discovery.started = { [weak self] panel in
                 guard let self, host.castFileId == id else { return }
                 self.pauseForCast()
-                self.tell(text: "已投屏到电脑")
+                self.computerPanel = panel
+                self.present(panel, animated: true)
             }
             self.present(UINavigationController(rootViewController: discovery), animated: true)
         }
@@ -1369,7 +1415,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             self?.openDLNA()
         }
         if compatibility != nil {
-            var actions: [UIMenuElement] = [direction, gestures, television, dlna]
+            var actions: [UIMenuElement] = [playbackMenu(), direction, gestures, television, dlna]
             if let audio = compatibilityAudioMenu() {
                 actions.append(audio)
             } else {
@@ -1385,12 +1431,12 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         }
         let shape = UIMenu(title: "画面比例", image: UIImage(systemName: "aspectratio"), children: shapeMenu())
         let system = UIAction(title: "这个用系统播放器放", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.host?.useSystemPlayer() }
-        var actions: [UIMenuElement] = [direction, shape, gestures, television, dlna, system]
+        var actions: [UIMenuElement] = [playbackMenu(), direction, shape, gestures, television, dlna, system]
         if zoomScale > 1 { actions.append(resetZoomAction()) }
         return actions
     }
 
-    private func pauseForCast() {
+    private func pauseLocal() {
         if let compatibility {
             compatibilityPlayingRequested = false
             compatibilityStart?.playing = false
@@ -1691,6 +1737,27 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
             })
         }
         on(UIApplication.willResignActiveNotification) { $0.restoreBrightness(forget: false) }
+        on(UIApplication.didEnterBackgroundNotification) {
+            $0.prompt?.dismiss(animated: false)
+            $0.schedulePrivacyLock()
+            $0.handleBackground()
+        }
+        on(UIApplication.protectedDataWillBecomeUnavailableNotification) { $0.handleBackground(lock: true) }
+        on(AVPlayerItem.didPlayToEndTimeNotification) { screen in
+            guard screen.compatibility == nil, let duration = screen.duration, screen.position >= duration - 0.5 else { return }
+            screen.clearMedia()
+            screen.releaseAudio()
+        }
+        notes.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self, let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+            self.interrupted = type == AVAudioSession.InterruptionType.began.rawValue
+            if self.interrupted { self.pauseLocal() }
+        })
+        notes.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            self?.pauseLocal()
+        })
         on(UIApplication.didBecomeActiveNotification) { $0.returned() }
     }
 
@@ -1699,13 +1766,39 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         if notes.isEmpty { listenToApp() }
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        askIfNeeded()
+    }
+
+    private func schedulePrivacyLock() {
+        guard PrivacyLock.shared.isEnabled(), Self.current === self else { return }
+        lockCheck?.cancel()
+        let delay = TimeInterval(PrivacyLock.shared.delaySeconds())
+        if delay == 0 { privacyChanged(true); return }
+        let check = DispatchWorkItem { [weak self] in
+            guard UIApplication.shared.applicationState == .background else { return }
+            self?.privacyChanged(true)
+        }
+        lockCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: check)
+    }
+
     private func returned() {
+        lockCheck?.cancel()
+        pipCheck?.cancel()
+        guard !privacyBlocked, Self.current === self else { return }
+        if compatibility == nil { picture.playerLayer.player = player }
+        if let reason { tell(text: reason); self.reason = nil }
+        choice = nil
+        showState()
+        askIfNeeded()
         if let wantedBrightness, view.window != nil {
             savedBrightness = screen.brightness
             screen.brightness = wantedBrightness
         }
         // 从桌面回来，界面还在：小窗收回来
-        if pip?.isPictureInPictureActive == true, view.window != nil { pip?.stopPictureInPicture() }
+        if pip?.isPictureInPictureActive == true, view.window != nil { restoring = true; pip?.stopPictureInPicture() }
     }
 
     private func restoreBrightness(forget: Bool) {
@@ -1729,7 +1822,9 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     private func startPip() {
-        guard let pip, pip.isPictureInPicturePossible, !pip.isPictureInPictureActive else { return }
+        guard let pip, !privacyBlocked, pip.isPictureInPicturePossible, !pip.isPictureInPictureActive else {
+            return reportPipFailure("当前视频暂时无法使用画中画")
+        }
         pipByButton = true
         pip.startPictureInPicture()
     }
@@ -1783,13 +1878,15 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 extension PlayerScreen: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
         pipOn = true
+        restoring = false
         closePanel()
         host?.pipStarting()
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
         // 点按钮进的小窗：收起界面，接着翻别的。回桌面时自动进的留着界面
-        if pipByButton { presentingViewController?.dismiss(animated: true) }
+        if privacyBlocked || !UIApplication.shared.isProtectedDataAvailable { handleBackground(lock: true) }
+        else if pipByButton { presentingViewController?.dismiss(animated: true) }
         pipByButton = false
     }
 
@@ -1797,10 +1894,13 @@ extension PlayerScreen: AVPictureInPictureControllerDelegate {
         pipOn = false
         pipByButton = false
         host?.pipFailed()
+        reportPipFailure("画中画启动失败（\((error as NSError).code)）")
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
         pipOn = false
+        if !restoring { pauseLocal() }
+        restoring = false
         host?.pipStopped()
     }
 
@@ -1810,7 +1910,11 @@ extension PlayerScreen: AVPictureInPictureControllerDelegate {
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
         guard let host else { return completionHandler(false) }
-        host.pipRestore(reply: Reply(completionHandler))
+        restoring = true
+        host.pipRestore(reply: Reply { [weak self] ok in
+            if !ok { self?.restoring = false }
+            completionHandler(ok)
+        })
     }
 }
 
@@ -1824,5 +1928,206 @@ private final class Reply: NSObject, IosPlayerReply {
     func done(ok: Bool) {
         answer?(ok)
         answer = nil
+    }
+}
+
+extension PlayerScreen {
+    private var exitMode: ExitMode { choice ?? PlaybackPreferences.mode }
+    private var requested: Bool {
+        if let compatibility { return compatibilityPlayingRequested && compatibility.state != .ended && !compatibilityFailed }
+        return player.map { $0.timeControlStatus != .paused } ?? false
+    }
+    private var canJump: Bool {
+        guard duration != nil else { return false }
+        if let compatibility { return compatibilityStart == nil && compatibility.isSeekable }
+        guard let item = player?.currentItem, item.status == .readyToPlay else { return false }
+        return !item.seekableTimeRanges.isEmpty
+    }
+
+    private func activateMedia() {
+        guard host != nil else { return }
+        if let old = Self.current, old !== self {
+            old.pauseLocal()
+            old.clearMedia()
+        }
+        Self.current = self
+        clearMedia()
+        media = PlaybackMedia { [weak self] command in self?.command(command) ?? false }
+        updateMedia()
+    }
+
+    private func clearMedia() {
+        media?.end()
+        media = nil
+    }
+
+    private func releaseAudio() {
+        guard Self.current === self else { return }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    func invalidateAccount() {
+        pauseLocal()
+        presentedViewController?.dismiss(animated: false)
+        close()
+        presentingViewController?.dismiss(animated: false)
+    }
+
+    private func updateMedia() {
+        guard Self.current === self, let host, let player else { return }
+        if compatibilityFailed || compatibility?.state == .ended || (compatibility == nil && player.currentItem?.status == .failed) {
+            if media != nil { clearMedia(); releaseAudio() }
+            return
+        }
+        guard let media else { return }
+        let time: Double
+        let rate: Float
+        if let compatibility {
+            time = Double(compatibility.positionMs) / 1000
+            rate = compatibilityStart == nil && compatibilitySeek == nil && compatibility.isPlaying ? compatibility.rate : 0
+        } else {
+            time = player.currentTime().seconds
+            rate = pendingSeek == nil && player.timeControlStatus == .playing ? player.rate : 0
+        }
+        media.update(host: host, duration: duration, time: time.isFinite ? max(0, time) : 0, rate: rate,
+                     seekable: canJump, privateMode: privacyBlocked || !UserDefaults.standard.bool(forKey: PlaybackPreferences.reveal))
+    }
+
+    private func command(_ action: PlaybackMedia.Command) -> Bool {
+        guard let host, media != nil, Self.current === self, !casting else { return false }
+        let blocked = privacyBlocked || !UIApplication.shared.isProtectedDataAvailable
+        if blocked && !UserDefaults.standard.bool(forKey: PlaybackPreferences.lock) {
+            if case .pause = action { pauseLocal(); return true }
+            return false
+        }
+        switch action {
+        case .pause: pauseLocal()
+        case .play, .toggle:
+            if requested {
+                if case .toggle = action { pauseLocal() }
+            } else {
+                guard !interrupted, compatibilityStart == nil, !privacyBlocked || UserDefaults.standard.bool(forKey: PlaybackPreferences.lock) else { return false }
+                togglePlay()
+            }
+        case .next:
+            guard host.hasNext, !blocked else { return false }
+            host.playNext()
+        case .previous:
+            guard host.hasPrevious, !blocked else { return false }
+            host.playPrevious()
+        case .skip(let seconds):
+            guard canJump else { return false }
+            seek(to: timelinePosition + seconds, loose: false)
+        case .seek(let seconds):
+            guard canJump, seconds.isFinite else { return false }
+            seek(to: seconds, loose: false)
+        }
+        return true
+    }
+
+    func preferencesChanged(resetChoice: Bool = false) {
+        if resetChoice { choice = nil }
+        showState()
+        if resetChoice { askIfNeeded() }
+    }
+
+    private func askIfNeeded() {
+        guard exitMode == .ask, !privacyBlocked, !casting, viewIfLoaded?.window != nil,
+              presentedViewController == nil, UIApplication.shared.applicationState == .active else { return }
+        let alert = UIAlertController(title: "本次离开应用时", message: "画中画会在其他应用上方显示真实视频。未选择时暂停。", preferredStyle: .alert)
+        for mode in [ExitMode.pause, .audio, .pip] {
+            alert.addAction(UIAlertAction(title: mode.label, style: .default) { [weak self] _ in
+                self?.choice = mode
+                self?.showState()
+            })
+        }
+        prompt = alert
+        present(alert, animated: true)
+    }
+
+    private func playbackMenu() -> UIMenu {
+        let audio = UIAction(title: "仅音频", image: UIImage(systemName: "headphones"), state: choice == .audio ? .on : .off) { [weak self] _ in
+            guard let self else { return }
+            self.choice = self.choice == .audio ? nil : .audio
+            self.showState()
+            self.tell(text: self.choice == .audio ? "本次离开应用后只听声音" : "已恢复后台设置")
+        }
+        let settings = UIAction(title: "后台与画中画", image: UIImage(systemName: "gearshape")) { [weak self] _ in
+            self?.present(UIHostingController(rootView: PlaybackSettings()), animated: true)
+        }
+        let sleep = UIMenu(title: "睡眠定时器", children: [0, 15, 30, 60].map { minutes in
+            UIAction(title: minutes == 0 ? "取消定时" : "\(minutes) 分钟") { [weak self] _ in
+                guard let self else { return }
+                self.sleepTimer?.invalidate()
+                self.sleepTimer = nil
+                guard minutes > 0 else { return }
+                self.sleepTimer = Timer.scheduledTimer(withTimeInterval: Double(minutes * 60), repeats: false) { [weak self] _ in
+                    DispatchQueue.main.async { self?.pauseLocal() }
+                }
+            }
+        })
+        var items: [UIMenuElement] = [audio, settings, sleep]
+        if computerPanel != nil {
+            items.insert(UIAction(title: "返回电脑投屏控制", image: UIImage(systemName: "desktopcomputer")) { [weak self] _ in
+                guard let self, let panel = self.computerPanel else { return }
+                self.present(panel, animated: true)
+            }, at: 0)
+        }
+        return UIMenu(title: "", options: .displayInline, children: items)
+    }
+
+    private func pauseForCast() {
+        casting = true
+        pauseLocal()
+        clearMedia()
+        releaseAudio()
+    }
+
+    private func handleBackground(lock: Bool = false, failed: Bool = false) {
+        guard Self.current === self, !casting, let player else { return }
+        let isLocked = lock || privacyBlocked || !UIApplication.shared.isProtectedDataAvailable
+        let mode: ExitMode = pipOn || pipByButton ? .pip : exitMode
+        let possible = !failed && compatibility == nil && !player.isExternalPlaybackActive &&
+            (pipOn || pip?.isPictureInPicturePossible == true)
+        let outcome = PlaybackPolicy.exit(mode: mode, playing: requested, locked: isLocked,
+                                          lockAudio: UserDefaults.standard.bool(forKey: PlaybackPreferences.lock),
+                                          pipPossible: possible, fallbackAudio: UserDefaults.standard.bool(forKey: PlaybackPreferences.fallback))
+        if mode == .pip && !possible && !isLocked && requested {
+            reason = compatibility == nil ? "系统画中画不可用，请检查系统设置和播放状态" : "兼容解码不支持画中画，可切回系统解码"
+        }
+        if outcome == .pip {
+            if !pipOn {
+                let check = DispatchWorkItem { [weak self] in
+                    guard let self, !self.pipOn, UIApplication.shared.applicationState == .background else { return }
+                    self.handleBackground(failed: true)
+                }
+                pipCheck?.cancel()
+                pipCheck = check
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: check)
+            }
+            return
+        }
+        pipCheck?.cancel()
+        if pipOn { restoring = true; pip?.stopPictureInPicture() }
+        if outcome == .pause { pauseLocal() }
+        if compatibility == nil && !player.isExternalPlaybackActive { picture.playerLayer.player = nil }
+        updateMedia()
+    }
+
+    func privacyChanged(_ blocked: Bool) {
+        guard privacyBlocked != blocked else { return }
+        privacyBlocked = blocked
+        if blocked { handleBackground(lock: true) }
+        else if UIApplication.shared.applicationState == .active { returned() }
+        updateMedia()
+    }
+
+    private func reportPipFailure(_ text: String) {
+        if UIApplication.shared.applicationState == .active {
+            tell(text: text)
+        } else {
+            handleBackground(failed: true)
+            reason = text
+        }
     }
 }

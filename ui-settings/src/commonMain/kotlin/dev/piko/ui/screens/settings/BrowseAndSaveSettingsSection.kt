@@ -82,7 +82,7 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
     val live = platform.liveActivitySettings?.takeIf {
-        match("灵动岛与实时活动", "实时活动", "Dynamic Island", "Live Activities", "靈動島", "ライブアクティビティ")
+        match("灵动岛与实时活动", "后台与画中画", "仅音频", "实时活动", "Dynamic Island", "Live Activities", "靈動島", "ライブアクティビティ")
     }
     val matchParse = match("文件名解析", "Parse file names", "ファイル名を解析", "파일 이름 분석", "檔案名稱解析")
     val matchHeuristic = isNameParsingEnabled && match("启发式折叠", "Smart grouping", "不要な項目を折りたたむ", "스마트 접기", "智慧摺疊")
@@ -159,7 +159,7 @@ internal fun BrowseSettingsSection(
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
     val live = platform.liveActivitySettings?.takeIf {
-        match("灵动岛与实时活动", "实时活动", "Dynamic Island", "Live Activities", "靈動島", "ライブアクティビティ")
+        match("灵动岛与实时活动", "后台与画中画", "仅音频", "实时活动", "Dynamic Island", "Live Activities", "靈動島", "ライブアクティビティ")
     }
     val matchParse = match("文件名解析", "Parse file names", "ファイル名を解析", "파일 이름 분석", "檔案名稱解析")
     val matchHeuristic = isNameParsingEnabled && match("启发式折叠", "Smart grouping", "不要な項目を折りたたむ", "스마트 접기", "智慧摺疊")
@@ -187,8 +187,8 @@ internal fun BrowseSettingsSection(
                     SettingsNavigationRow(
                         icon = Icons.Outlined.Notifications,
                         title = tr("灵动岛与实时活动", "Dynamic Island and Live Activities", "ライブアクティビティ", "", "靈動島與即時動態"),
-                        supporting = tr("检查自签扩展，测试锁屏进度", "Check the extension and test Lock Screen progress",
-                            "拡張機能とロック画面の表示を確認", "", "檢查自簽擴充功能，測試鎖定畫面進度"),
+                        supporting = tr("后台与画中画、系统播放控制、自签测试", "Background audio, PiP, media controls and signing test",
+                            "バックグラウンド再生、ピクチャインピクチャ、署名テスト", "", "背景播放、畫中畫、系統播放控制與自簽測試"),
                         onClick = live,
                     )
                 }

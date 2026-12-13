@@ -1,0 +1,63 @@
+name: Publish Piko 2.0.3 preview
+on:
+  push:
+    branches: [release/piko-2.0.3-preview.1]
+    paths: [.github/workflows/publish-piko-2-0-3-preview.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-piko-2-0-3-preview
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'lj487/piko'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: lj487/piko
+      BUILD_SHA: 641c8a402fb02c0f77a937d95d5e603481181ea8
+      TAG: piko-2.0.3-preview.1
+      RUN_ID: '49088661252'
+    steps:
+      - name: Download and verify the exact build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .head_sha)" = "$BUILD_SHA"
+          mkdir -p dist
+          while read -r id digest filename; do
+            test "$(gh api "repos/$REPO/actions/artifacts/$id" --jq .workflow_run.head_sha)" = "$BUILD_SHA"
+            gh api "repos/$REPO/actions/artifacts/$id/zip" > "$id.zip"
+            printf '%s  %s\n' "$digest" "$id.zip" | sha256sum -c -
+            unzip -p "$id.zip" "$filename" > "dist/$filename"
+            test -s "dist/$filename"
+            rm "$id.zip"
+          done <<'ARTIFACTS'
+          16669463696 ba329d5b847206fa83309360efda3eaef2028caa8f7ecbc8674d66cafe986110 piko-ios-arm64-2.0.3.ipa
+          16665903912 bb8e3b0a6f4743b064d51df0d4f819db8c31882723bb35b9cdef090cf7b9e5fc piko-windows-x64-2.0.3.msi
+          16665609623 70c1988ec4e519c01c999b427d3a30ffe94a3d938bc08f4d128aaf9d548c98e9 piko-windows-x64-2.0.3.7z
+          16665204498 10eeef09a0fb7aba5cf991bc22d64bab786f63f1324a59718bc85985d0a16ca4 piko-windows-arm64-2.0.3.7z
+          16665119716 30cc5bbb82660e684aaceb5ad906409bab201fea568f7a2f39f9b2bbcc7ded94 piko-windows-arm64-2.0.3.msi
+          ARTIFACTS
+          (cd dist && sha256sum *.msi *.7z *.ipa > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - name: Publish as a prerelease without changing Latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'NOTES'
+          ## Piko 2.0.3 测试版
+
+          - Windows x64 / ARM64：MSI 安装包和 7z 便携包。
+          - iOS：未签名 arm64 IPA，需要签名后才能安装。
+          - 下载后可用 `SHA256SUMS.txt` 校验文件。
+
+          **已知问题：** iOS 模拟器的多音轨 MKV 测试中，暂停拖动进度后恢复，进度可能卡住。此问题未修复；不等同于真机验收。Windows 打包、共享回归和 IPA 打包通过。
+
+          来源：[`641c8a4`](https://github.com/lj487/piko/commit/641c8a402fb02c0f77a937d95d5e603481181ea8) · [GitHub Actions](https://github.com/lj487/piko/actions/runs/49088661252)。本版不替换稳定版。
+          NOTES
+          gh release create "$TAG" dist/* --repo "$REPO" --target "$BUILD_SHA" \
+            --title 'Piko 2.0.3 Preview 1（Windows / iOS）' --prerelease --latest=false --notes-file release-notes.md
+          test "$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$BUILD_SHA"
+          gh release view "$TAG" --repo "$REPO" --json url,isDraft,isPrerelease,assets

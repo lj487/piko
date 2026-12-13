@@ -31,19 +31,25 @@ jobs:
             test "$(gh api "repos/$REPO/actions/artifacts/$id" --jq .workflow_run.head_sha)" = "$BUILD_SHA"
             gh api "repos/$REPO/actions/artifacts/$id/zip" > "$id.zip"
             printf '%s  %s\n' "$digest" "$id.zip" | sha256sum -c -
-            python3 - "$id.zip" "dist/$filename" <<'PY'
-          import pathlib, shutil, sys, zipfile
-          archive, output = sys.argv[1:]
-          suffix = pathlib.Path(output).suffix.lower()
-          with zipfile.ZipFile(archive) as z:
-              files = [f for f in z.infolist() if not f.is_dir() and pathlib.PurePosixPath(f.filename).suffix.lower() == suffix]
-              if len(files) != 1:
-                  raise RuntimeError(f"Expected one {suffix} asset, found {len(files)}")
-              with z.open(files[0]) as source, open(output, "wb") as dest:
-                  shutil.copyfileobj(source, dest)
+            python3 - "$id.zip" "$filename" <<'PY'
+          import pathlib, sys, zipfile
+          path, filename = sys.argv[1:]
+          with open(path, "rb") as f:
+              header = f.read(8)
+          suffix = pathlib.Path(filename).suffix
+          if suffix == ".msi":
+              assert header == bytes.fromhex("d0cf11e0a1b11ae1")
+          elif suffix == ".7z":
+              assert header[:6] == bytes.fromhex("377abcaf271c")
+          elif suffix == ".ipa":
+              with zipfile.ZipFile(path) as ipa:
+                  assert any(n.startswith("Payload/") and n.endswith(".app/Info.plist") for n in ipa.namelist())
+                  assert ipa.testzip() is None
+          else:
+              raise ValueError(f"Unexpected format {suffix}")
           PY
+            mv "$id.zip" "dist/$filename"
             test -s "dist/$filename"
-            rm "$id.zip"
           done <<'ARTIFACTS'
           16669463696 ba329d5b847206fa83309360efda3eaef2028caa8f7ecbc8674d66cafe986110 piko-ios-arm64-2.0.3.ipa
           16665903912 bb8e3b0a6f4743b064d51df0d4f819db8c31882723bb35b9cdef090cf7b9e5fc piko-windows-x64-2.0.3.msi

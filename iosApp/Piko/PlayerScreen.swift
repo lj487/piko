@@ -1735,6 +1735,23 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    func checkCompatibilityWhileLoading() {
+        final class Choice: NSObject, IosCompatibilityAction {
+            var count = 0
+            func choose() { count += 1 }
+        }
+        let choice = Choice()
+        detach(waitingFor: "Loading fixture")
+        preparingCompatibility(action: choice)
+        precondition(player == nil && !compatibilityButton.isHidden && compatibilityButton.isEnabled)
+        precondition(chrome.isUserInteractionEnabled && outputs.isUserInteractionEnabled)
+        compatibilityButton.sendActions(for: .touchUpInside)
+        precondition(choice.count == 1 && earlyCompatibility == nil)
+        preparingCompatibility(action: nil)
+        precondition(compatibilityButton.isHidden)
+        close()
+    }
+
     var compatibilityCheckTimelineMs: Int64 { Int64(Double(bar.value) * Double(durationMs)) }
     var compatibilityCheckZoom: CGFloat { picture.transform.a }
     var compatibilityCheckCanSeek: Bool { bar.isEnabled }

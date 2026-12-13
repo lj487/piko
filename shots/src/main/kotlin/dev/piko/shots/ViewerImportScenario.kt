@@ -120,9 +120,10 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
                         capture("restored", "Old clip.mp4")
                         if (width >= 600) {
                             scene.click("人物")
-                            check(scene.pumpUntil { scene.hasText("Person A") })
+                            capture("people-restored", "Person A")
                             scene.click("Person A")
-                            check(scene.pumpUntil { scene.hasText("Old clip.mp4") && scene.hasText("改名、归类") })
+                            capture("person", "改名、归类")
+                            check(scene.hasText("Old clip.mp4")) { scene.texts() }
                             scene.click("Old clip.mp4", androidx.compose.ui.input.pointer.PointerButton.Secondary)
                             capture("assignment", "归到另一个人")
                             check(!scene.hasText("移到待删除…")) { "只看模式不能移动原始文件" }

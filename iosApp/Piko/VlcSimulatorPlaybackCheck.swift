@@ -10,6 +10,10 @@ enum VlcSimulatorPlaybackCheck {
         guard !started else { return }
         started = true
         Task { @MainActor in
+            PlayerScreen().checkCompatibilityWhileLoading()
+            record("Early compatibility selection passed")
+            TelevisionDiscovery(style: .insetGrouped).checkDeviceSelection()
+            record("Cast selection and resolution failure feedback passed")
             await exercise(videoOnlyFixture, tracks: false, in: host)
             await exercise(fixture, tracks: true, in: host)
             record("MKV pause/seek/resume probe passed")

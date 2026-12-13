@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
@@ -249,7 +250,7 @@ fun ViewerPersonScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (choices.unifiedUi && chosen == null && person != null && index != null) {
                         shown.firstOrNull()?.let { first ->
-                            ViewerBanner(first.withPoster(index), Modifier.fillMaxWidth(), person.name) { play(first) }
+                            ViewerBanner(first.withPoster(index), Modifier.widthIn(max = 420.dp).fillMaxWidth(), person.name) { play(first) }
                         }
                         SectionTitle(person.name)
                         if (person.also.isNotEmpty()) Note("别名 · ${person.also.joinToString("、")}")

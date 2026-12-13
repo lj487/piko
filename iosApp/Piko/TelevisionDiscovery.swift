@@ -135,6 +135,22 @@ final class TelevisionDiscovery: UITableViewController, NetServiceDelegate {
         service.resolve(withTimeout: 6)
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    func checkDeviceSelection() {
+        loadViewIfNeeded()
+        devices = [.service(name: "Piko Test", type: Self.serviceType, domain: "local.", interface: nil)]
+        tableView.reloadData()
+        tableView(tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+        guard let service = resolver else { preconditionFailure("Selection did not start resolution") }
+        precondition(busy && !tableView.allowsSelection && navigationItem.prompt?.contains("Piko Test") == true)
+        precondition(service.type == "_piko-cast._tcp.")
+        netService(service, didNotResolve: [:])
+        service.stop()
+        precondition(!busy && resolver == nil && tableView.allowsSelection)
+        precondition(navigationItem.prompt?.contains("无法解析") == true)
+    }
+    #endif
+
     func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
         guard resolver === sender else { return }
         resolver = nil

@@ -61,6 +61,7 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
     }
 
     func isEnabled() -> Bool { wanted }
+    var permitsLiveDetails: Bool { activeAccess?.policy.covered == false }
     func delaySeconds() -> Int32 {
         let raw = UserDefaults.standard.object(forKey: Self.delayKey) as? Int ?? 15
         return Int32(exactly: raw).flatMap { Self.delays.contains($0) ? $0 : nil } ?? 15
@@ -261,6 +262,7 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
         access.coverWindow?.isHidden = true
         access.coverWindow?.rootViewController = nil
         access.coverWindow = nil
+        LiveProbe.shared.resumeLink()
     }
 }
 

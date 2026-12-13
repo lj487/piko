@@ -44,7 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -345,7 +344,7 @@ private fun Shot(model: Any, modifier: Modifier, onPlay: (() -> Unit)? = null) {
             .then(if (onPlay != null) Modifier.clickable(onClickLabel = play, onClick = onPlay) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        AsyncImage(model = model, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().then(if (blurred) Modifier.blur(12.dp) else Modifier))
+        if (!blurred) AsyncImage(model = model, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         if (onPlay != null) {
             Icon(
                 Icons.Filled.PlayArrow,

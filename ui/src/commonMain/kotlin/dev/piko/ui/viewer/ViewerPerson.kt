@@ -47,6 +47,7 @@ import dev.piko.shared.i18n.tr
 import dev.piko.shared.viewer.LoadFailure
 import dev.piko.shared.viewer.LoadProblem
 import dev.piko.shared.viewer.VideoSort
+import dev.piko.shared.viewer.marks
 import dev.piko.shared.viewer.ViewerWrites
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.ViewerMode
@@ -217,7 +218,8 @@ fun ViewerPersonScreen(
         // 只按打开这一页时看过没有来筛，免得放着放着列表自己变
         val finished = remember(personId, onlyUnwatched) { history.filter { it.finished }.mapTo(mutableSetOf()) { it.fileId } }
         val arranged = remember(all, choices.videoSort, onlyUnwatched, onlySubtitled, index, finished) {
-            arrangeVideos(all, choices.videoSort, onlyUnwatched, onlySubtitled, index?.subtitled) { it in finished }
+            val matching = if (onlySubtitled) all.filter { index.marks(it.id, it.name).subtitles } else all
+            arrangeVideos(matching, choices.videoSort, onlyUnwatched) { it in finished }
         }
         val shown = withPlugins(data, PluginHooks.VIDEOS, arranged) { list -> person?.let { personVideos(it, list) } }
         // Avoid waking hundreds of videos on a brief visit. Use the actual display order.
@@ -272,7 +274,7 @@ fun ViewerPersonScreen(
                     ChipRow {
                         SortChip(videoSorts(), choices.videoSort) { sort -> data.settings.change { it.copy(videoSort = sort) } }
                         Chip(tr("没看完", "Unwatched", "未視聴", "안 본 것", "沒看完"), onlyUnwatched) { onlyUnwatched = !onlyUnwatched }
-                        if (index?.subtitled != null) {
+                        if (index != null) {
                             Chip(tr("有字幕", "Subtitled", "字幕あり", "자막 있음", "有字幕"), onlySubtitled) { onlySubtitled = !onlySubtitled }
                         }
                     }
@@ -293,6 +295,7 @@ fun ViewerPersonScreen(
                 Poster(
                     card,
                     progress = history.progressOf(file.id),
+                    badge = if (choices.details.badges) index.marks(file.id, file.name).badge else null,
                     selected = chosen?.let { file.id in it },
                     onLongClick = { if (chosen == null && (choices.writes != ViewerWrites.VIEW || index?.editable == true)) editing = Editing.Video(file, person?.takeIf { editable }) },
                 ) { if (chosen != null) picked = if (file.id in chosen) chosen - file.id else chosen + file.id else if (choices.unifiedUi && index != null) detail = file else play(file) }
@@ -312,7 +315,7 @@ private fun startAt(shown: List<FileStat>, history: List<Watched>): Pair<FileSta
     return (shown.firstOrNull { it.id !in seen } ?: shown.first()) to tr("连续播放", "Play all", "連続再生", "연속 재생", "連續播放")
 }
 
-private fun videoSorts() = listOf(
+internal fun videoSorts() = listOf(
     Triple(VideoSort.NEW, tr("新的在前", "Newest first", "新しい順", "최신순", "新的在前"), Icons.Outlined.ArrowDownward),
     Triple(VideoSort.OLD, tr("旧的在前", "Oldest first", "古い順", "오래된 순", "舊的在前"), Icons.Outlined.ArrowUpward),
     Triple(VideoSort.LARGE, tr("大的在前", "Largest first", "大きい順", "큰 순", "大的在前"), Icons.Outlined.UnfoldMore),

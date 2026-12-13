@@ -94,6 +94,7 @@ class ReadBytesRetryTest {
                 request.url.encodedPath.endsWith("/v1/auth/signin") ->
                     respond("""{"access_token":"AT","refresh_token":"RT","sub":"U","expires_in":3600}""", headers = JSON_HEADERS)
                 request.url.encodedPath.endsWith("/drive/v1/files/file-id") -> {
+                    assertEquals("FETCH", request.url.parameters["usage"])
                     detailCalls++
                     if (recycled) {
                         respond("""{"error_code":9,"error":"file_in_recycle_bin"}""", HttpStatusCode.BadRequest, JSON_HEADERS)

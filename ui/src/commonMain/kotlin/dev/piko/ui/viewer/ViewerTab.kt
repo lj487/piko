@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BugReport
@@ -88,6 +89,7 @@ fun ViewerTab(
     tab: MainTab,
     scrollToTop: Int,
     onOpenPerson: (Person) -> Unit,
+    onSelectTab: (MainTab) -> Unit,
     onPlay: (FileStat, List<FileStat>) -> Unit,
     onOpenTransfers: () -> Unit,
     onOpenPane: (Screen) -> Unit,
@@ -101,7 +103,7 @@ fun ViewerTab(
     when (tab) {
         MainTab.PEOPLE -> PeopleTab(data, scrollToTop, onOpenPerson, onPlay)
         MainTab.LIBRARY -> PeopleTab(data, scrollToTop, onOpenPerson, onPlay, library = true)
-        MainTab.RECENT -> RecentTab(data, scrollToTop, onPlay, onOpenPerson)
+        MainTab.RECENT -> RecentTab(data, scrollToTop, onPlay, onOpenPerson, onSelectTab)
         MainTab.TRANSFERS -> Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             data.work?.let { WorkRows(data, it, onOpenPane, "tasks") } ?: ComputerTasksRow(data)
         }
@@ -181,6 +183,17 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
         if (classic || page == "privacy" || page == "player") {
             SettingsGroup(tr("偏好与隐私", "Preferences & privacy", "設定とプライバシー", "환경설정 및 개인정보", "偏好與隱私")) {
                 if (classic || page == "privacy") {
+                    val prefs = services.preferences
+                    val concealed by prefs.spoilerBlurFlow.collectAsStateWithLifecycle(
+                        initialValue = prefs.currentSnapshot.spoilerBlurEnabled,
+                    )
+                    SettingsSwitchRow(
+                        icon = Icons.Outlined.VisibilityOff,
+                        title = "隐藏封面",
+                        supporting = "首页、片库和人物海报不显示图片，网盘沿用防剧透设置",
+                        checked = concealed,
+                        onCheckedChange = { value -> scope.launch { prefs.setSpoilerBlurEnabled(value) } },
+                    )
                     if (lock != null) {
                         SettingsSwitchRow(
                             icon = Icons.Outlined.Lock,
@@ -1110,7 +1123,7 @@ private fun ManagementHome(data: ViewerData, transfers: () -> Unit, openPane: (S
             tr("电脑审核、Jasna 任务与远程回执", "Desktop review, Jasna and remote results", "PC確認・Jasna・リモート結果", "", "電腦審核、Jasna 任務與遠端回執"), Icons.Outlined.CloudDownload),
         ManagementPage("player", tr("播放设置", "Playback", "再生設定", "", "播放設定"),
             tr("画质、连续播放与播放器", "Quality, autoplay and player", "画質・連続再生・プレーヤー", "", "畫質、連續播放與播放器"), Icons.Outlined.SmartDisplay),
-        ManagementPage("details", "显示与交互", "任务详情、步骤耗时、路径、首页模块和人物海报墙", Icons.Outlined.Settings),
+        ManagementPage("details", "显示与交互", "任务详情、首页精选样式、模块顺序和海报墙", Icons.Outlined.Settings),
         ManagementPage("settings", tr("应用设置", "App settings", "アプリ設定", "", "應用程式設定"),
             tr("外观、语言、字幕、下载、网络与缓存", "Appearance, language, subtitles, downloads, network and cache", "外観・言語・字幕・ダウンロード・通信・キャッシュ", "", "外觀、語言、字幕、下載、網路與快取"), Icons.Outlined.Settings),
         ManagementPage("privacy", tr("安全与隐私", "Security and privacy", "セキュリティとプライバシー", "", "安全與隱私"),

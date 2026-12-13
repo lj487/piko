@@ -153,6 +153,7 @@ class IosPikoPlatform(
     private val folderImportFiles: Int = 20,
 ) : PikoPlatform {
     override val formFactor: FormFactor = FormFactor.Mobile
+    override val liveActivitySettings: () -> Unit = { dev.piko.ui.ios.IosActivityBridge.show() }
 
     // 桌面用 Standard（原文 "utilitarian products"）。iOS 的界面转场同样短，不跟着 Android 的 expressive 回弹
     override val motionStyle: MotionStyle = MotionStyle.Standard

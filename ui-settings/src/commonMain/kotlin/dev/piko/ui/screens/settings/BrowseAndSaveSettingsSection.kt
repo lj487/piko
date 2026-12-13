@@ -1,6 +1,7 @@
 package dev.piko.ui.screens.settings
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CleaningServices
@@ -80,6 +81,9 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     val isNameParsingEnabled by sessionManager.nameParsingFlow.collectAsStateWithLifecycle(initialValue = true)
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
+    val live = platform.liveActivitySettings?.takeIf {
+        match("灵动岛与实时活动", "实时活动", "Dynamic Island", "Live Activities", "靈動島", "ライブアクティビティ")
+    }
     val matchParse = match("文件名解析", "Parse file names", "ファイル名を解析", "파일 이름 분석", "檔案名稱解析")
     val matchHeuristic = isNameParsingEnabled && match("启发式折叠", "Smart grouping", "不要な項目を折りたたむ", "스마트 접기", "智慧摺疊")
     val matchBlur = match("缩略图防窥", "Blur thumbnails", "spoiler", "サムネイルをぼかす", "미리 보기 흐리게", "縮圖防窺")
@@ -91,7 +95,7 @@ internal fun hasBrowseSectionMatches(searchQuery: String): Boolean {
     val matchHwDec = platform.usesSharedPlayer && match("硬件解码", "Hardware decoding", "mpv", "hwdec", "ハードウェアデコード", "하드웨어 디코딩", "硬體解碼")
     val matchClipAuto = match("信息流自动续播", "Auto-extend feed clips", "clips", "feed", "フィード", "피드 클립", "資訊流自動續播")
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
-    return matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort ||
+    return live != null || matchParse || matchHeuristic || matchBlur || matchFoldersFirst || matchPerFolderSort ||
         matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchClipAuto || matchExitConfirm
 }
 
@@ -154,6 +158,9 @@ internal fun BrowseSettingsSection(
 
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
+    val live = platform.liveActivitySettings?.takeIf {
+        match("灵动岛与实时活动", "实时活动", "Dynamic Island", "Live Activities", "靈動島", "ライブアクティビティ")
+    }
     val matchParse = match("文件名解析", "Parse file names", "ファイル名を解析", "파일 이름 분석", "檔案名稱解析")
     val matchHeuristic = isNameParsingEnabled && match("启发式折叠", "Smart grouping", "不要な項目を折りたたむ", "스마트 접기", "智慧摺疊")
     val matchBlur = match("缩略图防窥", "Blur thumbnails", "spoiler", "サムネイルをぼかす", "미리 보기 흐리게", "縮圖防窺")
@@ -169,12 +176,23 @@ internal fun BrowseSettingsSection(
     val matchExitConfirm = match("退出瀑布流与信息流时确认", "Confirm before exiting", "gallery", "clips", "feed", "瀑布流", "信息流", "退出确认", "終了時に確認", "종료 시 확인", "結束時確認")
     val matchPlayGroup = matchPlayQuality || matchResumePlayback || matchReplacePlayerWindow || matchHwDec || matchClipAuto || matchExitConfirm
 
-    if (matchFilesGroup || matchPlayGroup) {
+    if (live != null || matchFilesGroup || matchPlayGroup) {
         SettingsSectionBlock(
             section = SettingsSection.Browse,
             first = firstSection == SettingsSection.Browse,
             onPositioned = { onSectionPositioned(SettingsSection.Browse, it) },
         ) {
+            if (live != null) {
+                SettingsGroup(tr("任务", "Tasks", "タスク", "", "任務")) {
+                    SettingsNavigationRow(
+                        icon = Icons.Outlined.Notifications,
+                        title = tr("灵动岛与实时活动", "Dynamic Island and Live Activities", "ライブアクティビティ", "", "靈動島與即時動態"),
+                        supporting = tr("检查自签扩展，测试锁屏进度", "Check the extension and test Lock Screen progress",
+                            "拡張機能とロック画面の表示を確認", "", "檢查自簽擴充功能，測試鎖定畫面進度"),
+                        onClick = live,
+                    )
+                }
+            }
             if (matchFilesGroup) {
                 SettingsGroup(tr("文件", "Files", "ファイル", "파일", "檔案")) {
                     if (matchParse) {

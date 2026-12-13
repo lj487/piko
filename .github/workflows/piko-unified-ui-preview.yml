@@ -22,14 +22,14 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.merged == true && github.event.pull_request.number == 41 && github.event.pull_request.head.ref == 'codex/piko-2.0')
     uses: ./.github/workflows/windows-package-verification.yml
     with:
-      version: ${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.2' || '2.0.0' }}
+      version: ${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.3' || '2.0.0' }}
   ios:
     if: github.event_name != 'pull_request' || (github.event.pull_request.merged == true && github.event.pull_request.number == 41 && github.event.pull_request.head.ref == 'codex/piko-2.0')
     uses: ./.github/workflows/ios-ipa.yml
     with:
-      version: ${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.2' || '2.0.0' }}
-      version-code: ${{ github.ref == 'refs/heads/codex/piko-2.0' && '2000002' || '2000000' }}
-      artifact-name: piko-${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.2' || '2.0.0' }}-ios-${{ github.sha }}
+      version: ${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.3' || '2.0.0' }}
+      version-code: ${{ github.ref == 'refs/heads/codex/piko-2.0' && '2000003' || '2000000' }}
+      artifact-name: piko-${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.3' || '2.0.0' }}-ios-${{ github.sha }}
   ios-validation:
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/ios-native.yml
@@ -57,7 +57,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: piko-${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.2' || '2.0.0' }}-checks-${{ github.sha }}
+          name: piko-${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.3' || '2.0.0' }}-checks-${{ github.sha }}
           path: |
             build/unified-preview/
             */build/reports/tests/

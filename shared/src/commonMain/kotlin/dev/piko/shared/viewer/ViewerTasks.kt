@@ -14,8 +14,14 @@ data class TaskPreferences(
     val mode: String = "精简显示", val expanded: Set<String> = emptySet(),
     val duration: Boolean = true, val paths: Boolean = false, val errors: Boolean = true,
     val autoExpand: Boolean = true, val columns: Int = 0,
-    val modules: List<String> = listOf("精选", "继续观看", "最近入库", "常看人物", "收藏"),
+    val modules: List<String> = listOf("精选", "继续观看", "最近入库", "最近更新人物", "随机发现", "常看人物", "收藏"),
     val hidden: Set<String> = emptySet(),
+    val badges: Boolean = true,
+    val pairedPortraits: Boolean = false,
+    val featuredTheme: FeaturedTheme = FeaturedTheme.SYSTEM,
+    val hiddenPicks: Set<String> = emptySet(),
+    val library: LibraryFilters = LibraryFilters(),
+    val homeFilter: VideoFilter = VideoFilter.ALL,
 )
 
 enum class Operation(val page: String, val title: String, val guide: String) {

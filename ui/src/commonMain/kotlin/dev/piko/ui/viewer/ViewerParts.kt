@@ -1,5 +1,9 @@
 package dev.piko.ui.viewer
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.aspectRatio
@@ -64,23 +68,49 @@ import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.imageThumbnailUrlOf
 
 /** 竖版海报的网格，手机上一行三张。 */
+private val LocalPosterGrid = androidx.compose.runtime.staticCompositionLocalOf<LazyGridState?> { null }
+
 @Composable
 internal fun PosterGrid(
     padding: PaddingValues,
     state: LazyGridState = rememberLazyGridState(),
     columns: Int = 0,
+    onColumns: ((Int) -> Unit)? = null,
     content: LazyGridScope.() -> Unit,
 ) {
     ToTopOnTap(state)
-    LazyVerticalGrid(
-        columns = if (columns in 2..4) GridCells.Fixed(columns) else GridCells.Adaptive(108.dp),
-        state = state,
-        contentPadding = PaddingValues(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.padding(padding).fillMaxSize(),
-        content = content,
-    )
+    val resize = androidx.compose.runtime.rememberUpdatedState(onColumns)
+    val count = androidx.compose.runtime.rememberUpdatedState(columns)
+    val pinch = if (onColumns == null) Modifier else Modifier.pointerInput(state) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            var scale = 1f
+            var current = count.value.takeIf { it > 0 } ?: state.layoutInfo.maxSpan.coerceIn(2, 4)
+            do {
+                val event = awaitPointerEvent()
+                if (event.changes.count { it.pressed } >= 2) {
+                    scale *= event.calculateZoom()
+                    event.changes.forEach { it.consume() }
+                    if (scale > 1.2f || scale < .83f) {
+                        current = (current + if (scale > 1f) -1 else 1).coerceIn(2, 4)
+                        resize.value?.invoke(current)
+                        scale = 1f
+                    }
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalPosterGrid provides state) {
+        LazyVerticalGrid(
+            columns = if (columns in 2..4) GridCells.Fixed(columns) else GridCells.Adaptive(108.dp),
+            state = state,
+            contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(padding).fillMaxSize().then(pinch),
+            content = content,
+        )
+    }
 }
 
 /** 再点一次当前标签就回到最上面；从别的页退回来时不动。 */
@@ -110,8 +140,18 @@ internal fun Poster(
 ) {
     val preferences = LocalPikoServices.current.preferences
     val blurred by preferences.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = preferences.currentSnapshot.spoilerBlurEnabled)
+    // 已显示的卡片不降级。滚动中新进入视口的卡片短暂等待，掠过即取消解码。
+    val grid = LocalPosterGrid.current
+    var deferred by remember(file.id, grid) { mutableStateOf(grid?.isScrollInProgress == true) }
+    if (deferred && !blurred) LaunchedEffect(file.id, grid) {
+        kotlinx.coroutines.delay(80)
+        deferred = false
+    }
+    val visibleFile = remember(file, blurred, deferred) {
+        if (blurred || deferred) file.copy(thumbnailLink = "", hash = "") else file
+    }
     PosterCard(
-        file = file,
+        file = visibleFile,
         isSelectionMode = selected != null,
         isSelected = selected == true,
         isSpoilerBlurred = blurred,
@@ -165,14 +205,15 @@ internal fun ViewerBanner(file: FileStat, modifier: Modifier = Modifier, title: 
     var attempt by remember(file) { mutableIntStateOf(0) }
     Box(modifier.aspectRatio(16f / 9f).clip(MaterialTheme.shapes.large)
         .combinedClickable(onClickLabel = "播放 ${file.name}", onLongClick = onLongClick, onClick = play)) {
-        androidx.compose.runtime.key(attempt) {
-            FileArtwork(item.visual, FileArtworkFormat.Poster, isSpoilerBlurred = blur,
+        if (blur) Text("封面已隐藏", Modifier.align(Alignment.Center))
+        else androidx.compose.runtime.key(file.id, item.visual.thumbnail, attempt) {
+            FileArtwork(item.visual, FileArtworkFormat.Poster,
                 modifier = Modifier.fillMaxSize(), onCoverError = { failed = true })
         }
         if (title != null) Text(title, Modifier.align(Alignment.BottomStart).fillMaxWidth()
             .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = .6f)).padding(10.dp),
             color = androidx.compose.ui.graphics.Color.White, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        if (failed) androidx.compose.material3.FilledTonalButton(
+        if (!blur && failed) androidx.compose.material3.FilledTonalButton(
             onClick = { failed = false; attempt++ }, modifier = Modifier.align(Alignment.Center)
         ) { Text("重试图片") }
     }

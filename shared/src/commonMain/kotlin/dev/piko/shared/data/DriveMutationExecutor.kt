@@ -10,6 +10,7 @@ import dev.piko.shared.log.logFolder
 import dev.piko.shared.util.withPikoLock
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.viewer.moveToPendingDelete
+import io.github.nihildigit.pikpak.FILE_USAGE_FETCH
 import io.github.nihildigit.pikpak.FileDetail
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileReactivatingException
@@ -1006,7 +1007,8 @@ internal class DriveMutationExecutor(
             for (attempt in 0..LINK_RETRY_DELAYS.size) {
                 lastError = null
                 try {
-                    val current = asked.getFile(fileId)
+                    // 索引和资料只需原文件下载链接，无需播放和转码详情。
+                    val current = asked.getFile(fileId, usage = FILE_USAGE_FETCH)
                     detail = current
                     val url = current.downloadUrl
                         ?: current.links.values.firstOrNull { it.url.isNotBlank() }?.url

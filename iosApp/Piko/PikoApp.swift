@@ -74,6 +74,7 @@ final class PikoAppDelegate: NSObject, UIApplicationDelegate {
 struct PikoApp: App {
     @UIApplicationDelegateAdaptor(PikoAppDelegate.self) private var appDelegate
     @StateObject private var hostState = PikoHostUiState()
+    @ObservedObject private var probe = LiveProbe.shared
 
     init() {
         IosCarPlaybackBridge.shared.register(delegate: CarPlayback())
@@ -81,6 +82,7 @@ struct PikoApp: App {
         if #available(iOS 17.0, *) { IosAssetBridge.shared.mimeKey = AVURLAssetOverrideMIMETypeKey }
         IosPrivacyLockBridge.shared.register(delegate: PrivacyLock.shared)
         IosPowerBridge.shared.register(delegate: PowerState())
+        IosActivityBridge.shared.register(delegate: LiveProbe.shared)
         PrivacyLock.shared.start()
     }
 
@@ -90,6 +92,7 @@ struct PikoApp: App {
                 // Compose 自己处理安全区与键盘避让，SwiftUI 再加一层会重复留白
                 .ignoresSafeArea()
                 .statusBar(hidden: hostState.statusBarHidden)
+                .sheet(isPresented: $probe.presented) { ProbeSettings(probe: probe) }
                 .onOpenURL { url in PikoApp.open(url) }
         }
     }
@@ -98,6 +101,10 @@ struct PikoApp: App {
 extension PikoApp {
     /// 浏览器里的磁力、ED2K 链接，以及在“文件”打开的种子。提交前先确认。
     static func open(_ url: URL) {
+        if url.scheme?.lowercased() == "piko-live" {
+            LiveProbe.shared.open(url)
+            return
+        }
         if let scheme = url.scheme?.lowercased(), scheme == "magnet" || scheme == "ed2k" {
             IosOpenBridge.shared.openLink(text: url.absoluteString)
             return

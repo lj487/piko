@@ -79,7 +79,7 @@ internal fun textDigest(text: String): String =
 internal fun indexCatalogDigest(view: CatalogView): String = textDigest(buildString {
     for ((row, path) in (view.videos + view.subtitles).sortedBy { it.first.id }) {
         append(kotlinx.serialization.json.buildJsonArray {
-            listOf(row.id, row.parent, path, row.name, row.size.toString(), row.hash, row.created).forEach { add(it) }
+            listOf(row.id, row.parent, path, row.name, row.size.toString(), row.hash, row.created, row.height.toString()).forEach { add(it) }
         }.toString()).append('\n')
     }
 })
@@ -116,6 +116,10 @@ internal fun phoneIndexText(index: PeopleIndex, base: String, stamp: String): St
                     add(file.size)
                     add(file.created)
                     add(file.hash)
+                    if (file.chineseExternal || file.height > 0) {
+                        add(file.chineseExternal)
+                        add(file.height)
+                    }
                 }
             }
         }

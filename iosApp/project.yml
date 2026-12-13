@@ -30,9 +30,12 @@ targets:
     deploymentTarget: "15.0"
     sources:
       - path: Piko
+      - path: LiveShared
       - path: build/mobilevlckit-3.7.3/COPYING.txt
         buildPhase: resources
     dependencies:
+      - target: PikoLive
+        embed: true
       - framework: build/mobilevlckit-3.7.3/MobileVLCKit.xcframework
         embed: true
         codeSign: true
@@ -45,6 +48,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: "$(PIKO_BUNDLE_ID)"
         DEVELOPMENT_TEAM: "$(PIKO_TEAM_ID)"
         CODE_SIGN_STYLE: Automatic
+        PROVISIONING_PROFILE_SPECIFIER: "$(PIKO_APP_PROFILE)"
         CODE_SIGN_ENTITLEMENTS: "$(PIKO_DLNA_ENTITLEMENTS)"
         INFOPLIST_FILE: Piko/Info.plist
         # Kotlin 框架由下面的构建脚本产出到这个目录，名字见 ui/build.gradle.kts 的 baseName
@@ -86,6 +90,28 @@ targets:
           if [ -z "$PIKO_TEAM_ID" ] || [ "$PIKO_TEAM_ID" = "TEAM_ID" ]; then
             echo "warning: 没有设置 PIKO_TEAM_ID，真机与归档会失败；模拟器构建不受影响"
           fi
+
+  PikoLive:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.1"
+    sources:
+      - path: PikoLive
+      - path: LiveShared
+    settings:
+      base:
+        PRODUCT_NAME: PikoLive
+        PRODUCT_BUNDLE_IDENTIFIER: "$(PIKO_BUNDLE_ID).PikoLive"
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "2000000"
+        DEVELOPMENT_TEAM: "$(PIKO_TEAM_ID)"
+        CODE_SIGN_STYLE: Automatic
+        PROVISIONING_PROFILE_SPECIFIER: "$(PIKO_LIVE_PROFILE)"
+        INFOPLIST_FILE: PikoLive/Info.plist
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
 
 schemes:
   Piko:

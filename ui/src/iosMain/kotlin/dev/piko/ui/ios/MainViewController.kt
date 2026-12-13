@@ -2,6 +2,7 @@
 
 package dev.piko.ui.ios
 
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -126,6 +127,11 @@ private fun IosRoot(
     services: PikoServices,
     platform: IosPikoPlatform,
 ) {
+    LaunchedEffect(services.clientManager) {
+        services.clientManager.currentClient.collect { client ->
+            IosActivityBridge.changed(client?.account.orEmpty())
+        }
+    }
     DisposableEffect(platform, services) {
         platform.refreshSystemMotion()
         val center = NSNotificationCenter.defaultCenter
@@ -174,12 +180,16 @@ private fun IosRoot(
     LaunchedEffect(interfaceStyle) {
         IosHostBridge.setUserInterfaceStyle(interfaceStyle)
     }
-    PikoApp(
-        services = services,
-        platform = platform,
-        appearance = appearance,
-        videoPlayer = videoPlayer,
-    )
+    androidx.compose.runtime.CompositionLocalProvider(
+        dev.piko.ui.LocalViewerInsets provides androidx.compose.ui.Modifier.safeDrawingPadding(),
+    ) {
+        PikoApp(
+            services = services,
+            platform = platform,
+            appearance = appearance,
+            videoPlayer = videoPlayer,
+        )
+    }
     KeepLayersInPlace()
 }
 

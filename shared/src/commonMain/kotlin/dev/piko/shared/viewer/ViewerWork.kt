@@ -343,27 +343,23 @@ class ViewerWork(
             val rules = peopleRules(index) ?: if (building) context.bookOf(organizationRules) else null
             if (building) reportIndex(owner, IndexProgress("正在汇总人物、视频和字幕", 2, running = true), StepState.ACTIVE)
             context.processing.refresh(owner)
-            var generated = show(index, view, rules)
+            val scanned = ScannedVideos(view)
+            var generated = show(index, view, rules, scanned)
             report(LibraryScanStage.LOOKUP, null)
             if (tpdb.ready) {
                 try {
-                    if (askTpdb(view, index).matched > 0) generated = show(index, view, rules)
+                    if (askTpdb(view, index).matched > 0) generated = show(index, view, rules, scanned)
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { context.note(e) }
             }
             if (building) reportIndex(owner, IndexProgress("正在核对人物分类资料", 3, running = true), StepState.ACTIVE)
-            if (rules != null && context.owner == owner && lookupJavdb(view, rules)) generated = show(index, view, rules)
+            if (rules != null && context.owner == owner && lookupJavdb(view, rules)) generated = show(index, view, rules, scanned)
             if (rules != null && context.owner == owner && lookUpAvbase(repairCodes(view, rules) + unknownCodes(fresh, rules))) {
                 if (context.owner != owner) return@withLock LibraryScanPhase.FAILED
-                generated = show(index, view, rules)
+                generated = show(index, view, rules, scanned)
             }
             if (building && generated != null && context.owner == owner) {
                 report(LibraryScanStage.WRITE_INDEX, null)
-                val subtitleCopies = Copies(view)
-                val current = generated.changed(
-                    files = view.videos.associate { (row, _) -> row.id to IndexedVideo(row.name, row.size, row.created, row.hash) },
-                    subtitled = view.videos.filter { (row, path) -> subtitleCopies.of(row, path).subtitles.isNotEmpty() }
-                        .mapTo(HashSet()) { (row, _) -> row.id },
-                )
+                val current = scanned.publishable(generated)
                 val cloudBase = checkNotNull(base)
                 val projected = projectCloudPeople(cloudBase, current, context.drive().cloudPeopleCommands(cloudBase.folder, context.repository(), cloudCommands(cloudBase.raw).mapTo(HashSet()) { it.id }))
                 val shown = parsePeopleIndex(projected.toString()) ?: throw dev.piko.shared.viewer.imports.ImportProblem("人物索引投影失败")
@@ -608,7 +604,7 @@ class ViewerWork(
     /** 没整理的视频在哪个文件夹；不知道为空串。 */
     fun unsortedPath(id: String): String = unsortedPaths[id].orEmpty()
 
-    private suspend fun show(index: PeopleIndex?, view: CatalogView, rules: ImportRules?): PeopleIndex? {
+    private suspend fun show(index: PeopleIndex?, view: CatalogView, rules: ImportRules?, scanned: ScannedVideos? = null): PeopleIndex? {
         val loose = view.unsorted(daysAgo(context.now(), ViewerTuning.config.unsortedDays))
         unsortedPaths = loose.associate { it.id to view.pathOf(it.parent).orEmpty() }
         unsortedRows.value = loose
@@ -648,7 +644,14 @@ class ViewerWork(
         val rendered = render(index)
         // An authoritative cloud projection must not be modified by a local-only growth pass:
         // it could revive hidden or detached people. The next complete scan republishes its baseline.
-        context.people.grow(local = { plain -> if (plain.cloudManaged) plain else if (index.updated == "19700102-000000") rendered else plain.growingWestern(view, performers, assigned.keys, rules) }) { plain ->
+        context.people.grow(local = { plain ->
+            val local = when {
+                plain.cloudManaged -> plain
+                index.updated == "19700102-000000" -> rendered
+                else -> plain.growingWestern(view, performers, assigned.keys, rules)
+            }
+            if (scanned != null && plain.updated == index.updated) scanned.display(local) else local
+        }) { plain ->
             if (plain.cloudManaged) dress(plain) else if (plain === index) rendered else render(plain)
         }
         return rendered

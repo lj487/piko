@@ -149,6 +149,8 @@ import dev.piko.ui.workbench.rememberActiveTransferCount
 import dev.piko.ui.workbench.rememberTransferActivity
 import io.github.nihildigit.pikpak.FileStat
 
+internal val LocalViewerInsets = androidx.compose.runtime.staticCompositionLocalOf<Modifier> { Modifier }
+
 @Composable
 internal fun MainFeedContent(
     compact: Boolean,
@@ -236,6 +238,8 @@ internal fun MainHomeContent(
                 .onSizeChanged(onMeasuredContentSize),
             label = "mainTab",
         ) { tab ->
+            // 分类栏在子页面 Scaffold 外。由这一层消费安全区，子页面不会再重复留白。
+            val viewerInsets = if (MainTab.unified) LocalViewerInsets.current else Modifier
             when (tab) {
                 MainTab.FILES -> {
                     WorkspaceContextHost(
@@ -275,7 +279,7 @@ internal fun MainHomeContent(
                     }
                 }
                 MainTab.TRANSFERS -> {
-                    Column(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().then(viewerInsets)) {
                         if (MainTab.unified) {
                             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                                 dev.piko.ui.viewer.ChipRow {
@@ -296,7 +300,7 @@ internal fun MainHomeContent(
                         }
                     }
                 }
-                MainTab.LIBRARY -> Column(Modifier.fillMaxSize()) {
+                MainTab.LIBRARY -> Column(Modifier.fillMaxSize().then(viewerInsets)) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         dev.piko.ui.viewer.ChipRow {
                             dev.piko.ui.viewer.Chip("影片与分类", true) { onTabClick(MainTab.LIBRARY) }
@@ -305,8 +309,8 @@ internal fun MainHomeContent(
                     }
                     Box(Modifier.weight(1f)) { viewerTab(tab) }
                 }
-                MainTab.PEOPLE, MainTab.RECENT -> viewerTab(tab)
-                MainTab.SETTINGS -> {
+                MainTab.PEOPLE, MainTab.RECENT -> Box(Modifier.fillMaxSize().then(viewerInsets)) { viewerTab(tab) }
+                MainTab.SETTINGS -> Box(Modifier.fillMaxSize().then(viewerInsets)) {
                     ProfileScreen(
                         viewerRows = if (ViewerMode.active) ({ viewerTab(tab) }) else null,
                         onLogout = onLogout,

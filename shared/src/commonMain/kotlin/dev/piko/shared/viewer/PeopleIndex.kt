@@ -71,7 +71,8 @@ class Person(
 }
 
 /** 索引里写着的一个视频，够摆出来，不用先问网盘。[hash] 是 GCID。 */
-class IndexedVideo(val name: String, val size: Long, val created: String, val hash: String)
+class IndexedVideo(val name: String, val size: Long, val created: String, val hash: String,
+    val chineseExternal: Boolean = false, val height: Int = 0)
 
 class PeopleIndex(
     val people: List<Person>,
@@ -196,7 +197,9 @@ private fun indexedVideo(element: JsonElement): IndexedVideo? {
     val item = element as? JsonArray ?: return null
     val name = item.getOrNull(0).text()
     val size = (item.getOrNull(1) as? JsonPrimitive)?.content?.toLongOrNull() ?: return null
-    return if (name.isEmpty()) null else IndexedVideo(name, size, item.getOrNull(2).text(), item.getOrNull(3).text())
+    return if (name.isEmpty()) null else IndexedVideo(name, size, item.getOrNull(2).text(), item.getOrNull(3).text(),
+        (item.getOrNull(4) as? JsonPrimitive)?.content == "true",
+        (item.getOrNull(5) as? JsonPrimitive)?.content?.toIntOrNull() ?: 0)
 }
 
 /** 是索引，但版本比这个应用认得的新：要更新应用。 */

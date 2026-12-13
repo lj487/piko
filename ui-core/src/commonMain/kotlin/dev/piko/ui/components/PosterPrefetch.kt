@@ -23,6 +23,10 @@ import kotlinx.coroutines.sync.withPermit
 @Composable
 fun PrefetchPosterPage(grid: LazyGridState, source: Any, count: Int, card: (Int) -> FileStat?) {
     val services = LocalPikoServices.current
+    val concealed by services.preferences.spoilerBlurFlow.collectAsState(
+        initial = services.preferences.currentSnapshot.spoilerBlurEnabled,
+    )
+    if (concealed) return
     val memory by services.memoryGovernor.policy.collectAsState()
     val budget by services.workloadGovernor.budget.collectAsState()
     val parallel = budget.coverPrefetchConcurrency.coerceAtMost(2)
@@ -35,8 +39,10 @@ fun PrefetchPosterPage(grid: LazyGridState, source: Any, count: Int, card: (Int)
         val loader = SingletonImageLoader.get(context)
         val permits = Semaphore(parallel)
         snapshotFlow {
-            val items = grid.layoutInfo.visibleItemsInfo
-            (items.lastOrNull()?.index ?: 0) to items.size
+            if (grid.isScrollInProgress) 0 to 0 else {
+                val items = grid.layoutInfo.visibleItemsInfo
+                (items.lastOrNull()?.index ?: 0) to items.size
+            }
         }.collectLatest { (next, visible) ->
             if (visible == 0 || next >= count) return@collectLatest
             delay(180)

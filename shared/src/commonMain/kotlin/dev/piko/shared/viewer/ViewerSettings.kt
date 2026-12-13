@@ -144,7 +144,9 @@ internal fun parseChoices(text: String): ViewerChoices? {
     return ViewerChoices(
         peopleSort = PeopleSort.entries.firstOrNull { it.name == word("peopleSort") } ?: defaults.peopleSort,
         videoSort = VideoSort.entries.firstOrNull { it.name == word("videoSort") } ?: defaults.videoSort,
-        details = root["details"]?.let { runCatching { Json.decodeFromJsonElement(TaskPreferences.serializer(), it) }.getOrNull() } ?: defaults.details,
+        details = root["details"]?.let { runCatching { Json.decodeFromJsonElement(TaskPreferences.serializer(), it) }.getOrNull() }?.let { saved ->
+            saved.copy(modules = (saved.modules + defaults.details.modules).distinct())
+        } ?: defaults.details,
         unifiedUi = word("unifiedUi").toBooleanStrictOrNull() ?: defaults.unifiedUi,
         videoFavourites = (root["videoFavourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),
         favourites = (root["favourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),

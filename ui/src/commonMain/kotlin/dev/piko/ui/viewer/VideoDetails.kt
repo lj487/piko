@@ -121,13 +121,13 @@ internal fun VideoDetails(data: ViewerData, index: PeopleIndex, initial: FileSta
 }
 
 @Composable
-internal fun LibraryFolders(paths: List<String>, dismiss: () -> Unit, select: (String?) -> Unit) {
+internal fun LibraryFolders(paths: List<String>, dismiss: () -> Unit, dimension: String = "文件夹", select: (String?) -> Unit) {
     var term by remember { mutableStateOf("") }
-    PikoDialog(onDismissRequest = dismiss, title = { Text("按文件夹筛选") }, text = {
+    PikoDialog(onDismissRequest = dismiss, title = { Text("按${dimension}筛选") }, text = {
         Column {
-            OutlinedTextField(term, { term = it }, label = { Text("搜索目录") }, singleLine = true)
+            OutlinedTextField(term, { term = it }, label = { Text("搜索$dimension") }, singleLine = true)
             LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                item { TextButton(onClick = { select(null) }) { Text("所有文件夹") } }
+                item { TextButton(onClick = { select(null) }) { Text("所有$dimension") } }
                 items(paths.filter { it.contains(term, true) }) { path ->
                     TextButton(onClick = { select(path) }) { Text(path) }
                 }

@@ -39,12 +39,23 @@ internal fun TaskOptions(data: ViewerData) {
     toggle("显示完整文件路径", prefs.paths) { p, b -> p.copy(paths = b) }
     toggle("显示详细错误原因", prefs.errors) { p, b -> p.copy(errors = b) }
     toggle("新失败时自动展开一次", prefs.autoExpand) { p, b -> p.copy(autoExpand = b) }
-    SectionTitle("人物海报墙")
+    SectionTitle("人物和片库海报墙")
+    toggle("显示无码和字幕角标", prefs.badges) { p, b -> p.copy(badges = b) }
     ChipRow {
         listOf(0, 2, 3, 4).forEach { n ->
             Chip(if (n == 0) "自适应" else "$n 列", prefs.columns == n) { data.preferences { it.copy(columns = n) } }
         }
     }
+    SectionTitle("首页精选")
+    toggle("两张竖版海报并排显示", prefs.pairedPortraits) { p, b -> p.copy(pairedPortraits = b) }
+    ChipRow {
+        FeaturedTheme.entries.forEach { theme ->
+            Chip(theme.label, prefs.featuredTheme == theme) { data.preferences { it.copy(featuredTheme = theme) } }
+        }
+    }
+    if (prefs.hiddenPicks.isNotEmpty()) TextButton(onClick = {
+        data.preferences { it.copy(hiddenPicks = emptySet()) }
+    }) { Text("恢复已隐藏的精选（${prefs.hiddenPicks.size}）") }
     SectionTitle("首页模块 · 点击名称显示或隐藏")
     prefs.modules.forEachIndexed { index, name ->
         ChipRow {

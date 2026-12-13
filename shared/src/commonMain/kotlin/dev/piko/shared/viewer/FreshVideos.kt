@@ -33,6 +33,7 @@ class FreshVideo(
     internal val sourceNames: Map<String, List<String>> = emptyMap(),
     internal val automaticDisplayNames: Map<String, String> = emptyMap(),
     internal val identifiedPeople: List<Person> = emptyList(),
+    val chineseExternal: Boolean = false,
 )
 
 /**
@@ -77,7 +78,7 @@ internal fun scanFreshPeople(
     val ids = index.people.mapTo(HashSet()) { it.id }
     val names = index.people.mapTo(HashSet()) { it.name }
     val personNames = PersonNames(index, rules?.data)
-    val subs by lazy { catalog.subtitlesByPath() }
+    val subs by lazy { Copies(catalog) }
     val videos = catalog.videos.filter { (row, _) -> row.id !in known }.mapNotNull { (row, path) ->
         val recent = row.created.take(10) >= from
         val owner = personOfFolder(path)
@@ -116,7 +117,8 @@ internal fun scanFreshPeople(
         val automaticNames = people.mapNotNull { name ->
             personNames.automaticDisplay(name, japaneseSources)?.let { name to it }
         }.toMap()
-        FreshVideo(row, path, people, kind, hasSubtitles(row, path, subs), sources, automaticNames, identified)
+        val copy = subs.of(row, path)
+        FreshVideo(row, path, people, kind, copy.subtitles.isNotEmpty(), sources, automaticNames, identified, copy.hasChineseSubtitle())
     }
     return FreshPeopleScan(index, videos)
 }
@@ -161,22 +163,16 @@ internal fun PeopleIndex.growingWestern(
     rules: ImportRules? = null,
 ): PeopleIndex {
     val personNames = PersonNames(this, rules?.data)
-    val subtitles by lazy { catalog.subtitlesByPath() }
+    val subtitles by lazy { Copies(catalog) }
     val matches = catalog.westernWithoutCast(this).mapNotNull { (row, path) ->
         if (row.id in assigned) return@mapNotNull null
         val sources = personNames.resolveAll(performersOf(row).orEmpty())
         val names = sources.keys.toList()
         if (names.isEmpty()) return@mapNotNull null
-        FreshVideo(row, path, names, PersonKind.WESTERN, hasSubtitles(row, path, subtitles), sources)
+        val copy = subtitles.of(row, path)
+        FreshVideo(row, path, names, PersonKind.WESTERN, copy.subtitles.isNotEmpty(), sources, chineseExternal = copy.hasChineseSubtitle())
     }.toList()
     return addingPeopleVideos(matches, updateRecent = false)
-}
-
-private fun CatalogView.subtitlesByPath() = subtitles.groupBy({ it.second }, { it.first.name.lowercase() })
-
-private fun hasSubtitles(row: CatalogRow, path: String, subtitles: Map<String, List<String>>): Boolean {
-    val prefix = stemOf(row.name).lowercase() + "."
-    return listOf(path, "$path/字幕").any { subtitles[it].orEmpty().any { name -> name.startsWith(prefix) } }
 }
 
 private fun PeopleIndex.addingPeopleVideos(fresh: List<FreshVideo>, updateRecent: Boolean): PeopleIndex {
@@ -229,8 +225,8 @@ private fun PeopleIndex.addingPeopleVideos(fresh: List<FreshVideo>, updateRecent
     return changed(
         people = withSources.values.toList(),
         recent = if (updateRecent) (fresh.sortedByDescending { it.row.created }.map { it.row.id } + recent).distinct().take(RECENT) else recent,
-        subtitled = subtitled?.plus(fresh.filter { it.subtitled }.map { it.row.id }),
-        files = files + fresh.associate { it.row.id to IndexedVideo(it.row.name, it.row.size, it.row.created, it.row.hash) },
+        subtitled = (subtitled.orEmpty() + fresh.filter { it.subtitled }.map { it.row.id }).takeIf { subtitled != null || it.isNotEmpty() },
+        files = files + fresh.associate { it.row.id to IndexedVideo(it.row.name, it.row.size, it.row.created, it.row.hash, it.chineseExternal, it.row.height) },
     )
 }
 

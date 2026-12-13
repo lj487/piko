@@ -817,6 +817,7 @@ fun PikoMainScaffold(
                                                     ViewerTab(
                                                         tab = tab,
                                                         scrollToTop = viewerScrollToTop,
+                                                        onSelectTab = ::onTabClick,
                                                         onOpenPerson = { backStack.add(Screen.Person(it.id, it.name)) },
                                                         onPlay = { file, playlist -> nav.playVideo(file, playlist) },
                                                         onOpenTransfers = nav::openTransfers,

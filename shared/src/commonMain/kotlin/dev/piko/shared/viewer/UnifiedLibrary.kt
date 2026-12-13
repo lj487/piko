@@ -44,15 +44,28 @@ fun PeopleIndex.libraryVideoIds(
     subtitledOnly: Boolean = false,
     watched: Set<String>? = null,
     unseenOnly: Boolean = false,
+    filters: LibraryFilters = LibraryFilters(),
 ): List<String> {
     val term = query.trim()
     val matches = if (term.isEmpty()) emptySet() else people.asSequence()
         .filter { it.matches(term) }
         .flatMap { it.videoIds.asSequence() }.toHashSet()
+    val selected = filters.person.takeIf { it.isNotEmpty() }?.let { person(it)?.videoIds.orEmpty().toHashSet() }
+    val order = when (filters.sort) {
+        VideoSort.NEW -> compareByDescending<Map.Entry<String, IndexedVideo>> { it.value.created }
+        VideoSort.OLD -> compareBy { it.value.created }
+        VideoSort.LARGE -> compareByDescending { it.value.size }
+        VideoSort.SMALL -> compareBy { it.value.size }
+        VideoSort.NAME -> compareBy { it.value.name.lowercase() }
+    }
     return files.asSequence().filter { (id, file) ->
         (favourites == null || id in favourites) &&
-            (!subtitledOnly || subtitled?.contains(id) == true) &&
+            (selected == null || id in selected) &&
+            (filters.year.isEmpty() || file.created.startsWith(filters.year)) &&
+            (filters.resolution == 0 || file.resolution == filters.resolution) &&
+            (!subtitledOnly || marks(id, file.name).subtitles) &&
+            (filters.mark == VideoFilter.ALL || marks(id, file.name).matches(filters.mark)) &&
             (!unseenOnly || watched?.contains(id) != true) &&
             (term.isEmpty() || id in matches || file.name.contains(term, true) || id.contains(term, true) || searchKeys[id]?.matches(term) == true)
-    }.sortedByDescending { it.value.created }.map { it.key }.toList()
+    }.sortedWith(order).map { it.key }.toList()
 }

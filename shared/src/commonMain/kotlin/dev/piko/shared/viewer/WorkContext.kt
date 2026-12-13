@@ -10,6 +10,7 @@ import dev.piko.shared.viewer.imports.JAV_ROOT
 import dev.piko.shared.viewer.imports.PikPakImportCloud
 import dev.piko.shared.viewer.imports.RuleData
 import dev.piko.shared.viewer.imports.stemOf
+import io.github.nihildigit.pikpak.FILE_USAGE_FETCH
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.getFile
 import kotlinx.coroutines.CoroutineScope
@@ -48,7 +49,7 @@ internal class WorkContext(
     fun editId(): String = newEditId(now())
 
     /** 现取的下载链接，会过期。 */
-    suspend fun link(fileId: String): String? = drive().getFile(fileId).downloadUrl
+    suspend fun link(fileId: String): String? = drive().getFile(fileId, usage = FILE_USAGE_FETCH).downloadUrl
 
     // ---- 整理规则 ----
 

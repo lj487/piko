@@ -245,10 +245,10 @@ final class TelevisionDiscovery: UITableViewController, NetServiceDelegate {
                     case "playing", "paused":
                         guard let current = media?(), current.id == movie.id else { throw Failure("手机已切换影片") }
                         let panel = WindowsControls(initial: state) { [self] action, position in
-                            guard media?()?.id == movie.id else { throw Failure("手机已切换影片") }
+                            guard self.media?()?.id == movie.id else { throw Failure("手机已切换影片") }
                             var body: [String: Any] = ["playbackId": id]
                             if let position { body["positionMillis"] = position }
-                            let result = try await request(receiver, action, body: action == "status" ? nil : body, token: token)
+                            let result = try await self.request(receiver, action, body: action == "status" ? nil : body, token: token)
                             guard result["playbackId"] as? String == id, result["fileId"] as? String == movie.id else {
                                 throw Failure("电脑端已切换或关闭影片")
                             }
@@ -295,7 +295,7 @@ final class TelevisionDiscovery: UITableViewController, NetServiceDelegate {
     private func request(_ receiver: URL, _ path: String, body: [String: Any]? = nil, token: String? = nil) async throws -> [String: Any] {
         try Task.checkCancellation()
         var request = URLRequest(url: receiver.appendingPathComponent(path))
-        request.timeoutInterval = path == "info" ? 4 : 24
+        request.timeoutInterval = ["info", "status"].contains(path) ? 4 : 24
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -31,7 +31,17 @@ jobs:
             test "$(gh api "repos/$REPO/actions/artifacts/$id" --jq .workflow_run.head_sha)" = "$BUILD_SHA"
             gh api "repos/$REPO/actions/artifacts/$id/zip" > "$id.zip"
             printf '%s  %s\n' "$digest" "$id.zip" | sha256sum -c -
-            unzip -p "$id.zip" "$filename" > "dist/$filename"
+            python3 - "$id.zip" "dist/$filename" <<'PY'
+          import pathlib, shutil, sys, zipfile
+          archive, output = sys.argv[1:]
+          suffix = pathlib.Path(output).suffix.lower()
+          with zipfile.ZipFile(archive) as z:
+              files = [f for f in z.infolist() if not f.is_dir() and pathlib.PurePosixPath(f.filename).suffix.lower() == suffix]
+              if len(files) != 1:
+                  raise RuntimeError(f"Expected one {suffix} asset, found {len(files)}")
+              with z.open(files[0]) as source, open(output, "wb") as dest:
+                  shutil.copyfileobj(source, dest)
+          PY
             test -s "dist/$filename"
             rm "$id.zip"
           done <<'ARTIFACTS'

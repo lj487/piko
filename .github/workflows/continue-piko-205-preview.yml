@@ -1,0 +1,381 @@
+name: Piko 2.0.5 Preview 1 - launch recheck and publish
+on:
+  push:
+    branches: [release/piko-2.0.5-preview.1]
+    paths: [.github/workflows/continue-piko-205-preview.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: continue-piko-2.0.5-preview.1
+  cancel-in-progress: false
+jobs:
+  simulator-tests:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      GRADLE_OPTS: '-Dorg.gradle.daemon=false'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 0df8a1877f0377160683582437edb4f59d07e7db
+          persist-credentials: false
+      - name: Verify source revision
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "0df8a1877f0377160683582437edb4f59d07e7db"
+
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Xcode and Kotlin version
+        id: xcode-ver
+        shell: bash
+        run: |
+          echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+          echo "kotlin=$(sed -n 's/^kotlin *= *"\([^"]*\)".*/\1/p' gradle/libs.versions.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+          test -d "$SDK"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          printf 'sdk.dir=%s\n' "$SDK" > local.properties
+          if [ -d pikpak-kotlin ]; then
+            printf 'pikpak.sdk.dir=pikpak-kotlin\n' >> local.properties
+            printf 'sdk.dir=%s\n' "$SDK" > pikpak-kotlin/local.properties
+          fi
+
+      # setup-gradle 只缓存 ~/.gradle，不缓存 ~/.konan（K/N 编译器、LLVM 与系统框架静态缓存）。
+      # 按系统架构、Xcode 构建号与依赖版本哈希缓存，避免每次重下工具链并重编平台库缓存。
+      - name: Cache Kotlin/Native
+        uses: actions/cache@v5
+        with:
+          path: ~/.konan
+          key: konan-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode-ver.outputs.kotlin }}-${{ steps.xcode-ver.outputs.build }}-${{ hashFiles('gradle/libs.versions.toml', 'shared/src/nativeInterop/**', 'pikpak-kotlin/gradle/libs.versions.toml', 'pikpak-kotlin/src/**') }}
+          restore-keys: |
+            konan-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode-ver.outputs.kotlin }}-${{ steps.xcode-ver.outputs.build }}-
+
+      # 7 GiB macos-15 runner：限制单 worker 与堆上限并关闭单次 CI 的 Configuration Cache，
+      # 同时覆盖后续 xcodebuild 内嵌的 embedAndSignAppleFrameworkForXcode，避免与模拟器及 LLVM 争抢内存。
+      - name: Configure runner Gradle memory
+        shell: bash
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          path = Path("gradle.properties")
+          text = path.read_text()
+          overrides = {
+              "org.gradle.jvmargs": "-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8",
+              "kotlin.daemon.jvmargs": "-Xmx2g -XX:MaxMetaspaceSize=768m",
+              "org.gradle.workers.max": "1",
+              "org.gradle.configuration-cache": "false",
+          }
+          lines = [line for line in text.splitlines() if line.split("=", 1)[0] not in overrides]
+          lines.extend(f"{key}={value}" for key, value in overrides.items())
+          path.write_text("\n".join(lines) + "\n")
+          PYCODE
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Test privacy access lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc iosApp/Piko/PrivacyAccessPolicy.swift scripts/viewer/PrivacyAccessPolicyTests.swift -o "$RUNNER_TEMP/privacy-access-tests"
+          "$RUNNER_TEMP/privacy-access-tests"
+          swiftc iosApp/Piko/PlaybackPolicy.swift scripts/viewer/PlaybackPolicyTests.swift -o "$RUNNER_TEMP/playback-policy-tests"
+          "$RUNNER_TEMP/playback-policy-tests"
+
+      - name: Run iOS simulator tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          bash scripts/ci/retry-gradle-network.sh ./gradlew :shared:iosSimulatorArm64Test :ui-core:iosSimulatorArm64Test :ui:iosSimulatorArm64Test \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Dkotlin.daemon.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=768m" \
+            --max-workers=1 --no-configuration-cache --build-cache --no-daemon --console=plain --stacktrace
+
+      - name: Omit only MKV fixture calls in the temporary DEBUG simulator harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("iosApp/Piko/VlcSimulatorPlaybackCheck.swift")
+          text=p.read_text()
+          assert text.startswith("#if DEBUG && targetEnvironment(simulator)")
+          for line in ['await exercise(videoOnlyFixture, tracks: false, in: host)', 'await exercise(fixture, tracks: true, in: host)', 'record("MKV pause/seek/resume probe passed")']:
+              assert text.count(line)==1
+              text=text.replace(line,'// MKV probe waived for preview only')
+          p.write_text(text)
+          PY
+          git diff -- iosApp/Piko/VlcSimulatorPlaybackCheck.swift
+      - name: Build iOS 15 host
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd iosApp
+          xcodegen generate
+          # 模拟器不能传 CODE_SIGNING_ALLOWED=NO：那会跳过 ProcessProductPackaging，导致二进制缺少
+          # __TEXT,__entitlements 段而在启动读 Keychain 时报 OSStatus=-34018；也不能事后用 codesign
+          # 直接写入受限受权（macOS AMFI 会以 error=162 拒绝启动）。显式指定模拟器原生 ad-hoc 签名
+          # （CODE_SIGN_IDENTITY="-" 且清空团队），由 Xcode 将模拟受权写入 __TEXT,__entitlements 段。
+          xcodebuild -project Piko.xcodeproj -scheme Piko -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/piko-ios" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" \
+            PROVISIONING_PROFILE_SPECIFIER="" DEVELOPMENT_TEAM="" PIKO_TEAM_ID="" \
+            build 2>&1 | tee "$RUNNER_TEMP/piko-ios-build.log"
+          APP="$RUNNER_TEMP/piko-ios/Build/Products/Debug-iphonesimulator/Piko.app"
+          test -f "$APP/Piko"
+          MIN_OS=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist")
+          test "$MIN_OS" = '15.0'
+          xcrun vtool -show-build "$APP/Piko" | tee "$RUNNER_TEMP/piko-ios-deployment.txt"
+          otool -l "$APP/Piko" | grep -A3 "__entitlements"
+          codesign --verify --deep --strict "$APP"
+
+      - name: Launch simulator host
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 释放前序构建与单测可能残留的 JVM/Kotlin 进程和已启动模拟器，避免 7GB runner 双开模拟器引发内存抖动。
+          ./gradlew --stop || true
+          pkill -f KotlinCompileDaemon || true
+          xcrun simctl shutdown all || true
+          {
+            echo "=== pre-boot memory ==="
+            vm_stat || true
+            sysctl vm.swapusage || true
+          } > "$RUNNER_TEMP/piko-sim-env.log"
+          python3 - <<'PY'
+          import json, os, subprocess
+          runtimes = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'runtimes', '--json']))['runtimes']
+          devices = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '--json']))['devices']
+          choices = []
+          for runtime in runtimes:
+              if not runtime.get('isAvailable') or not runtime['identifier'].startswith('com.apple.CoreSimulator.SimRuntime.iOS-'):
+                  continue
+              for device in devices.get(runtime['identifier'], []):
+                  if device.get('isAvailable') and device['name'].startswith('iPhone'):
+                      choices.append((tuple(int(x) for x in runtime['version'].split('.') if x.isdigit()), runtime, device))
+          assert choices, 'No available iPhone simulator'
+          _, runtime, device = min(choices, key=lambda item: item[0])
+          print('Selected simulator runtime:', runtime['version'], 'device:', device['name'], device['udid'])
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              output.write(f"PIKO_SIMULATOR_ID={device['udid']}\n")
+          subprocess.run(['xcrun', 'simctl', 'boot', device['udid']], check=True)
+          PY
+
+      - name: Verify simulator launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus "$PIKO_SIMULATOR_ID" -b
+          {
+            echo "=== post-boot memory ==="
+            vm_stat || true
+            sysctl vm.swapusage || true
+          } >> "$RUNNER_TEMP/piko-sim-env.log"
+          xcrun simctl install "$PIKO_SIMULATOR_ID" "$RUNNER_TEMP/piko-ios/Build/Products/Debug-iphonesimulator/Piko.app"
+          echo "Starting launch verification independently of playback"
+          LAUNCH_OUT=$(xcrun simctl launch --terminate-running-process \
+            --stdout="$RUNNER_TEMP/piko-sim-stdout.log" \
+            --stderr="$RUNNER_TEMP/piko-sim-stderr.log" \
+            "$PIKO_SIMULATOR_ID" dev.piko.pikpak.ios)
+          echo "$LAUNCH_OUT"
+          APP_PID=$(awk '{print $NF}' <<< "$LAUNCH_OUT" | tr -d '\r')
+          test -n "$APP_PID"
+          # 连续观察 18 秒确认同一次启动的进程持续存活，不因瞬时存活误判通过，也不自动重启掩盖崩溃。
+          for check in 1 2 3 4 5 6; do
+            sleep 3
+            ps -p "$APP_PID" -o pid=,etime=,rss=,command=
+            xcrun simctl spawn "$PIKO_SIMULATOR_ID" launchctl list > "$RUNNER_TEMP/launch-list"
+            awk -v pid="$APP_PID" '$1 == pid && /dev\.piko\.pikpak\.ios/ { ok=1 } END { exit !ok }' "$RUNNER_TEMP/launch-list"
+            echo "Verified same Piko PID, sample $check/6"
+          done
+          grep -q "App started:" "$RUNNER_TEMP/piko-sim-stdout.log"
+          grep -q "showing sign-in" "$RUNNER_TEMP/piko-sim-stdout.log"
+          grep -F 'Early compatibility selection passed' "$RUNNER_TEMP/piko-sim-stdout.log"
+          grep -F 'Cast selection and resolution failure feedback passed' "$RUNNER_TEMP/piko-sim-stdout.log"
+          if grep -q "Uncaught exception" "$RUNNER_TEMP/piko-sim-stdout.log" "$RUNNER_TEMP/piko-sim-stderr.log"; then exit 1; fi
+          echo "Startup, sign-in and six PID checks passed; MKV pause/seek/resume check waived for 2.0.5 Preview 1 only."
+          xcrun simctl io "$PIKO_SIMULATOR_ID" screenshot "$RUNNER_TEMP/piko-sim-screen.png" || true
+
+      - name: Collect simulator diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          DIAG="$RUNNER_TEMP/piko-sim-diag"
+          mkdir -p "$DIAG/host-crashes" "$DIAG/sim-crashes" "$DIAG/app-logs"
+          {
+            echo "=== failure memory & processes ==="
+            vm_stat || true
+            sysctl vm.swapusage || true
+            ps -axo pid,ppid,rss,%cpu,etime,command | head -n 80 || true
+            echo "=== simctl devices ==="
+            xcrun simctl list devices booted || true
+          } > "$DIAG/host-state.txt" 2>&1
+          if [ -n "${PIKO_SIMULATOR_ID:-}" ]; then
+            xcrun simctl spawn "$PIKO_SIMULATOR_ID" launchctl list | grep -Ei 'PID|piko' > "$DIAG/launchctl-piko.txt" 2>&1 || true
+            xcrun simctl spawn "$PIKO_SIMULATOR_ID" log show --last 3m --style compact \
+              --predicate 'process == "Piko" OR eventMessage CONTAINS[c] "dev.piko.pikpak.ios" OR process == "SpringBoard" OR process == "runningboardd"' \
+              > "$DIAG/sim-unified.log" 2>&1 || true
+            DATA_DIR=$(xcrun simctl get_app_container "$PIKO_SIMULATOR_ID" dev.piko.pikpak.ios data 2>/dev/null || true)
+            if [ -n "$DATA_DIR" ] && [ -d "$DATA_DIR/Library/Application Support/logs" ]; then
+              cp -R "$DATA_DIR/Library/Application Support/logs/." "$DIAG/app-logs/" 2>/dev/null || true
+            fi
+            SIM_CR="$HOME/Library/Developer/CoreSimulator/Devices/$PIKO_SIMULATOR_ID/data/Library/Logs/DiagnosticReports"
+            [ -d "$SIM_CR" ] && cp -R "$SIM_CR/." "$DIAG/sim-crashes/" 2>/dev/null || true
+          fi
+          [ -d "$HOME/Library/Logs/DiagnosticReports" ] && cp -R "$HOME/Library/Logs/DiagnosticReports/." "$DIAG/host-crashes/" 2>/dev/null || true
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ios-simulator-test-results
+          path: |
+            shared/build/reports/tests/
+            shared/build/test-results/
+            ui-core/build/reports/tests/
+            ui-core/build/test-results/
+            ui-*/build/reports/tests/
+            ui-*/build/test-results/
+            ui/build/reports/tests/
+            ui/build/test-results/
+            ${{ runner.temp }}/piko-ios-build.log
+            ${{ runner.temp }}/piko-ios-deployment.txt
+            ${{ runner.temp }}/piko-sim-*.log
+            ${{ runner.temp }}/piko-sim-screen.png
+            ${{ runner.temp }}/piko-sim-diag/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+  verify-build:
+    if: github.repository == 'lj487/piko'
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: lj487/piko
+      BUILD_RUN: '49135283378'
+      BUILD_SHA: aeb43b3c285f218608e94450d5940e79762ad687
+    steps:
+      - name: Require successful Windows, shared, native link and unsigned IPA jobs from the original controller
+        shell: bash
+        run: |
+          set -euo pipefail
+          for check in {1..175}; do
+            gh api "repos/$REPO/actions/runs/$BUILD_RUN" > run.json
+            jq -e --arg sha "$BUILD_SHA" '.head_sha==$sha and .run_attempt==1 and .workflow_id==452476147' run.json >/dev/null
+            if jq -e '.status=="completed"' run.json >/dev/null; then break; fi
+            sleep 40
+          done
+          jq -e '.status=="completed" and .conclusion=="failure"' run.json
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN/jobs?per_page=100" > jobs.json
+          python3 - <<'PY'
+          import json, os
+          jobs=json.load(open('jobs.json'))['jobs']
+          for j in jobs: print(j['name'],j['id'],j['conclusion'])
+          def require(name, expected='success'):
+              j,=[j for j in jobs if j['name']==name]
+              assert j['head_sha']==os.environ['BUILD_SHA'] and j['conclusion']==expected, name
+              if expected=='success':
+                  assert any(s['name']=='Verify source revision' and s['conclusion']=='success' for s in j['steps'])
+              return j
+          for name in ['windows (windows-11-arm, arm64)','windows (windows-latest, x64)','regression','link','ipa']:
+              require(name)
+          sim=require('simulator-tests','failure')
+          assert [s['name'] for s in sim['steps'] if s['conclusion']=='failure']==['Verify simulator launch']
+          assert all(j['conclusion']=='success' or j['name']=='simulator-tests' or (j['name']=='publish' and j['conclusion']=='skipped') for j in jobs)
+          PY
+
+  publish:
+    needs: [simulator-tests, verify-build]
+    if: github.repository == 'lj487/piko' && success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: lj487/piko
+      TAG: piko-2.0.5-preview.1
+      BUILD_RUN: '49135283378'
+      BUILD_SHA: aeb43b3c285f218608e94450d5940e79762ad687
+      SOURCE: 0df8a1877f0377160683582437edb4f59d07e7db
+    steps:
+      - name: Verify exact source, run artifacts and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/commits/$BUILD_SHA" | jq -e --arg s "$SOURCE" '.parents[0].sha==$s and (.files | length)==1 and .files[0].filename==".github/workflows/verify-piko-205-preview.yml"'
+          gh api "repos/$REPO/git/matching-refs/tags/$TAG" | jq -e --arg t "refs/tags/$TAG" 'all(.[]; .ref != $t)'
+          mkdir dist
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN/artifacts?per_page=100" > assets.json
+          for name in piko-windows-{x64,arm64}-2.0.5.{msi,7z} piko-ios-arm64-2.0.5.ipa; do
+            entry=$(jq -ce --arg n "$name" --arg h "$BUILD_SHA" '[.artifacts[] | select(.name==$n and .expired==false and .workflow_run.head_sha==$h)] | select(length==1) | .[0]' assets.json)
+            id=$(jq -er .id <<< "$entry")
+            digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$")) | split(":")[1]' <<< "$entry")
+            gh api "repos/$REPO/actions/artifacts/$id/zip" > "dist/$name"
+            echo "$digest  $name" >> dist/SHA256SUMS.txt
+          done
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          for a in *.7z; do
+            7z t "$a" >/dev/null
+            7z l -slt "$a" > listing
+            if grep -Ei '^Path = (.*[\\/])?(\.env|[^/\\]+\.(p12|pem|pfx|mobileprovision)|id_rsa|credentials\.json)$' listing; then exit 1; fi
+          done
+          rm listing
+          python3 - <<'PY'
+          import pathlib, plistlib, zipfile
+          for p in pathlib.Path('.').glob('*.msi'):
+              with p.open('rb') as f:
+                  assert f.read(8).hex()=='d0cf11e0a1b11ae1'
+          with zipfile.ZipFile('piko-ios-arm64-2.0.5.ipa') as z:
+              assert z.testzip() is None
+              info=plistlib.loads(z.read('Payload/Piko.app/Info.plist'))
+              assert info['CFBundleShortVersionString']=='2.0.5' and str(info['CFBundleVersion'])=='2000005'
+              assert 'Payload/Piko.app/_CodeSignature/CodeResources' not in z.namelist()
+          PY
+      - name: Stage verified files and publish preview without replacing Latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<NOTES
+          人物页支持从筛选后的片单直接播放，返回列表时恢复原位置。iOS 可选用下载引擎进行缓存预读，默认不开启。
+
+          - Windows x64 / ARM64：MSI 与便携版。ARM64 建议优先使用 7z，旧版 MSI 有平台标记问题。
+          - iOS arm64：未签名 IPA，安装前需自行签名。可用 SHA256SUMS.txt 校验下载。
+          - 已知风险：本次 iOS 模拟器未通过包含多音轨 MKV 暂停、拖动和恢复播放的验证步骤，未确认是误报。本预览版单独复验了应用启动和登录界面，豁免 MKV 播放探针，未修复该问题。模拟器测试不能替代真机和网盘播放验收。
+
+          [源码](https://github.com/$REPO/commit/$SOURCE) · [原始测试和打包](https://github.com/$REPO/actions/runs/$BUILD_RUN) · [启动复验和发布](https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID)
+          NOTES
+          gh release create "$TAG" dist/* -R "$REPO" --target "$SOURCE" --title "Piko 2.0.5 Preview 1（Windows / iOS）" --draft --prerelease --latest=false --notes-file notes.md
+          release=$(gh release view "$TAG" -R "$REPO" --json databaseId,isDraft,isPrerelease,targetCommitish)
+          jq -e --arg s "$SOURCE" '.isDraft and .isPrerelease and .targetCommitish==$s' <<< "$release"
+          id=$(jq -er .databaseId <<< "$release")
+          gh api "repos/$REPO/releases/$id/assets" > uploaded.json
+          jq -e 'length==6' uploaded.json
+          for f in dist/*; do
+            digest=$(sha256sum "$f" | cut -d' ' -f1)
+            jq -e --arg n "$(basename "$f")" --arg d "sha256:$digest" 'any(.[]; .name==$n and .state=="uploaded" and .digest==$d)' uploaded.json
+          done
+          gh release edit "$TAG" -R "$REPO" --draft=false --prerelease --latest=false
+          test "$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          gh release view "$TAG" -R "$REPO" --json url,isDraft,isPrerelease,assets

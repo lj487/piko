@@ -45,6 +45,7 @@ import dev.piko.shared.viewer.PersonKind
 import dev.piko.shared.viewer.SearchTerms
 import dev.piko.shared.viewer.ViewerData
 import dev.piko.shared.viewer.arrangePeople
+import dev.piko.shared.viewer.matchingPeople
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.FullScreenLoading
 import dev.piko.ui.components.PikoEmptyState
@@ -56,7 +57,6 @@ import dev.piko.ui.screens.drive.rememberFolderPoster
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
 import dev.piko.shared.viewer.libraryVideoIds
-import dev.piko.shared.viewer.matchingPeople
 import dev.piko.shared.viewer.isDraft
 import dev.piko.ui.navigation.MainTab
 import androidx.compose.runtime.produceState

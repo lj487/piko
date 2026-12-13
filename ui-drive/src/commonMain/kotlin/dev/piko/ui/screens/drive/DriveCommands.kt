@@ -10,6 +10,7 @@ import dev.piko.shared.data.isImportPreview
 import dev.piko.shared.state.FolderStructureOps
 import dev.piko.shared.upload.isUploading
 import dev.piko.data.repository.isPlayableVideo
+import dev.piko.shared.viewer.ViewerMode
 import io.github.nihildigit.pikpak.FileStat
 
 /*
@@ -134,7 +135,9 @@ internal fun itemCommands(place: CommandPlace, targets: List<FileStat>, fullyVau
     val hasTargets = targets.isNotEmpty()
     // 上传中、压缩包内、导入预览和本地只读条目不能写入；归档条目与普通文件同等支持重命名、移动、剪切、星标与移除
     val local = place == CommandPlace.LOCAL || targets.any { dev.piko.shared.data.LocalLocation.isLocal(it.id) }
-    val editable = hasTargets && !local && !inArchive && targets.none { it.isUploading || it.isImportPreview }
+    // 看片版只留移到“_待删除”与下载
+    val writable = !ViewerMode.active
+    val editable = writable && hasTargets && !local && !inArchive && targets.none { it.isUploading || it.isImportPreview }
     val settled = editable && targets.none { it.isVaulted || VirtualVaultLocation.isVirtualFolder(it.id) }
     val inRealFolder = place == CommandPlace.ROOT || place == CommandPlace.FOLDER
     val inContainerFolder = inRealFolder || place == CommandPlace.VIRTUAL_FOLDER
@@ -146,7 +149,7 @@ internal fun itemCommands(place: CommandPlace, targets: List<FileStat>, fullyVau
         rename = editable && !inTrash,
         share = settled && !inTrash,
         moveToTrash = hasTargets && !local && !inTrash && !inArchive,
-        restoreOrDelete = hasTargets && !local && inTrash,
+        restoreOrDelete = writable && hasTargets && !local && inTrash,
         moveCopyTo = settled && !inTrash,
         moveTo = editable && !inTrash,
         cut = editable && !inTrash,
@@ -156,8 +159,8 @@ internal fun itemCommands(place: CommandPlace, targets: List<FileStat>, fullyVau
             !it.isUploading && !it.isVaulted && !VirtualVaultLocation.isVirtualFolder(it.id) && !it.isImportPreview && (it.isFolder || it.isPlayableVideo())
         },
         // 压缩包里解压的是选中的几项本身，不是选中项里的压缩包
-        extract = hasTargets && !local && !inTrash && (inArchive || targets.any { !it.isVaulted && !VirtualVaultLocation.isVirtualFolder(it.id) && !it.isImportPreview && (it.isExtractableArchive || it.isArchiveVolume) }),
-        removeRecord = hasTargets && !local && eventLog,
+        extract = writable && hasTargets && !local && !inTrash && (inArchive || targets.any { !it.isVaulted && !VirtualVaultLocation.isVirtualFolder(it.id) && !it.isImportPreview && (it.isExtractableArchive || it.isArchiveVolume) }),
+        removeRecord = writable && hasTargets && !local && eventLog,
         // 回收站与压缩包里的不在网盘里。库（星标、最近添加、播放历史、查重的结果）里要做的是回到原处、下载、移走或删除，
         // 不给：移动端面板在最近添加里已满 8 行，见 MobilePanelSizeTest。搜索结果的条目仍在各自的文件夹里，清单按所在文件夹写，照常给
         vault = vaultContext && targets.any { !it.isFolder || it.id !in fullyVaultedFolders },
@@ -205,5 +208,8 @@ internal fun driveCommands(input: CommandInputs): DriveCommands = with(input) {
         } else browsableFolder || local,
         // 默认存进眼前的真实目录（InstantSheetState.followDriveFolder）
         addLink = realFolder || place == CommandPlace.SEARCH,
-    )
+    ).let {
+        if (!ViewerMode.active) it
+        else it.copy(create = false, paste = false, emptyPlace = false, findDuplicates = false, canonicalNaming = false, addLink = false)
+    }
 }

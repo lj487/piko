@@ -18,13 +18,12 @@ class PikoLocaleTest {
                 AppLanguage.SYSTEM,
                 AppLanguage.ZH_CN,
                 AppLanguage.ZH_HANT,
-                AppLanguage.KO,
                 AppLanguage.JA,
                 AppLanguage.EN,
             ),
-            AppLanguage.entries,
+            AppLanguage.selectable,
         )
-        AppLanguage.entries.forEach {
+        AppLanguage.selectable.forEach {
             assertEquals(it, AppLanguage.fromStorage(it.tag.lowercase()))
             assertEquals(it, AppLanguage.fromStorage(it.name.lowercase()))
         }
@@ -35,7 +34,7 @@ class PikoLocaleTest {
             assertEquals(AppLanguage.ZH_HANT, AppLanguage.fromStorage(raw), raw)
         }
         for (raw in listOf("KO", "ko", "ko-KR", "ko_KR")) {
-            assertEquals(AppLanguage.KO, AppLanguage.fromStorage(raw), raw)
+            assertEquals(AppLanguage.EN, AppLanguage.fromStorage(raw), raw)
         }
         for (raw in listOf("JA", "ja", "ja-JP", "ja_JP")) {
             assertEquals(AppLanguage.JA, AppLanguage.fromStorage(raw), raw)
@@ -71,8 +70,8 @@ class PikoLocaleTest {
             assertEquals(AppLanguage.JA, PikoLocale.effectiveLanguage)
 
             PikoLocale.bindSystemLocale("ko-KR")
-            assertEquals(AppLanguage.KO, PikoLocale.effectiveLanguage)
-            assertEquals(AppLanguage.KO, PikoLocale.resolve(AppLanguage.SYSTEM))
+            assertEquals(AppLanguage.EN, PikoLocale.effectiveLanguage)
+            assertEquals(AppLanguage.EN, PikoLocale.resolve(AppLanguage.SYSTEM))
 
             PikoLocale.bindSystemLocale("de-DE")
             assertEquals(AppLanguage.EN, PikoLocale.effectiveLanguage)
@@ -89,7 +88,7 @@ class PikoLocaleTest {
             assertEquals("星标", DriveLibrary.STARRED.title)
             assertEquals("名称", PikoSortField.NAME.label)
             assertEquals("英语", dev.piko.shared.media.player.languageName("eng"))
-            for (language in listOf(AppLanguage.ZH_HANT, AppLanguage.EN, AppLanguage.JA, AppLanguage.KO)) {
+            for (language in listOf(AppLanguage.ZH_HANT, AppLanguage.EN, AppLanguage.JA)) {
                 PikoLocale.apply(language)
                 assertEquals(language, PikoLocale.effectiveLanguageState.value)
                 assertNotEquals("星标", DriveLibrary.STARRED.title)
@@ -136,6 +135,8 @@ class PikoLocaleTest {
     fun `root aliases remain valid across languages and do not replace folder names`() {
         try {
             PikoLocale.apply(AppLanguage.KO)
+            assertEquals(AppLanguage.EN, PikoLocale.effectiveLanguage)
+            kotlin.test.assertTrue(AppLanguage.KO !in AppLanguage.selectable)
             for (root in listOf("网盘", "我的网盘", "雲端硬碟", "我的雲端硬碟", "My drive", "マイドライブ", "내 드라이브")) {
                 assertEquals(listOf("目录"), dev.piko.shared.state.addressPathNames("$root/目录", emptyList()), root)
             }

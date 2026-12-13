@@ -1,5 +1,6 @@
 package dev.piko.shared.preferences
 
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.data.auth.AppLanguage
 import dev.piko.data.auth.CachePolicyDefaults
 import dev.piko.data.auth.DownloadConcurrencyDefaults
@@ -194,7 +195,7 @@ class StoredPikoPreferences(
     }
 
     private val spoiler = MutableStateFlow(settings.get(KEY_SPOILER, "false").toBoolean())
-    private val autoCheckUpdates = MutableStateFlow(settings.get(KEY_AUTO_CHECK_UPDATES, "true").toBoolean())
+    private val autoCheckUpdates = MutableStateFlow(settings.get(KEY_AUTO_CHECK_UPDATES, "true").toBoolean() && !ViewerMode.active)
     private val autoDetectClipboardLinks = MutableStateFlow(settings.get("ui.autoDetectClipboardLinks") == "true")
     private val reduceMotion = MutableStateFlow(
         settings.get(KEY_MOTION_PREFERENCE).equals("Reduced", ignoreCase = true) ||
@@ -226,8 +227,8 @@ class StoredPikoPreferences(
     private val nameParsing = MutableStateFlow(settings.get(KEY_NAME_PARSING, "true").toBoolean())
     private val bundleSubtitles = MutableStateFlow(settings.get(KEY_BUNDLE_SUBTITLES, "true").toBoolean())
     private val autoCleanNames = MutableStateFlow(settings.get(KEY_AUTO_CLEAN_NAMES, "false").toBoolean())
-    private val settingsSync = MutableStateFlow(settings.get(KEY_SETTINGS_SYNC, "true").toBoolean())
-    private val syncPlayHistory = MutableStateFlow(settings.get(KEY_SYNC_PLAY_HISTORY, "true").toBoolean())
+    private val settingsSync = MutableStateFlow(settings.get(KEY_SETTINGS_SYNC, "true").toBoolean() && !ViewerMode.active)
+    private val syncPlayHistory = MutableStateFlow(settings.get(KEY_SYNC_PLAY_HISTORY, "true").toBoolean() && !ViewerMode.active)
     private val themeMode = MutableStateFlow(settings.get(KEY_THEME_MODE).ifEmpty { null })
     // 兼容旧版将水墨屏存成 themeSeed == "EINK" 的本机配置：平滑迁至设备本地开关 ui.einkMode，不再污染同步主题色
     private val rawThemeSeed = settings.get(KEY_THEME_SEED).ifEmpty { null }

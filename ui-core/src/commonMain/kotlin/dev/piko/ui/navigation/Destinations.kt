@@ -1,6 +1,7 @@
 package dev.piko.ui.navigation
 
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.viewer.ViewerMode
 
 import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.Serializable
@@ -49,6 +50,14 @@ sealed interface Screen : NavKey {
     @Serializable
     data class Library(val libraryId: String) : Screen
 
+    /** 看片版：查重。 */
+    @Serializable
+    data object Duplicates : Screen
+
+    /** 看片版：一个人的视频。 */
+    @Serializable
+    data class Person(val personId: String, val personName: String) : Screen
+
     @Serializable
     data class VideoPlayer(
         val fileId: String,
@@ -77,10 +86,32 @@ sealed interface Screen : NavKey {
 }
 
 enum class MainTab(private val titleText: () -> String) {
+    /** 统一布局和经典布局的入口顺序见 [shown]。 */
+    PEOPLE({ tr("人物", "People", "人物", "인물", "人物") }),
+    RECENT({ tr("最近", "Recent", "最近", "최근", "最近") }),
     FILES({ tr("文件", "Files", "ファイル", "파일", "檔案") }),
     TRANSFERS({ tr("任务", "Tasks", "タスク", "작업", "任務") }),
+    LIBRARY({ tr("片库", "Library", "ライブラリ", "", "片庫") }),
     SETTINGS({ tr("我的", "Me", "マイページ", "내 정보", "我的") }),
 ;
 
-    val title: String get() = titleText()
+    val title: String get() = if (this == RECENT && unified)
+        tr("首页", "Home", "ホーム", "", "首頁") else titleText()
+
+
+    val inBar: MainTab get() = when {
+        unified && this == FILES -> LIBRARY
+        ViewerMode.active && !unified && this == TRANSFERS -> SETTINGS
+        else -> this
+    }
+
+    companion object {
+        val unified: Boolean get() = ViewerMode.active && ViewerMode.data?.settings?.unifiedUi != false
+        val shown: List<MainTab> get() = when {
+            unified -> listOf(RECENT, PEOPLE, LIBRARY, TRANSFERS, SETTINGS)
+            ViewerMode.active -> listOf(PEOPLE, RECENT, FILES, SETTINGS)
+            else -> listOf(FILES, TRANSFERS, SETTINGS)
+        }
+        val home: MainTab get() = if (unified) RECENT else if (ViewerMode.active) PEOPLE else FILES
+    }
 }

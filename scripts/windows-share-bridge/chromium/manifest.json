@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "用 Piko 打开分享",
+  "version": "0.1.0",
+  "description": "把当前 PikPak 分享页交给 Windows Piko。",
+  "permissions": ["activeTab"],
+  "action": { "default_popup": "popup.html" }
+}

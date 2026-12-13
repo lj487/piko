@@ -12,19 +12,27 @@ import dev.piko.shared.download.PikoDownloadCoordinator
 import dev.piko.shared.download.createIosDownloadStorage
 import dev.piko.shared.media.IosClipCache
 import dev.piko.shared.media.PikoMediaRepository
+import dev.piko.shared.auth.IosKeychainVault
 import dev.piko.shared.network.createIosAuxiliaryHttpClient
+import dev.piko.shared.network.createIosGatedClients
 import dev.piko.shared.preferences.createIosPreferences
 import dev.piko.shared.scrape.MetaTubeService
 import dev.piko.shared.storage.IosAppDirectories
 import dev.piko.shared.storage.SandboxPaths
 import dev.piko.shared.sync.PortableSyncCipher
 import dev.piko.shared.upload.createIosUploadSources
+import dev.piko.shared.viewer.ViewOnlyGate
+import dev.piko.shared.viewer.ViewerData
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.faces.AccelerateMath
+import dev.piko.shared.viewer.faces.faceKit
 import dev.piko.ui.PikoServices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -42,8 +50,10 @@ fun createIosServices(
     /** Keychain 的 service 名，包名变形，跨版本必须稳定，不然读不回已存的会话。 */
     keychainService: String,
 ): PikoServices {
+    // 看片版：先立闸门，后面的偏好、网络与界面都照它来
+    val gate = ViewOnlyGate().also { ViewerMode.gate = it }
     val preferences = createIosPreferences(directories, "$keychainService.preferences")
-    val clientManager = PikoClientManager(createIosSessionStore(keychainService), appScope)
+    val clientManager = PikoClientManager(createIosSessionStore(keychainService), appScope, gated = createIosGatedClients(gate))
     val clipCache = IosClipCache(SandboxPaths.resolveDirectory(directories.caches, "clip-cache"))
     val mediaRepository = PikoMediaRepository(
         clientManager,
@@ -95,7 +105,7 @@ fun createIosServices(
             .drop(1)
             .collect { (cap, days) -> cacheManager.applyPolicy(cap, days) }
     }
-    return PikoServices(
+    val services = PikoServices(
         platformPreferences = preferences,
         clientManager = clientManager,
         mediaRepository = mediaRepository,
@@ -109,4 +119,26 @@ fun createIosServices(
         syncCipher = PortableSyncCipher(),
         metaTube = MetaTubeService(preferences, cacheStore, appScope) { createIosAuxiliaryHttpClient() },
     )
+    val viewer = ViewerData(
+        cache = FilePikoCacheStore(SandboxPaths.resolveDirectory(directories.caches, "viewer")),
+        kept = FilePikoCacheStore(SandboxPaths.resolveDirectory(directories.support, "viewer")),
+        scope = appScope,
+        client = { services.clientManager.currentClient.value },
+        repository = { services.driveRepository },
+        lock = IosViewerLock,
+        web = IosViewerWeb(),
+        tools = IosPictureTools { services.mediaRepository },
+        secrets = IosViewerSecrets(IosKeychainVault("dev.piko.viewer")),
+        faces = faceKit(SandboxPaths.resolveDirectory(directories.caches, "viewer-faces"), IosViewerWeb(), AccelerateMath),
+        files = IosViewerFiles,
+        scripts = dev.piko.shared.viewer.plugins.JscScriptEngine,
+        notices = IosViewerNotices,
+        canKeepAlive = true,
+        preloadPeople = true,
+    )
+    ViewerMode.data = viewer
+    appScope.launch {
+        clientManager.currentClient.map { it?.account }.distinctUntilChanged().collect { account -> account?.let { viewer.open(it) } }
+    }
+    return services
 }

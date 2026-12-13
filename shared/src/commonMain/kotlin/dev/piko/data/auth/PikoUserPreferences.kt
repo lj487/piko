@@ -37,7 +37,7 @@ data class SnailMode(
 object PlayerGestureDefaults {
     const val SEEK_STEP_SECONDS = 10
     val SeekStepChoices = listOf(1, 2, 5, 10, 15, 30)
-    const val BOOST_SPEED = 2f
+    const val BOOST_SPEED = 2.5f
     val BoostSpeedChoices = listOf(1.5f, 2f, 2.5f, 3f, 3.5f)
 
     /** 播放画质自动档：按网络速度与当前倍速自动升降画质（默认），仅用于在线播放。 */
@@ -79,9 +79,12 @@ enum class AppLanguage(val tag: String, val nativeLabel: String) {
     EN("en", "English");
 
     companion object {
+        // KO remains a decoder hint for legacy subtitle/document metadata only.
+        val selectable = entries.filterNot { it == KO }
+
         fun fromStorage(raw: String?): AppLanguage {
             val normalized = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return SYSTEM
-            entries.firstOrNull {
+            selectable.firstOrNull {
                 it.name.equals(normalized, ignoreCase = true) || it.tag.equals(normalized, ignoreCase = true)
             }?.let { return it }
             val parts = normalized.lowercase().split('-', '_').filter { it.isNotEmpty() }
@@ -94,7 +97,7 @@ enum class AppLanguage(val tag: String, val nativeLabel: String) {
                     parts.size == 1 || parts.any { it in SIMPLIFIED_CHINESE_REGIONS } -> ZH_CN
                     else -> SYSTEM
                 }
-                "ko" -> KO
+                "ko" -> EN
                 "ja" -> JA
                 "en" -> EN
                 else -> SYSTEM

@@ -2,6 +2,7 @@
 
 package dev.piko.ui.ios
 
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -12,6 +13,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.PikoLocale
 import dev.piko.shared.log.LogLevel
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.viewer.player.OwnPlayer
+import dev.piko.shared.viewer.player.PlayerGuard
 import dev.piko.shared.memory.MemoryTrim
 import dev.piko.shared.network.createIosAuxiliaryHttpClient
 import dev.piko.shared.storage.SandboxPaths
@@ -61,6 +64,17 @@ fun MainViewController(): UIViewController = ComposeUIViewController {
     )
 }
 
+/** 系统在后台叫醒时，界面还没建：先把服务建起来。 */
+internal fun iosViewerData(): dev.piko.shared.viewer.ViewerData? {
+    IosProcess.services
+    return dev.piko.shared.viewer.ViewerMode.data
+}
+
+/** 等登录恢复好。 */
+internal suspend fun iosSignedIn() {
+    IosProcess.services.clientManager.currentClient.first { it != null }
+}
+
 /** UIKit entrypoints run on the main thread; service ownership outlives every controller. */
 private object IosProcess {
     init { PikoLocale.bindSystemLocale(NSLocale.currentLocale.localeIdentifier) }
@@ -98,15 +112,14 @@ private object IosProcess {
 
     val services = createIosServices(directories, appScope, keychainService)
     val platform = IosPikoPlatform(directories)
-    val videoPlayer: VideoPlayerHost = VideoPlayerHost.InApp { screen, onBack ->
-        IosVideoPlayerScreen(
-            initialFileId = screen.fileId,
-            initialFileName = screen.fileName,
-            initialLocalPath = screen.localPath,
-            initialStartMillis = screen.startMillis,
-            onBackClick = onBack,
-        )
+    // 默认用系统播放器；自绘的（PlayerScreen.swift）在“我的”里打开，异常退出过就自动不用
+    private val playerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    init {
+        OwnPlayer.guard = PlayerGuard(IosPlayerMarks)
     }
+
+    val videoPlayer: VideoPlayerHost = iosVideoPlayerHost(services, playerScope, platform = platform)
 }
 
 @Composable
@@ -114,6 +127,11 @@ private fun IosRoot(
     services: PikoServices,
     platform: IosPikoPlatform,
 ) {
+    LaunchedEffect(services.clientManager) {
+        services.clientManager.currentClient.collect { client ->
+            IosActivityBridge.changed(client?.account.orEmpty())
+        }
+    }
     DisposableEffect(platform, services) {
         platform.refreshSystemMotion()
         val center = NSNotificationCenter.defaultCenter
@@ -162,12 +180,17 @@ private fun IosRoot(
     LaunchedEffect(interfaceStyle) {
         IosHostBridge.setUserInterfaceStyle(interfaceStyle)
     }
-    PikoApp(
-        services = services,
-        platform = platform,
-        appearance = appearance,
-        videoPlayer = videoPlayer,
-    )
+    androidx.compose.runtime.CompositionLocalProvider(
+        dev.piko.ui.LocalViewerInsets provides androidx.compose.ui.Modifier.safeDrawingPadding(),
+    ) {
+        PikoApp(
+            services = services,
+            platform = platform,
+            appearance = appearance,
+            videoPlayer = videoPlayer,
+        )
+    }
+    KeepLayersInPlace()
 }
 
 private const val DEFAULT_KEYCHAIN_SERVICE = "dev.piko.pikpak.ios"

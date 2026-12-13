@@ -8,6 +8,9 @@ import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFolder
 import dev.piko.shared.util.withPikoLock
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.moveToPendingDelete
+import io.github.nihildigit.pikpak.FILE_USAGE_FETCH
 import io.github.nihildigit.pikpak.FileDetail
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileReactivatingException
@@ -719,7 +722,12 @@ internal class DriveMutationExecutor(
         runSuspendCatching {
             requireCloudFileIds(ids)
             observeChangeTargetsForQuota(asked, ids)
-            asked.batchTrash(ids)
+            val gate = ViewerMode.gate
+            val moved = gate?.let { asked.moveToPendingDelete(it, ids) }
+            if (gate == null) asked.batchTrash(ids)
+            if (moved != null && moved.companions.isNotEmpty() && ctx.clientManager.currentClient.value === asked) {
+                applyChange(DriveChange.Moved(moved.companions, moved.companionFolders, moved.folderId))
+            }
         }.onSuccess {
             if (ctx.clientManager.currentClient.value === asked) applyChange(DriveChange.Trashed(ids, from))
         }.logOperation("Trash", ids, started)
@@ -999,7 +1007,8 @@ internal class DriveMutationExecutor(
             for (attempt in 0..LINK_RETRY_DELAYS.size) {
                 lastError = null
                 try {
-                    val current = asked.getFile(fileId)
+                    // 索引和资料只需原文件下载链接，无需播放和转码详情。
+                    val current = asked.getFile(fileId, usage = FILE_USAGE_FETCH)
                     detail = current
                     val url = current.downloadUrl
                         ?: current.links.values.firstOrNull { it.url.isNotBlank() }?.url

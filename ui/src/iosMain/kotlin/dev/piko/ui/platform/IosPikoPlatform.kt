@@ -32,6 +32,8 @@ import dev.piko.shared.storage.IosAppDirectories
 import dev.piko.shared.upload.importIosUploadDocument
 import dev.piko.shared.upload.importIosUploadFolder
 import dev.piko.ui.adaptive.FormFactor
+import dev.piko.ui.audio.synthesizeShineOnTonePcm16Cached
+import dev.piko.ui.audio.wrapPcm16MonoAsWav
 import dev.piko.ui.i18n.syncPlatformResourceLocale
 import dev.piko.ui.ios.IosHostBridge
 import dev.piko.ui.screens.clips.BackdropBlurKernel
@@ -66,6 +68,7 @@ import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
+import platform.AVFAudio.AVAudioPlayer
 import platform.AVFoundation.AVAssetImageGenerator
 import platform.AVFoundation.AVURLAsset
 import platform.CoreGraphics.CGBitmapContextCreate
@@ -83,14 +86,17 @@ import platform.CoreGraphics.kCGBitmapByteOrder32Little
 import platform.CoreMedia.CMTimeMake
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.Foundation.NSBundle
+import platform.Foundation.NSData
 import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileSystemFreeSize
 import platform.Foundation.NSFileSystemSize
 import platform.Foundation.NSNotificationCenter
+import platform.Foundation.create
 import platform.Foundation.NSNumber
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
+import platform.Foundation.NSUserDefaults
 import platform.Network.nw_interface_type_cellular
 import platform.Network.nw_interface_type_wifi
 import platform.Network.nw_interface_type_wired
@@ -109,6 +115,7 @@ import platform.UIKit.UIAlertActionStyleDefault
 import platform.UIKit.UIAlertController
 import platform.UIKit.UIAlertControllerStyleAlert
 import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationState
 import platform.UIKit.UIDevice
 import platform.UIKit.UIDeviceBatteryLevelDidChangeNotification
 import platform.UIKit.UIDeviceBatteryState
@@ -146,6 +153,7 @@ class IosPikoPlatform(
     private val folderImportFiles: Int = 20,
 ) : PikoPlatform {
     override val formFactor: FormFactor = FormFactor.Mobile
+    override val liveActivitySettings: () -> Unit = { dev.piko.ui.ios.IosActivityBridge.show() }
 
     // 桌面用 Standard（原文 "utilitarian products"）。iOS 的界面转场同样短，不跟着 Android 的 expressive 回弹
     override val motionStyle: MotionStyle = MotionStyle.Standard
@@ -157,6 +165,9 @@ class IosPikoPlatform(
 
     // App Store / 侧载管更新，应用自己既不下载也不替换包
     override val updater: AppUpdateService? = null
+
+    // 放视频用系统播放器或看片版自己的，不用共用的那套
+    override val usesSharedPlayer: Boolean = false
 
     // iOS 没有 Monet 那样的整套取色，外观走内置主题
     override val supportsDynamicColor: Boolean = false
@@ -254,6 +265,18 @@ class IosPikoPlatform(
     }
 
     override fun readClipboardText(): String? = UIPasteboard.generalPasteboard.string
+
+    // 换没换看 changeCount（不用读内容，系统不问）；记在 NSUserDefaults 里，重开应用也不重复问同一份
+    override fun changedClipboardText(): String? {
+        if (UIApplication.sharedApplication.applicationState != UIApplicationState.UIApplicationStateActive || previews.isPlayingVideo) return null
+        val board = UIPasteboard.generalPasteboard
+        val count = board.changeCount
+        val defaults = NSUserDefaults.standardUserDefaults
+        if (defaults.objectForKey(CLIPBOARD_SEEN) != null && defaults.integerForKey(CLIPBOARD_SEEN) == count) return null
+        defaults.setInteger(count, forKey = CLIPBOARD_SEEN)
+        if (!board.hasStrings && !board.hasURLs) return null
+        return board.string ?: board.URL?.absoluteString
+    }
 
     override fun copyToClipboard(label: String, text: String) {
         UIPasteboard.generalPasteboard.string = text
@@ -354,7 +377,8 @@ class IosPikoPlatform(
 
     override val externalPlayer: ExternalVideoPlayer = IosExternalVideoPlayer()
 
-    override val videoPreview: VideoPreviewSupport = IosVideoPreviewSupport()
+    private val previews = IosVideoPreviewSupport()
+    override val videoPreview: VideoPreviewSupport get() = previews
 
     override val htmlViewer: HtmlViewerSupport = IosHtmlViewerSupport()
 
@@ -639,6 +663,51 @@ class IosPikoPlatform(
         }
     }
 
+    private val activeSynthPlayers = mutableListOf<AVAudioPlayer>()
+
+    override fun playSynthTone(frequencyHz: Float, durationMs: Int) {
+        val sampleRate = 44100
+        val pcm = synthesizeShineOnTonePcm16Cached(frequencyHz, durationMs, sampleRate)
+        playSynthPcm16(pcm, sampleRate)
+    }
+
+    override fun playSynthPcm16(pcm: ByteArray, sampleRate: Int): () -> Unit {
+        if (pcm.isEmpty()) return {}
+        val wav = wrapPcm16MonoAsWav(pcm, sampleRate)
+        var cancelled = false
+        var startedPlayer: AVAudioPlayer? = null
+        dispatch_async(dispatch_get_main_queue()) {
+            if (cancelled) return@dispatch_async
+            runCatching {
+                IosHostBridge.configurePlaybackAudioSession(TAG)
+                activeSynthPlayers.removeAll { !it.playing }
+                while (activeSynthPlayers.size >= 6) {
+                    activeSynthPlayers.removeAt(0).stop()
+                }
+                val nsData = wav.usePinned { pinned ->
+                    NSData.create(bytes = pinned.addressOf(0), length = wav.size.toULong())
+                }
+                val player = AVAudioPlayer(data = nsData, error = null)
+                startedPlayer = player
+                activeSynthPlayers.add(player)
+                player.prepareToPlay()
+                player.play()
+            }.onFailure { err ->
+                PikoLog.w(TAG, "Failed to play synth audio on iOS", err)
+            }
+        }
+        return {
+            dispatch_async(dispatch_get_main_queue()) {
+                cancelled = true
+                startedPlayer?.let { player ->
+                    runCatching { player.stop() }
+                    activeSynthPlayers.remove(player)
+                }
+                startedPlayer = null
+            }
+        }
+    }
+
     private class IosLandscapeLock : LandscapeLock {
         private var locked = false
 
@@ -841,3 +910,5 @@ private val PRIORITY_SUBTITLE_FONTS = listOf(
 )
 
 private const val TAG = "Platform"
+
+private const val CLIPBOARD_SEEN = "viewer.clipboard.seen"

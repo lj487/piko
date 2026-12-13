@@ -159,6 +159,7 @@ fun MediaCardScaffold(
     val colors = MaterialTheme.colorScheme
     val coverShape = MaterialTheme.shapes.medium
 
+    var attempt by remember(item.visual.thumbnail) { androidx.compose.runtime.mutableIntStateOf(0) }
     var coverFailed by remember(item.visual.thumbnail) { mutableStateOf(false) }
     val effectiveFolderStyle = resolveEffectiveFolderStyle(folderStyle, isEInk)
     val showSelectionOverlay = isSelectionMode || (hover.mouseHovered && onStartSelection != null)
@@ -223,31 +224,33 @@ fun MediaCardScaffold(
                 .clip(coverShape)
                 .locateHighlight(isHighlighted, coverShape),
         ) {
-            FileArtwork(
-                file = item.visual,
-                format = FileArtworkFormat.Poster,
-                isSpoilerBlurred = isSpoilerBlurred,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (coverScale != 1f) {
-                            Modifier.graphicsLayer {
-                                scaleX = coverScale
-                                scaleY = coverScale
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-                folderStyle = folderStyle,
-                showMinimalFolderBadge = false,
-                showVideoPlayMark = showVideoPlayMark,
-                onAspectRatio = onAspectRatio,
-                onCoverError = {
-                    coverFailed = true
-                    onCoverFailed?.invoke()
-                },
-            )
+            androidx.compose.runtime.key(attempt) {
+                FileArtwork(
+                    file = item.visual,
+                    format = FileArtworkFormat.Poster,
+                    isSpoilerBlurred = isSpoilerBlurred,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (coverScale != 1f) {
+                                Modifier.graphicsLayer {
+                                    scaleX = coverScale
+                                    scaleY = coverScale
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    folderStyle = folderStyle,
+                    showMinimalFolderBadge = false,
+                    showVideoPlayMark = showVideoPlayMark,
+                    onAspectRatio = onAspectRatio,
+                    onCoverError = {
+                        coverFailed = true
+                        onCoverFailed?.invoke()
+                    },
+                )
+            }
             CardCornerBadgesOverlay(
                 item = item,
                 corners = corners,
@@ -268,6 +271,12 @@ fun MediaCardScaffold(
             }
             if (coverOverlay != null) {
                 coverOverlay()
+            }
+            if (coverFailed && dev.piko.shared.viewer.ViewerMode.active && !isSelectionMode) {
+                androidx.compose.material3.FilledTonalButton(
+                    onClick = { coverFailed = false; attempt++ },
+                    modifier = Modifier.align(Alignment.Center),
+                ) { androidx.compose.material3.Text("重试图片") }
             }
         }
 

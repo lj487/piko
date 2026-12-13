@@ -64,6 +64,7 @@ import dev.piko.ui.ObserveMessages
 import dev.piko.ui.components.ActionGroup
 import dev.piko.ui.components.PaletteItem
 import dev.piko.ui.components.SheetAction
+import dev.piko.ui.components.ToTopOnTap
 import dev.piko.ui.components.previewImageCoverUrl
 import dev.piko.ui.components.rememberDownloadLauncher
 import dev.piko.ui.platform.LocalPikoPlatform
@@ -858,6 +859,7 @@ private fun DriveLifecycleEffects(
         }
     }
     val latestScrollToTop by rememberUpdatedState(scrollToTopRequests)
+    ToTopOnTap(gridState)
     LaunchedEffect(gridState) {
         snapshotFlow { latestScrollToTop }.drop(1).collect { gridState.animateScrollToItem(0) }
     }

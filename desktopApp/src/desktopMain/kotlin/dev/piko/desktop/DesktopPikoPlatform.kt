@@ -9,6 +9,7 @@ import dev.piko.ui.platform.LaunchAtStartup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material3.ColorScheme
@@ -118,7 +119,8 @@ class DesktopPikoPlatform(
     override val appVersion: String = System.getProperty("jpackage.app-version") ?: "dev"
 
     // Flatpak 里为 null：更新归 flatpak 管，自己也写不进 /app，界面据此不给检查更新的入口
-    override val updater: DesktopAppUpdater? = DesktopAppUpdater.create()
+    // Fork viewer releases use desktop tags; do not install upstream packages over the viewer.
+    override val updater: DesktopAppUpdater? = if (dev.piko.shared.viewer.ViewerMode.active) null else DesktopAppUpdater.create()
 
     // Windows 没有 Monet 那样的整套取色，强调色只有一个值，撑不起 M3 的色调方案
     override val supportsDynamicColor: Boolean = false
@@ -132,7 +134,7 @@ class DesktopPikoPlatform(
 
     // 只在 Windows 上：macOS 的拖动区挪不进内容，见 WindowFrame
     override val compactTitleBar: PlatformToggle? =
-        if (WinRTSupport.isWindows) StoredToggle(settings, "window.compactTitleBar", default = true) else null
+        if (WinRTSupport.isWindows) StoredToggle(settings, "window.compactTitleBar", default = false) else null
 
     override val replacePlayerWindow: PlatformToggle =
         StoredToggle(settings, "player.replaceWindow", default = false)
@@ -330,12 +332,12 @@ class DesktopPikoPlatform(
 
     override val localFiles: LocalFileActions = object : LocalFileActions {
         override fun thumbnailModel(path: String): Any? {
-            val file = if (path.startsWith("file:", ignoreCase = true)) {
+            if (path.isBlank()) return null
+            return if (path.startsWith("file:", ignoreCase = true)) {
                 runCatching { File(java.net.URI(path)) }.getOrNull()
             } else {
                 File(path)
             }
-            return file?.takeIf { it.exists() }
         }
 
         override fun exists(path: String): Boolean = File(path).exists()
@@ -419,6 +421,21 @@ class DesktopPikoPlatform(
             scope.launch {
                 pickFolder(owner, null, tr("挂载本地文件夹", "Mount local folder", "ローカルフォルダーをマウント", "로컬 폴더 마운트", "掛載本機資料夾"))?.let {
                     onPicked(it.absolutePath, it.name)
+                }
+            }
+        }
+    }
+
+    @Composable
+    override fun rememberLinkFilesLauncher(onPicked: (String, Int, Int) -> Unit): () -> Unit {
+        val scope = rememberCoroutineScope()
+        return {
+            val owner = activeWindow()
+            scope.launch {
+                val files = AwtDialogs.chooseFiles(owner, tr("导入 TXT 或种子", "Import TXT or torrent files", "TXT またはトレントを読み込む", "TXT 또는 토렌트 가져오기", "匯入 TXT 或種子"))
+                if (files.isNotEmpty()) {
+                    val result = withContext(Dispatchers.IO) { dev.piko.shared.state.LinkFileReader.read(files.toList()) }
+                    onPicked(result.links.joinToString("\n") { it.uri }, result.failed, result.skipped)
                 }
             }
         }
@@ -521,6 +538,83 @@ class DesktopPikoPlatform(
     @Composable
     override fun ListScrollbar(state: LazyGridState, modifier: Modifier) =
         dev.piko.desktop.ListScrollbar(state, modifier)
+
+    @Composable
+    override fun ListScrollbar(state: ScrollState, modifier: Modifier) =
+        dev.piko.desktop.ListScrollbar(state, modifier)
+
+    private val synthPermits = java.util.concurrent.Semaphore(4)
+
+    override fun playSynthTone(frequencyHz: Float, durationMs: Int) {
+        if (!synthPermits.tryAcquire()) return
+        Thread(
+            {
+                try {
+                    runCatching {
+                        val pcm = dev.piko.ui.audio.synthesizeShineOnTonePcm16Cached(frequencyHz, durationMs)
+                        val format = javax.sound.sampled.AudioFormat(44100f, 16, 1, true, false)
+                        javax.sound.sampled.AudioSystem.getSourceDataLine(format).use { line ->
+                            line.open(format)
+                            line.start()
+                            line.write(pcm, 0, pcm.size)
+                            line.drain()
+                            line.stop()
+                        }
+                    }
+                } finally {
+                    synthPermits.release()
+                }
+            },
+            "piko-shine-on-synth",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    override fun playSynthPcm16(pcm: ByteArray, sampleRate: Int): () -> Unit {
+        if (pcm.isEmpty()) return {}
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val lineRef = java.util.concurrent.atomic.AtomicReference<javax.sound.sampled.SourceDataLine?>(null)
+        Thread(
+            {
+                runCatching {
+                    if (cancelled.get()) return@runCatching
+                    val format = javax.sound.sampled.AudioFormat(sampleRate.toFloat(), 16, 1, true, false)
+                    javax.sound.sampled.AudioSystem.getSourceDataLine(format).use { line ->
+                        lineRef.set(line)
+                        if (cancelled.get()) return@use
+                        line.open(format, 8192)
+                        if (cancelled.get()) return@use
+                        line.start()
+                        var offset = 0
+                        val chunkSize = 4096
+                        while (offset < pcm.size && !cancelled.get()) {
+                            val len = minOf(chunkSize, pcm.size - offset)
+                            line.write(pcm, offset, len)
+                            offset += len
+                        }
+                        if (!cancelled.get()) line.drain() else line.flush()
+                        line.stop()
+                    }
+                }
+                lineRef.set(null)
+            },
+            "piko-shine-on-score",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+        return {
+            cancelled.set(true)
+            runCatching {
+                lineRef.get()?.let {
+                    it.stop()
+                    it.flush()
+                }
+            }
+        }
+    }
 
     private class MediampPreviewBackend(val inner: MediampPlaybackBackend, private val dispose: () -> Unit) : PreviewBackend, PlaybackBackend by inner {
         private var released = false

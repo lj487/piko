@@ -17,26 +17,37 @@ import io.github.nihildigit.pikpak.CreatedShare
 import io.github.nihildigit.pikpak.EventPage
 import io.github.nihildigit.pikpak.EventType
 import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.FollowedShareListPage
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.SearchHit
+import io.github.nihildigit.pikpak.ShareFollowResult
 import io.github.nihildigit.pikpak.ShareFolderPage
 import io.github.nihildigit.pikpak.ShareInfo
 import io.github.nihildigit.pikpak.ShareListPage
+import io.github.nihildigit.pikpak.ShareNewTag
+import io.github.nihildigit.pikpak.ShareUpdateListPage
 import io.github.nihildigit.pikpak.TaskPhase
 import io.github.nihildigit.pikpak.clearEvents
 import io.github.nihildigit.pikpak.createShare
 import io.github.nihildigit.pikpak.deleteEvents
 import io.github.nihildigit.pikpak.deleteShares
+import io.github.nihildigit.pikpak.followShare
 import io.github.nihildigit.pikpak.getShareInfo
+import io.github.nihildigit.pikpak.getShareNewTag
 import io.github.nihildigit.pikpak.getTask
 import io.github.nihildigit.pikpak.listEvents
+import io.github.nihildigit.pikpak.listFollowedShares
 import io.github.nihildigit.pikpak.listMyShares
 import io.github.nihildigit.pikpak.listPlayHistory
 import io.github.nihildigit.pikpak.listShareFiles
+import io.github.nihildigit.pikpak.listShareUpdates
+import io.github.nihildigit.pikpak.listShareUpdatesForShare
 import io.github.nihildigit.pikpak.listStarred
 import io.github.nihildigit.pikpak.listTrash
 import io.github.nihildigit.pikpak.restoreShare
 import io.github.nihildigit.pikpak.searchFiles
+import io.github.nihildigit.pikpak.shareIdFromUrl
+import io.github.nihildigit.pikpak.unfollowShare
 import kotlin.jvm.JvmMultifileClass
 import kotlin.jvm.JvmName
 import kotlin.time.Duration.Companion.milliseconds
@@ -45,6 +56,7 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -467,6 +479,56 @@ internal class DriveLibraryAndSearchSource(
 
     suspend fun cancelShares(shareIds: List<String>): Result<Unit> = withContext(Dispatchers.Default) {
         runSuspendCatching { ctx.requireClient().deleteShares(shareIds) }
+    }
+
+    suspend fun followedShares(pageToken: String = "", pageSize: Int = 20): Result<FollowedShareListPage> =
+        withContext(Dispatchers.Default) {
+            runSuspendCatching { ctx.requireClient().listFollowedShares(pageToken = pageToken, pageSize = pageSize) }
+        }
+
+    suspend fun followShare(shareId: String, passCodeToken: String = ""): Result<ShareFollowResult> =
+        withContext(Dispatchers.Default) {
+            runSuspendCatching { ctx.requireClient().followShare(shareId, passCodeToken) }
+        }
+
+    suspend fun unfollowShare(shareId: String): Result<Unit> = withContext(Dispatchers.Default) {
+        runSuspendCatching { ctx.requireClient().unfollowShare(shareId) }
+    }
+
+    suspend fun shareNewTag(shareId: String): Result<ShareNewTag> = withContext(Dispatchers.Default) {
+        runSuspendCatching { ctx.requireClient().getShareNewTag(shareId) }
+    }
+
+    suspend fun shareUpdates(pageToken: String = "", pageSize: Int = 20): Result<ShareUpdateListPage> =
+        withContext(Dispatchers.Default) {
+            runSuspendCatching { ctx.requireClient().listShareUpdates(pageToken = pageToken, pageSize = pageSize) }
+        }
+
+    suspend fun shareUpdatesForShare(
+        shareId: String,
+        pageToken: String = "",
+        pageSize: Int = 20,
+    ): Result<ShareUpdateListPage> = withContext(Dispatchers.Default) {
+        runSuspendCatching { ctx.requireClient().listShareUpdatesForShare(shareId, pageToken = pageToken, pageSize = pageSize) }
+    }
+
+    suspend fun findSavedShareItemId(shareId: String, shareName: String = ""): String? = withContext(Dispatchers.IO) {
+        if (shareId.isBlank()) return@withContext null
+        val treeIndex = ctx.index.driveTreeIndex
+        // 1. Direct lookup in local tree index via original_share_id / sourceUrl
+        treeIndex.findFirstByShareId(shareId)?.let { return@withContext it }
+        // 2. Lookup files recorded by SourceLedger (instant-saved from this share)
+        val ledgerKeys = ctx.overlay.sourceLedger.flow.value.entries
+            .filter { (_, rec) -> shareIdFromUrl(rec.source) == shareId }
+            .mapTo(HashSet()) { it.key }
+        if (ledgerKeys.isNotEmpty()) {
+            val sizes = ledgerKeys.mapNotNull { it.substringAfter(':', "").toLongOrNull() }.filter { it > 0L }.distinct()
+            val hit = treeIndex.findFilesByByteSizes(sizes).firstOrNull { row ->
+                SourceLedger.keyOf(row.gcid, row.sizeBytes) in ledgerKeys
+            }
+            if (hit != null) return@withContext hit.id
+        }
+        null
     }
 
     suspend fun starredFiles(): Result<List<FileStat>> = withContext(Dispatchers.Default) {

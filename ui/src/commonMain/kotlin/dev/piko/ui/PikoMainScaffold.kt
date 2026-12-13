@@ -94,6 +94,12 @@ import dev.piko.ui.components.trackInputModality
 import dev.piko.ui.navigation.MainTab
 import dev.piko.ui.navigation.Screen
 import dev.piko.ui.navigation.isWorkspaceSurface
+import dev.piko.ui.viewer.ViewerDuplicatesScreen
+import dev.piko.ui.viewer.ViewerPersonScreen
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.ui.viewer.ViewerTab
+import dev.piko.ui.viewer.WorkHost
+import dev.piko.shared.viewer.forViewer
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.LocalWindowCaption
 import dev.piko.ui.platform.LocalWindowResizing
@@ -161,6 +167,7 @@ sealed interface VideoPlayerHost {
         val closeClipFeed: () -> Unit,
         val hasActivePlayer: () -> Boolean = { false },
         val openImage: ((ImageViewerRequest) -> Unit)? = null,
+        val isVideoPlaying: () -> Boolean = hasActivePlayer,
     ) : VideoPlayerHost
 }
 
@@ -200,7 +207,12 @@ fun PikoMainScaffold(
     val fileWorkspace = workspaceModel.fileWorkspace
     val driveWorkspace = workspaceModel.driveWorkspace
 
-    var currentTab by rememberSaveable { mutableStateOf(workspaceModel.lastMainTab) }
+    // 桌面看片版新进入账号工作区时先显示人物页，不随窗口宽度改变首页。
+    // 同一工作区内仍由 rememberSaveable 保留用户主动切换的页面。
+    val desktopViewer = ViewerMode.active && videoPlayer is VideoPlayerHost.Detached
+    var currentTab by rememberSaveable(account) {
+        mutableStateOf(if (desktopViewer) MainTab.home else workspaceModel.lastMainTab)
+    }
     var libraryResetRequests by remember { mutableIntStateOf(0) }
     var spaceMapResetRequests by remember { mutableIntStateOf(0) }
     var filesScrollToTop by remember { mutableIntStateOf(0) }
@@ -222,6 +234,7 @@ fun PikoMainScaffold(
     if (services.driveRepository.currentAccount != account) return
 
     val workspaceUiStates = rememberSaveableStateHolder()
+    val viewerStates = rememberSaveableStateHolder()
     val workspaceContexts by workspaceModel.contexts.contextsFlow.collectAsStateWithLifecycle()
     val retainedWorkIds = remember { mutableSetOf<Long>() }
     LaunchedEffect(workspaceContexts.map { it.id }) {
@@ -239,12 +252,12 @@ fun PikoMainScaffold(
     LaunchedEffect(desktop) {
         if (desktop) {
             workspaceModel.ongoingWorkShown = false
-            if (currentTab == MainTab.SETTINGS) currentTab = MainTab.FILES
+            if (currentTab == MainTab.SETTINGS && !ViewerMode.active) currentTab = MainTab.FILES
         }
     }
     LaunchedEffect(workspaceModel.returnedOrigin) {
         workspaceModel.consumeReturnedOrigin()?.let { origin ->
-            currentTab = if (desktop && origin.tab == MainTab.SETTINGS) MainTab.FILES else origin.tab
+            currentTab = if (desktop && origin.tab == MainTab.SETTINGS && !ViewerMode.active) MainTab.FILES else origin.tab
             nav.resetToHome()
             origin.screens.drop(1).forEach(backStack::add)
         }
@@ -577,12 +590,14 @@ fun PikoMainScaffold(
         )
     }
 
+    var viewerScrollToTop by remember { mutableIntStateOf(0) }
     fun onTabClick(tab: MainTab) {
         if (tab == MainTab.FILES) workspaceModel.goToDrive()
         if (tab == currentTab) {
             when (tab) {
                 MainTab.FILES -> filesScrollToTop++
                 MainTab.TRANSFERS -> transfersScrollToTop++
+                MainTab.PEOPLE, MainTab.RECENT, MainTab.LIBRARY -> viewerScrollToTop++
                 MainTab.SETTINGS -> Unit
             }
         }
@@ -646,6 +661,15 @@ fun PikoMainScaffold(
             ImageViewer(images = images, initialIndex = initialIndex, onDismiss = onDismiss)
         },
     ) {
+        ViewerMode.data?.let { viewer ->
+            viewer.work?.let { work ->
+                WorkHost(work, viewer.settings, account, onShareLink = { link ->
+                    coroutineScope.launch { offerWorkspaceClipboardLink(link, rootSnackbar, ::openAddLinkWithConfirm) }
+                }) {
+                    topScreen is Screen.VideoPlayer || detachedHost?.isVideoPlaying?.invoke() == true
+                }
+            }
+        }
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -686,7 +710,7 @@ fun PikoMainScaffold(
             CompositionLocalProvider(
                 LocalFramed provides sidebarMode,
                 LocalPlayerLayoutPrefs provides playerLayoutPrefs,
-                LocalDriveAppearancePrefs provides driveAppearancePrefs,
+                LocalDriveAppearancePrefs provides driveAppearancePrefs.forViewer(),
             ) {
                 Row(Modifier.fillMaxSize().then(frameModifier)) {
                     if (sidebarMode) {
@@ -788,6 +812,19 @@ fun PikoMainScaffold(
                                             addressDestinations = nav.tabDestinations().drop(1) + nav.pageDestinations(),
                                             feedFrame = feedFrame,
                                             onSelectMainTab = { currentTab = it },
+                                            viewerTab = { tab ->
+                                                viewerStates.SaveableStateProvider("$account/${tab.name}") {
+                                                    ViewerTab(
+                                                        tab = tab,
+                                                        scrollToTop = viewerScrollToTop,
+                                                        onSelectTab = ::onTabClick,
+                                                        onOpenPerson = { backStack.add(Screen.Person(it.id, it.name)) },
+                                                        onPlay = { file, playlist -> nav.playVideo(file, playlist) },
+                                                        onOpenTransfers = nav::openTransfers,
+                                                        onOpenPane = nav::openProfilePane,
+                                                    )
+                                                }
+                                            },
                                             onTabClick = ::onTabClick,
                                             onMeasuredContentSize = { if (latestResizing) pendingContentSize = it else contentSize = it },
                                             onPlayVideo = { file, playlist -> nav.playVideo(file, playlist) },
@@ -856,7 +893,24 @@ fun PikoMainScaffold(
                                             onOpenSpaceMap = nav::openSpaceMapFromDrive,
                                         )
                                     }
-                                    entry<Screen.MyShares> { MySharesScreen(onBackClick = paneBack, onLocate = nav::revealInDrive) }
+                                    entry<Screen.Duplicates> {
+                                        ViewerDuplicatesScreen(onBack = nav::popBack, onPlay = { file, playlist -> nav.playVideo(file, playlist) })
+                                    }
+                                    entry<Screen.Person> { screen ->
+                                        ViewerPersonScreen(
+                                            personId = screen.personId,
+                                            personName = screen.personName,
+                                            onBack = nav::popBack,
+                                            onPlay = { file, playlist -> nav.playVideo(file, playlist) },
+                                        )
+                                    }
+                                    entry<Screen.MyShares> {
+                                        MySharesScreen(
+                                            onBackClick = paneBack,
+                                            onLocate = nav::revealInDrive,
+                                            onOpenShare = { url -> workspaceModel.openImport(url) },
+                                        )
+                                    }
                                     entry<Screen.OperationHistory> { OperationHistoryScreen(onBackClick = paneBack) }
                                     entry<Screen.SpaceMap> { screen ->
                                         SpaceMapScreen(

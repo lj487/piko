@@ -6,6 +6,11 @@ options:
   createIntermediateGroups: true
   groupSortPosition: top
   generateEmptyDirectories: true
+  preGenCommand: |
+    set -eu
+    if [ ! -d build/mobilevlckit-3.7.3 ]; then
+      python3 ../scripts/viewer/prepare_mobile_vlc.py build/mobilevlckit-3.7.3
+    fi
 
 configFiles:
   Debug: Configuration/Config.xcconfig
@@ -25,17 +30,26 @@ targets:
     deploymentTarget: "15.0"
     sources:
       - path: Piko
-      - path: ../shared/src/jvmSharedMain/resources/dev/piko/shared/media/player/silero_vad_v5_16k.fp16
+      - path: LiveShared
+      - path: build/mobilevlckit-3.7.3/COPYING.txt
         buildPhase: resources
+    dependencies:
+      - target: PikoLive
+        embed: true
+      - framework: build/mobilevlckit-3.7.3/MobileVLCKit.xcframework
+        embed: true
+        codeSign: true
     settings:
       base:
         PRODUCT_NAME: Piko
         # 版本号与 Android 侧的 versionName 同步改；Kotlin 侧读 CFBundleShortVersionString 当 appVersion
-        MARKETING_VERSION: "1.5.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "2000000"
         PRODUCT_BUNDLE_IDENTIFIER: "$(PIKO_BUNDLE_ID)"
         DEVELOPMENT_TEAM: "$(PIKO_TEAM_ID)"
         CODE_SIGN_STYLE: Automatic
+        PROVISIONING_PROFILE_SPECIFIER: "$(PIKO_APP_PROFILE)"
+        CODE_SIGN_ENTITLEMENTS: "$(PIKO_DLNA_ENTITLEMENTS)"
         INFOPLIST_FILE: Piko/Info.plist
         # Kotlin 框架由下面的构建脚本产出到这个目录，名字见 ui/build.gradle.kts 的 baseName
         FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../ui/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
@@ -51,17 +65,53 @@ targets:
         script: |
           if [ "YES" = "$PIKO_SKIP_KOTLIN_BUILD" ]; then
             echo "跳过 Kotlin 框架构建（PIKO_SKIP_KOTLIN_BUILD=YES）"
+            PRELINKED_RES="$SRCROOT/../ui/build/prelinked-compose-resources/compose-resources"
+            if [ -d "$PRELINKED_RES" ] && [ -n "$BUILT_PRODUCTS_DIR" ] && [ -n "$UNLOCALIZED_RESOURCES_FOLDER_PATH" ]; then
+              DEST="$BUILT_PRODUCTS_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/compose-resources"
+              mkdir -p "$BUILT_PRODUCTS_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+              rm -rf "$DEST"
+              cp -R "$PRELINKED_RES" "$DEST"
+              echo "已同步预构建 compose-resources -> $DEST"
+            fi
             exit 0
           fi
           cd "$SRCROOT/.."
           ./gradlew :ui:embedAndSignAppleFrameworkForXcode
     postBuildScripts:
+      - name: Verify embedded MobileVLCKit
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          test -f "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/MobileVLCKit.framework/MobileVLCKit"
+          test -f "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/COPYING.txt"
       - name: Report missing signing team
         basedOnDependencyAnalysis: false
         script: |
           if [ -z "$PIKO_TEAM_ID" ] || [ "$PIKO_TEAM_ID" = "TEAM_ID" ]; then
             echo "warning: 没有设置 PIKO_TEAM_ID，真机与归档会失败；模拟器构建不受影响"
           fi
+
+  PikoLive:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.1"
+    sources:
+      - path: PikoLive
+      - path: LiveShared
+    settings:
+      base:
+        PRODUCT_NAME: PikoLive
+        PRODUCT_BUNDLE_IDENTIFIER: "$(PIKO_BUNDLE_ID).PikoLive"
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "2000000"
+        DEVELOPMENT_TEAM: "$(PIKO_TEAM_ID)"
+        CODE_SIGN_STYLE: Automatic
+        PROVISIONING_PROFILE_SPECIFIER: "$(PIKO_LIVE_PROFILE)"
+        INFOPLIST_FILE: PikoLive/Info.plist
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
 
 schemes:
   Piko:

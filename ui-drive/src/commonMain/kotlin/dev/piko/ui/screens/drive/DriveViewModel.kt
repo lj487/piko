@@ -409,6 +409,7 @@ internal class DriveViewModel(
         activeDialog = null
         when (confirm) {
             is LibraryConfirm.DeleteForever -> state.deletePermanently(confirm.ids)
+            is LibraryConfirm.PendingDelete -> state.moveToTrash(confirm.ids)
             LibraryConfirm.ClearHistory -> state.clearPlayHistory()
         }
     }

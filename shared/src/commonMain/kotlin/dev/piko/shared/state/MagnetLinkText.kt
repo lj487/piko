@@ -25,7 +25,7 @@ data class PastedLink(val uri: String, val infoHash: String?) {
  * 链接内部的长串（网址路径里的 hash、ed2k 的文件 hash）不另算。
  */
 fun extractLinks(text: String): List<PastedLink> {
-    val linkMatches = (MAGNET.findAll(text) + ED2K.findAll(text) + WEB_LINK.findAll(text))
+    val linkMatches = (MAGNET.findAll(text) + ED2K_FILE_LINK.findAll(text) + WEB_LINK.findAll(text))
         .sortedBy { it.range.first }
         .toList()
     // 网址参数里可能嵌着磁力链，反之亦然，重叠时取先开始的那条
@@ -139,7 +139,7 @@ private val WEB_LINK = Regex("""(?:https?|thunder|pikpakapp)://$LINK_BODY""", Re
 private val ED2K_ENCODED_PIPE = Regex("""%7[Cc]""")
 private const val ED2K_SEP = """(?:\||%7[Cc])"""
 // ed2k 的文件名段可以带空格，分隔符既可能是竖线 `|` 也可能是浏览器复制转义的 `%7C`，匹配到末尾的 `|/` 或 `|` 为止
-private val ED2K = Regex(
+internal val ED2K_FILE_LINK = Regex(
     """ed2k://$ED2K_SEP[Ff][Ii][Ll][Ee]$ED2K_SEP(?:(?!$ED2K_SEP)[^\r\n])+$ED2K_SEP[0-9]+$ED2K_SEP[0-9A-Fa-f]{32}$ED2K_SEP(?:[^\s"'<>|]*$ED2K_SEP)*/?""",
     RegexOption.IGNORE_CASE,
 )

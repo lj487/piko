@@ -34,6 +34,7 @@ import io.github.nihildigit.pikpak.withApiPriority
 import kotlin.jvm.JvmMultifileClass
 import kotlin.jvm.JvmName
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -42,6 +43,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
@@ -65,6 +68,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val DRIVE_REPO_TAG = "DriveRepository"
 
@@ -115,10 +119,36 @@ internal class FolderIndexCoordinator(
     private val references = MutableStateFlow<Set<FolderReferenceSource>>(emptySet())
     private val dataAccount = MutableStateFlow<String?>(null)
     private val accountTransitionLock = PikoLock()
+    private val activationTokenLock = PikoLock()
+    private var latestActivationToken = 0L
     private var accountBindingReady = true
     private var persistentOpenFailed = false
 
-    private val metadataObserveQueue = Channel<() -> Unit>(capacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private sealed interface MetadataObservation {
+        val owner: PikPakClient
+        val generation: Long
+        val boundIndex: DriveTreeIndex
+
+        class Details(
+            override val owner: PikPakClient,
+            override val generation: Long,
+            override val boundIndex: DriveTreeIndex,
+            val details: List<FileDetail>,
+        ) : MetadataObservation
+
+        class TranscodeSize(
+            override val owner: PikPakClient,
+            override val generation: Long,
+            override val boundIndex: DriveTreeIndex,
+            val gcid: String,
+            val fileSizeBytes: Long,
+            val mediaId: String,
+            val streamSizeBytes: Long?,
+            val unreadable: Boolean,
+        ) : MetadataObservation
+    }
+
+    private val metadataObserveQueue = Channel<MetadataObservation>(capacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     val metadataSink: DriveMetadataSink = object : DriveMetadataSink {
         override fun capture(owner: PikPakClient): DriveDetailObserver? =
@@ -129,25 +159,17 @@ internal class FolderIndexCoordinator(
                     val generation = accountGeneration
                     val boundIndex = driveTreeIndex
                     object : BatchDriveDetailObserver {
-                        private inline fun enqueueObservation(crossinline write: () -> Unit) {
-                            metadataObserveQueue.trySend {
-                                val stillValid = withPikoLock(treeStateLock) {
-                                    ctx.clientManager.currentClient.value === owner &&
-                                        generation == accountGeneration &&
-                                        driveTreeIndex === boundIndex
-                                }
-                                if (stillValid) write()
-                            }
-                        }
-
                         override fun observe(originalFileId: String, detail: FileDetail) {
-                            enqueueObservation { boundIndex.observeDetail(detail) }
+                            metadataObserveQueue.trySend(
+                                MetadataObservation.Details(owner, generation, boundIndex, listOf(detail)),
+                            )
                         }
 
                         override fun observeBatch(details: Collection<FileDetail>) {
                             if (details.isEmpty()) return
-                            val snapshot = details.toList()
-                            enqueueObservation { boundIndex.observeDetails(snapshot) }
+                            metadataObserveQueue.trySend(
+                                MetadataObservation.Details(owner, generation, boundIndex, details.toList()),
+                            )
                         }
 
                         override fun observeTranscodeSize(
@@ -157,9 +179,18 @@ internal class FolderIndexCoordinator(
                             streamSizeBytes: Long?,
                             unreadable: Boolean,
                         ) {
-                            enqueueObservation {
-                                boundIndex.observeTranscodeSize(gcid, fileSizeBytes, mediaId, streamSizeBytes, unreadable)
-                            }
+                            metadataObserveQueue.trySend(
+                                MetadataObservation.TranscodeSize(
+                                    owner = owner,
+                                    generation = generation,
+                                    boundIndex = boundIndex,
+                                    gcid = gcid,
+                                    fileSizeBytes = fileSizeBytes,
+                                    mediaId = mediaId,
+                                    streamSizeBytes = streamSizeBytes,
+                                    unreadable = unreadable,
+                                ),
+                            )
                         }
                     }
                 }
@@ -291,9 +322,28 @@ internal class FolderIndexCoordinator(
             (marks.patchedAt[folderId] ?: 0) <= serial
     }
 
-    fun enterAccount(account: String?) = withPikoLock(accountTransitionLock) {
+    internal fun issueActivationToken(): Long = withPikoLock(activationTokenLock) { ++latestActivationToken }
+
+    private fun isActivationTokenCurrent(token: Long): Boolean =
+        withPikoLock(activationTokenLock) { token == latestActivationToken }
+
+    fun enterAccount(account: String?) {
+        val token = issueActivationToken()
+        enterAccountWithToken(account, token)
+    }
+
+    fun enterAccountAsync(account: String?): Job {
+        val token = issueActivationToken()
+        return ctx.backgroundScope.launch(Dispatchers.IO) {
+            enterAccountWithToken(account, token)
+        }
+    }
+
+    internal fun enterAccountWithToken(account: String?, token: Long) = withPikoLock(accountTransitionLock) {
+        if (!isActivationTokenCurrent(token)) return@withPikoLock
         ctx.durableStore?.enterAccount(account)
         val retired = withPikoLock(treeStateLock) {
+            if (!isActivationTokenCurrent(token)) return@withPikoLock null
             val previous = dataAccount.value
             if (previous == account && accountBindingReady) return@withPikoLock null
             if (previous == null && accountBindingReady && ctx.treeDatabaseFactory == null) {
@@ -322,6 +372,7 @@ internal class FolderIndexCoordinator(
             old
         } ?: return@withPikoLock
         runCatching { retired.close() }.logFailure(DRIVE_REPO_TAG, "Failed to close previous account tree index")
+        if (!isActivationTokenCurrent(token)) return@withPikoLock
         val opened = runCatching {
             val database = account?.let { ctx.treeDatabaseFactory?.open(it) }
             try {
@@ -340,19 +391,35 @@ internal class FolderIndexCoordinator(
             }
         }.logFailure(DRIVE_REPO_TAG, "Failed to open tree index for acct=${logAccountSlot(account)}; staying on in-memory fallback")
         val ready = opened.getOrNull()
+        if (!isActivationTokenCurrent(token)) {
+            runCatching { ready?.close() }.logFailure(DRIVE_REPO_TAG, "Failed to close superseded account tree index")
+            return@withPikoLock
+        }
+        var published = false
         if (ready != null) {
             withPikoLock(treeStateLock) {
-                driveTreeIndex = ready
-                treeBindingFlow.value = ready
-                dataAccount.value = account
-                accountBindingReady = true
-                persistentOpenFailed = false
-                if (ready.isPersistent) populateDerivedFromTreeLocked()
+                if (isActivationTokenCurrent(token)) {
+                    driveTreeIndex = ready
+                    treeBindingFlow.value = ready
+                    dataAccount.value = account
+                    accountBindingReady = true
+                    persistentOpenFailed = false
+                    if (ready.isPersistent) populateDerivedFromTreeLocked()
+                    published = true
+                }
+            }
+            if (!published) {
+                runCatching { ready.close() }.logFailure(DRIVE_REPO_TAG, "Failed to close superseded account tree index")
+                return@withPikoLock
             }
         } else if (account != null && ctx.treeDatabaseFactory != null) {
             withPikoLock(treeStateLock) {
-                persistentOpenFailed = true
+                if (isActivationTokenCurrent(token)) {
+                    persistentOpenFailed = true
+                    published = true
+                }
             }
+            if (!published) return@withPikoLock
         }
         ctx.backgroundScope.launch { DriveAnalysisCache.clear() }
         ctx.clearChangesJournal()
@@ -778,7 +845,7 @@ internal class FolderIndexCoordinator(
         }
     }
 
-    private suspend fun syncRemoteDelta(asked: PikPakClient, index: DriveTreeIndex): PikoDriveRepository.CanaryProbeResult =
+    private suspend fun syncRemoteDelta(asked: PikPakClient, index: DriveTreeIndex, incrementalOnly: Boolean): PikoDriveRepository.CanaryProbeResult =
         remoteDeltaMutex.withLock {
             val started = TimeSource.Monotonic.markNow()
             val acctSlot = logAccountSlot(asked.account)
@@ -788,8 +855,12 @@ internal class FolderIndexCoordinator(
                 }
             }
             ensureCurrent()
+            if (incrementalOnly && (!index.isPersistent || !index.isComplete)) {
+                return@withLock PikoDriveRepository.CanaryProbeResult.DEFERRED
+            }
             val cursor = index.syncCursor
             if (cursor == null) {
+                if (incrementalOnly) return@withLock PikoDriveRepository.CanaryProbeResult.DEFERRED
                 PikoLog.i(DRIVE_REPO_TAG, "Delta sync skipped: missing sync cursor; falling back to full tree build (acct=$acctSlot)")
                 ensureTreeSync(asked, forceRebuild = true).await()
                 return@withLock PikoDriveRepository.CanaryProbeResult.FULL_REBUILD
@@ -797,7 +868,7 @@ internal class FolderIndexCoordinator(
             val (serial, sequence) = withPikoLock(treeStateLock) {
                 if (ctx.mutations.hasPendingOptimisticWrites) {
                     PikoLog.d(DRIVE_REPO_TAG, "Delta sync deferred: optimistic writes in flight (acct=$acctSlot)")
-                    return@withLock PikoDriveRepository.CanaryProbeResult.UNCHANGED
+                    return@withLock if (incrementalOnly) PikoDriveRepository.CanaryProbeResult.DEFERRED else PikoDriveRepository.CanaryProbeResult.UNCHANGED
                 }
                 changeMarks.value.serial to index.currentMutationSeq
             }
@@ -820,7 +891,7 @@ internal class FolderIndexCoordinator(
                             DRIVE_REPO_TAG,
                             "Delta sync discarded staged batch due to concurrent local write (acct=$acctSlot, pages=$deltaPages, items=$deltaItems)",
                         )
-                        return@withLock PikoDriveRepository.CanaryProbeResult.UNCHANGED
+                        return@withLock if (incrementalOnly) PikoDriveRepository.CanaryProbeResult.DEFERRED else PikoDriveRepository.CanaryProbeResult.UNCHANGED
                     }
                     index.commitDelta(checkpoint.syncTime).also { parents ->
                         val currentFolders = index.flow.value.entries.keys
@@ -863,6 +934,7 @@ internal class FolderIndexCoordinator(
                 }
             } catch (outdated: FileSyncVersionOutdatedException) {
                 ensureCurrent()
+                if (incrementalOnly) return@withLock PikoDriveRepository.CanaryProbeResult.DEFERRED
                 PikoLog.w(
                     DRIVE_REPO_TAG,
                     "Delta sync cursor expired; falling back to full tree rebuild (acct=$acctSlot, elapsedMs=${started.elapsedNow().inWholeMilliseconds})",
@@ -878,6 +950,7 @@ internal class FolderIndexCoordinator(
     suspend fun probeRemoteChanges(
         asked: PikPakClient = ctx.requireClient(),
         force: Boolean = false,
+        incrementalOnly: Boolean = false,
     ): Result<PikoDriveRepository.CanaryProbeResult> = withContext(Dispatchers.Default) {
         runSuspendCatching {
             val targetIndex = withPikoLock(treeStateLock) {
@@ -889,6 +962,9 @@ internal class FolderIndexCoordinator(
                     throw CancellationException("Account generation changed")
                 }
             }
+            if (incrementalOnly && (!targetIndex.isPersistent || !targetIndex.isComplete)) {
+                return@runSuspendCatching PikoDriveRepository.CanaryProbeResult.DEFERRED
+            }
             if (!force) {
                 val last = lastCanaryProbeAt
                 if (last != null && last.elapsedNow() < CANARY_PROBE_COOLDOWN) {
@@ -899,8 +975,9 @@ internal class FolderIndexCoordinator(
             _treeBuildProgressFlow.update { if (it.isBuilding) it else it.copy(isCheckingUpdates = true) }
             try {
                 if (targetIndex.isPersistent && targetIndex.isComplete) {
-                    return@runSuspendCatching syncRemoteDelta(asked, targetIndex)
+                    return@runSuspendCatching syncRemoteDelta(asked, targetIndex, incrementalOnly)
                 }
+                if (incrementalOnly) return@runSuspendCatching PikoDriveRepository.CanaryProbeResult.DEFERRED
                 var shouldFullRebuild = true
                 for (attempt in 0 until 4) {
                     shouldFullRebuild = true
@@ -1900,10 +1977,65 @@ internal class FolderIndexCoordinator(
         }
     }
 
+    private fun flushMetadataObservations(batch: List<MetadataObservation>) {
+        if (batch.isEmpty()) return
+        val detailsByIndex = LinkedHashMap<DriveTreeIndex, MutableList<FileDetail>>()
+        val transcodesByIndex = LinkedHashMap<DriveTreeIndex, MutableList<SqliteTreeStore.TranscodeSizeObservation>>()
+        withPikoLock(treeStateLock) {
+            val currentClient = ctx.clientManager.currentClient.value
+            val currentGen = accountGeneration
+            val currentIndex = driveTreeIndex
+            for (obs in batch) {
+                if (currentClient !== obs.owner || currentGen != obs.generation || currentIndex !== obs.boundIndex) continue
+                when (obs) {
+                    is MetadataObservation.Details -> {
+                        detailsByIndex.getOrPut(obs.boundIndex) { ArrayList() }.addAll(obs.details)
+                    }
+                    is MetadataObservation.TranscodeSize -> {
+                        val key = ContentKey.of(obs.gcid, obs.fileSizeBytes) ?: continue
+                        transcodesByIndex.getOrPut(obs.boundIndex) { ArrayList() }.add(
+                            SqliteTreeStore.TranscodeSizeObservation(
+                                key = key,
+                                mediaId = obs.mediaId,
+                                streamSizeBytes = obs.streamSizeBytes,
+                                unreadable = obs.unreadable,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        for ((index, details) in detailsByIndex) {
+            runCatching { index.observeDetails(details) }
+                .logFailure(DRIVE_REPO_TAG, "Async metadata details batch failed")
+        }
+        for ((index, transcodes) in transcodesByIndex) {
+            runCatching { index.observeTranscodeSizesBatch(transcodes) }
+                .logFailure(DRIVE_REPO_TAG, "Async metadata transcode batch failed")
+        }
+    }
+
     fun startBackgroundWorkers() {
-        ctx.backgroundScope.launch {
-            for (task in metadataObserveQueue) {
-                runCatching(task).logFailure(DRIVE_REPO_TAG, "Async metadata observation failed")
+        ctx.backgroundScope.launch(Dispatchers.IO) {
+            val batch = ArrayList<MetadataObservation>(METADATA_BATCH_MAX_ITEMS)
+            for (first in metadataObserveQueue) {
+                batch.clear()
+                batch.add(first)
+                val deadline = TimeSource.Monotonic.markNow() + METADATA_BATCH_WINDOW
+                while (batch.size < METADATA_BATCH_MAX_ITEMS) {
+                    val immediate = metadataObserveQueue.tryReceive().getOrNull()
+                    if (immediate != null) {
+                        batch.add(immediate)
+                        continue
+                    }
+                    val remainingMs = (deadline - TimeSource.Monotonic.markNow()).inWholeMilliseconds
+                    if (remainingMs <= 0L) break
+                    val next = withTimeoutOrNull(remainingMs) { metadataObserveQueue.receiveCatching().getOrNull() }
+                        ?: break
+                    batch.add(next)
+                }
+                runCatching { flushMetadataObservations(batch) }
+                    .logFailure(DRIVE_REPO_TAG, "Async metadata observation batch failed")
             }
         }
         ctx.backgroundScope.launch {
@@ -1934,6 +2066,8 @@ internal class FolderIndexCoordinator(
         const val MAX_LOCATE_DEPTH = 64
         const val MANIFEST_WARMUP_CONCURRENCY = 4
         const val INLINE_MANIFEST_BACKFILL_THRESHOLD = 8
+        const val METADATA_BATCH_MAX_ITEMS = 64
+        val METADATA_BATCH_WINDOW = 200.milliseconds
         val CANARY_PROBE_COOLDOWN = 60.seconds
         const val CANARY_WINDOW_SIZE = 500
         const val MAX_CANARY_PAGES = 4

@@ -1,0 +1,77 @@
+name: Publish verified migration IPA (one-shot)
+
+# Publish only the explicitly selected existing migration build.
+on:
+  pull_request:
+    branches: [migration/upstream-stage4-transfers]
+    types: [opened]
+    paths:
+      - '.github/workflows/publish-migration-ipa-once.yml'
+permissions:
+  contents: read
+concurrency:
+  group: publish-migration-ipa-0503d8e
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'lj487/piko' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'migration/windows-gradle-cleanup'
+    runs-on: ubuntu-latest
+    timeout-minutes: 210
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN: '48931648999'
+      SOURCE_SHA: '0503d8e0f454002a1d6a676904301b0afdc05fb0'
+      TAG: 'ios-migration-1.2.0-0503d8e'
+    steps:
+      - name: Wait for the exact existing IPA build and require success
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source.json"
+          jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .name == "Migration IPA verification" and .event == "pull_request"' "$RUNNER_TEMP/source.json"
+          gh run watch "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --interval 60 --exit-status
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .status == "completed" and .conclusion == "success"'
+      - name: Retrieve and validate the unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          artifact_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts" --paginate --jq '.artifacts[] | select(.name == "migration-ios-arm64.ipa" and .expired == false) | .id')"
+          [[ "$artifact_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/source-artifact"
+          python3 - <<'PY'
+          import os, pathlib, plistlib, shutil, zipfile
+          source = pathlib.Path(os.environ["RUNNER_TEMP"]) / "source-artifact"
+          target = pathlib.Path("dist/piko-ios-arm64-1.2.0.ipa")
+          with zipfile.ZipFile(source) as z:
+              if "Payload/Piko.app/Piko" in z.namelist():
+                  shutil.copyfile(source, target)
+              else:
+                  entries = [i for i in z.infolist() if not i.is_dir() and i.filename.endswith(".ipa")]
+                  assert len(entries) == 1, "Expected exactly one IPA"
+                  with z.open(entries[0]) as f, target.open("wb") as out:
+                      shutil.copyfileobj(f, out)
+          with zipfile.ZipFile(target) as z:
+              names = z.namelist()
+              assert z.testzip() is None, "IPA CRC failure"
+              assert "Payload/Piko.app/Piko" in names
+              assert any(n.startswith("Payload/Piko.app/compose-resources/") and not n.endswith("/") for n in names)
+              assert "Payload/Piko.app/silero_vad_v5_16k.fp16" in names
+              info = plistlib.loads(z.read("Payload/Piko.app/Info.plist"))
+              assert info["CFBundleShortVersionString"] == "1.2.0"
+              assert str(info["CFBundleVersion"]) == "12000"
+              assert info["MinimumOSVersion"] == "15.0"
+              assert info["DTSDKName"].startswith("iphoneos27")
+          PY
+          (cd dist && sha256sum *.ipa > SHA256SUMS.txt)
+      - name: Publish isolated iOS prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/piko-ios-arm64-1.2.0.ipa dist/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --prerelease --latest=false \
+            --title "Piko iOS 1.2.0 - upstream migration preview" \
+            --notes "Unsigned arm64 IPA from verified migration build $SOURCE_RUN (commit $SOURCE_SHA). Requires user signing before sideloading. No Windows artifacts; main and regular update channels unchanged."

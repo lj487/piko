@@ -41,11 +41,13 @@ import dev.piko.shared.data.LocalLocation
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.data.isImportPreview
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.plugins.ReadOnlyPlugin
 import dev.piko.shared.presentation.localizedName
 import dev.piko.shared.state.DriveListItem
 import dev.piko.shared.state.DuplicateKeepRule
 import dev.piko.shared.state.DuplicateKind
 import dev.piko.shared.upload.isUploading
+import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.adaptive.isDesktopLayout
 import dev.piko.ui.components.DetailPanelState
 import dev.piko.ui.components.LocalPointerSource
@@ -101,6 +103,7 @@ internal fun DriveScreenContent(
     val activeFolder = snapshot.activeFolder
     val activeFolderId = activeFolder.id
     val displayedFiles = snapshot.displayedFiles
+    var pluginEntries by remember(state, activeFolderId, driveRepo.currentAccount) { mutableStateOf<List<ReadOnlyPlugin.Entry>?>(null) }
     val libraryView = state.libraryView
     val inTrash = libraryView == DriveLibrary.TRASH
     val inDuplicates = libraryView == DriveLibrary.DUPLICATES
@@ -419,6 +422,7 @@ internal fun DriveScreenContent(
     val allSelected by remember(state, displayedFiles) {
         derivedStateOf { displayedFiles.isNotEmpty() && displayedFiles.all { it.id in state.selectedIdSet } }
     }
+    val services = LocalPikoServices.current
     val currentPlace = commandPlaceOf(state, folderStack.size)
     val targetCommands = itemCommands(currentPlace, commandTargets, snapshot.fullyVaultedFolders)
     val commands = driveCommands(
@@ -456,7 +460,7 @@ internal fun DriveScreenContent(
             val count = suggested.size
             SheetAction(Icons.Outlined.Checklist, tr("选择建议清理的 $count 项", "Select $count suggested items to clean up", "整理推奨の $count 項目を選択", "정리 권장 ${count}개 항목 선택", "選取建議清理的 $count 個項目"), { state.selectOnly(suggested) })
         }
-        state.archiveView != null && displayedFiles.isNotEmpty() && !state.isArchiveInImportPreview ->
+        state.archiveView != null && displayedFiles.isNotEmpty() && !state.isArchiveInImportPreview && !dev.piko.shared.viewer.ViewerMode.active ->
             SheetAction(Icons.Outlined.Unarchive, tr("全部解压", "Extract all", "すべて解凍", "모두 압축 해제", "全部解壓縮"), { events.onExtractFromArchive(emptyList()) })
         commands.emptyPlace -> libraryPageActions(libraryView, state.files.isEmpty(), events.onRequestLibraryConfirm) { state.files.map { it.id } }.firstOrNull()
         else -> null
@@ -826,11 +830,19 @@ internal fun DriveScreenContent(
         selectionActionsOf = { files ->
             buildSelectionSheetActions(state, files, actionIntents) {
                 showProperties(files, PanelAnchor.Centered)
-            }
+            } + if (!inTrash && !inDuplicates && files.isNotEmpty() &&
+                files.size <= ReadOnlyPlugin.MAX_FILES && files.none { it.isFolder }
+            ) listOf(SheetAction(Icons.Outlined.Checklist, tr("只读插件预览", "Read-only plugin preview", "読み取り専用プラグイン", "읽기 전용 플러그인", "唯讀外掛預覽"), {
+                pluginEntries = files.map { ReadOnlyPlugin.Entry(it.name, it.size.toLongOrNull() ?: 0L) }
+                events.onDismissSheet()
+            })) else emptyList()
         },
         onCopySource = events.onCopySource,
         onUpdateFolderStack = navigation::updateFolderStack,
         onOpenFromMap = ::openFromMap,
         onDismissSheet = events.onDismissSheet,
     )
+    pluginEntries?.let { entries ->
+        ReadOnlyPluginPreviewDialog(entries) { pluginEntries = null }
+    }
 }

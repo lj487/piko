@@ -1,5 +1,6 @@
 package dev.piko.ui.platform
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material3.ColorScheme
@@ -26,6 +27,9 @@ import kotlinx.coroutines.flow.emptyFlow
  * expect/actual：实现要拿 Context、窗口与各自的播放后端，这些都是运行时对象，不是编译期的平台差异。
  */
 interface PikoPlatform {
+    /** 仅支持实时活动的宿主提供设置入口。 */
+    val liveActivitySettings: (() -> Unit)? get() = null
+
     /** 关于页显示的版本号。 */
     val appVersion: String
 
@@ -53,6 +57,9 @@ interface PikoPlatform {
 
     /** 仅在系统托盘可用时提供。 */
     val closeToTray: PlatformToggle? get() = null
+
+    /** 放视频用共用的播放器（PlayerScreenState）。iPhone 用自己的，设置页的播放画质、续播上次进度、硬件解码对它没用，不显示。 */
+    val usesSharedPlayer: Boolean get() = true
 
     /** 打开新视频时复用并覆盖已有独立播放窗口（桌面端）。不支持独立多播放窗口的平台为 null，设置页隐藏该项。 */
     val replacePlayerWindow: PlatformToggle? get() = null
@@ -106,6 +113,12 @@ interface PikoPlatform {
 
     fun readClipboardText(): String?
 
+    /**
+     * 剪贴板换过内容以后的文字，同一份只给一次；没换过、没有文字为 null。
+     * iPhone 读剪贴板会问用户让不让粘贴，所以先看换没换、有没有文字再读。
+     */
+    fun changedClipboardText(): String? = null
+
     fun copyToClipboard(label: String, text: String)
 
     val localFiles: LocalFileActions
@@ -113,6 +126,10 @@ interface PikoPlatform {
     val downloadLocation: DownloadLocationPicker
 
     val uploadPicker: UploadPicker
+
+    /** Explicit download-link file picker. Unsupported platforms keep the existing UI. */
+    @Composable
+    fun rememberLinkFilesLauncher(onPicked: (links: String, failed: Int, limited: Int) -> Unit): (() -> Unit)? = null
 
     /** 只读挂载选择器，返回设备路径或持久化 SAF URI 与展示名。 */
     @Composable
@@ -186,6 +203,10 @@ interface PikoPlatform {
     @Composable
     fun ListScrollbar(state: LazyGridState, modifier: Modifier)
 
+    /** 普通 Column 的滚动条；触屏平台不需要额外实现。 */
+    @Composable
+    fun ListScrollbar(state: ScrollState, modifier: Modifier) = Unit
+
     /**
      * 将当前有效语言同步注入平台的资源环境（Android 的 LocalConfiguration、JVM 的 Locale.getDefault），
      * 确保 Compose Multiplatform 的 stringResource 与内存 tr() 在同一帧内完全一致，不出现双语混排。
@@ -248,6 +269,16 @@ interface PikoPlatform {
      * 不支持枚举的平台返回空列表。
      */
     suspend fun listSubtitleFonts(): List<String> = emptyList()
+
+    /**
+     * 异步播放一段纯波形合成的泛音（用于彩蛋交互）；不支持或无音频设备的平台为空实现。
+     */
+    fun playSynthTone(frequencyHz: Float, durationMs: Int = 2200) = Unit
+
+    /**
+     * 异步播放一整段已混音的 16-bit 小端单声道 PCM 音频，返回可随时中止播放的取消回调。
+     */
+    fun playSynthPcm16(pcm: ByteArray, sampleRate: Int = 44100): () -> Unit = {}
 }
 
 /** 播放器全屏状态栏的电池与网络快照，由各平台实现经 [PikoPlatform.observeSystemStatus] 推送。 */

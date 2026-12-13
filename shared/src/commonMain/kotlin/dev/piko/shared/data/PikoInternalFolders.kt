@@ -6,4 +6,6 @@ import io.github.nihildigit.pikpak.FileStat
 fun isPikoInternalFolder(file: FileStat, parentId: String = file.parentId): Boolean =
     parentId.isEmpty() && file.parentId.isEmpty() && file.isFolder && isPikoInternalFolderName(file.name)
 
-fun isPikoInternalFolderName(name: String): Boolean = name == PreviewTempFolder.FOLDER_NAME || name == ".piko"
+fun isPikoInternalFolderName(name: String): Boolean = name == PreviewTempFolder.FOLDER_NAME || name == ".piko" ||
+    // 看片版：“_待删除”“_导入中”这类整理用的文件夹不显示、不进搜索
+    (dev.piko.shared.viewer.ViewerMode.active && name.startsWith("_"))

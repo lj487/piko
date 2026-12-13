@@ -199,6 +199,7 @@ enum class WorkJobKind(val wireName: String) {
     EXTRACT("EXTRACT"),
     INSTANT_SAVE("INSTANT_SAVE"),
     UPLOAD_PREP("UPLOAD_PREP"),
+    FOLDER_MOVE_RECOVERY("FOLDER_MOVE_RECOVERY"),
 }
 
 enum class WorkJobStatus(val wireName: String) {
@@ -394,6 +395,30 @@ class PikoWorkJournal(
         }.logFailure(TAG, "Failed to record durable item receipt id=$workId").getOrDefault(false)
     }
 
+    fun recordReceipts(
+        account: String,
+        workId: String,
+        entries: Map<String, String>,
+        nowMs: Long = Clock.System.now().toEpochMilliseconds(),
+    ): Boolean {
+        if (entries.isEmpty()) return true
+        val db = store.databaseFor(account) ?: return false
+        return runCatching {
+            db.transaction {
+                for ((itemKey, itemValue) in entries) {
+                    db.execute(
+                        """
+                        INSERT OR REPLACE INTO work_receipts(work_id, item_key, item_value, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        """.trimIndent(),
+                        listOf(workId, itemKey, itemValue, nowMs),
+                    )
+                }
+            }
+            true
+        }.logFailure(TAG, "Failed to record ${entries.size} durable item receipts id=$workId").getOrDefault(false)
+    }
+
     fun loadReceipts(
         account: String,
         workId: String,
@@ -459,9 +484,10 @@ class PikoWorkJournal(
         account: String,
         kind: WorkJobKind,
         status: WorkJobStatus = WorkJobStatus.IN_PROGRESS,
+        strict: Boolean = false,
     ): List<StoredWorkJob> {
-        val db = store.databaseFor(account) ?: return emptyList()
-        return runCatching {
+        val db = store.databaseFor(account) ?: if (strict) error("Durable store unavailable") else return emptyList()
+        val result = runCatching {
             val out = ArrayList<StoredWorkJob>()
             db.query(
                 """
@@ -485,7 +511,8 @@ class PikoWorkJournal(
                 }
             }
             out
-        }.logFailure(TAG, "Failed to list durable work jobs kind=${kind.wireName}").getOrDefault(emptyList())
+        }.logFailure(TAG, "Failed to list durable work jobs kind=${kind.wireName}")
+        return if (strict) result.getOrThrow() else result.getOrDefault(emptyList())
     }
 
     fun saveCopyJob(

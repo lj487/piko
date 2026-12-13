@@ -98,12 +98,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
 
+      - name: Test privacy access lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc iosApp/Piko/PrivacyAccessPolicy.swift scripts/viewer/PrivacyAccessPolicyTests.swift -o "$RUNNER_TEMP/privacy-access-tests"
+          "$RUNNER_TEMP/privacy-access-tests"
+
       - name: Run iOS simulator tests
         shell: bash
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew :shared:iosSimulatorArm64Test :ui-core:iosSimulatorArm64Test :ui:iosSimulatorArm64Test \
+          bash scripts/ci/retry-gradle-network.sh ./gradlew :shared:iosSimulatorArm64Test :ui-core:iosSimulatorArm64Test :ui:iosSimulatorArm64Test \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Dkotlin.daemon.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=768m" \
             --max-workers=1 --no-configuration-cache --build-cache --no-daemon --console=plain --stacktrace
@@ -193,6 +200,13 @@ jobs:
           grep -q "App started:" "$RUNNER_TEMP/piko-sim-stdout.log"
           grep -q "showing sign-in" "$RUNNER_TEMP/piko-sim-stdout.log"
           ! grep -q "Uncaught exception" "$RUNNER_TEMP/piko-sim-stdout.log"
+          for check in $(seq 1 25); do
+            grep -qF "MKV pause/seek/resume probe passed" "$RUNNER_TEMP/piko-sim-stdout.log" && break
+            kill -0 "$APP_PID"
+            sleep 2
+          done
+          grep -F 'MKV ' "$RUNNER_TEMP/piko-sim-stdout.log"
+          grep -qF "MKV pause/seek/resume probe passed" "$RUNNER_TEMP/piko-sim-stdout.log"
           xcrun simctl io "$PIKO_SIMULATOR_ID" screenshot "$RUNNER_TEMP/piko-sim-screen.png" || true
 
       - name: Collect simulator diagnostics

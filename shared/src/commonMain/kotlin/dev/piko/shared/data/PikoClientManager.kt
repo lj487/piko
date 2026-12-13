@@ -108,6 +108,9 @@ class GoogleLoginTransaction internal constructor(
     internal var phase: GoogleTxPhase = GoogleTxPhase.AWAITING_BROWSER
 }
 
+/** 交给 SDK 的一对客户端：[api] 走 JSON 接口，[cdn] 读文件内容。 */
+class GatedHttpClients(val api: HttpClient, val cdn: HttpClient)
+
 /**
  * 登录态与已保存的账号。同一时刻只有一个账号在用（[currentClient]），其余登录过、没退出的记在 [accounts] 里，
  * 手动切换（[switchTo]）。切换即换一个 client，各仓库照旧只认 [currentClient]，按账号的东西在账号变了时各自换一份。
@@ -122,7 +125,13 @@ class PikoClientManager(
     transportMemoryBudgetBytes: Long = PikPakClient.DEFAULT_TRANSPORT_MEMORY_BUDGET_BYTES,
     /** Android 在创建界面前同步发布本地账号；网络鉴权仍在后台执行。测试与桌面端默认异步恢复。 */
     restoreLocallyImmediately: Boolean = false,
+    /** 看片版：装了只看闸门的真实网络客户端，见 ViewOnlyGate。 */
+    private val gated: GatedHttpClients? = null,
 ) : PikoClientProvider {
+    // 看片版只看片，用不着批量操作的速度，请求放慢些
+    private fun newRateLimiter(): RateLimiter =
+        if (gated != null) RateLimiter(capacity = 16, refillPerSecond = 8.0) else RateLimiter(capacity = 64, refillPerSecond = 60.0)
+
     private val budgetLock = PikoLock()
     private val googleTxLock = PikoLock()
 
@@ -309,12 +318,13 @@ class PikoClientManager(
             account = tempAccountKey,
             passwordSupplier = { password },
             sessionStore = tempStore,
-            httpClient = httpClient,
+            httpClient = httpClient ?: gated?.api,
+            cdnHttpClient = gated?.cdn?.takeIf { httpClient == null },
             loginUsername = trimmedInput,
             explicitDeviceId = preferredDeviceId,
             connectionBudget = CONNECTION_BUDGET,
             accountConnectionBudget = ACCOUNT_CONNECTION_BUDGET,
-            rateLimiter = RateLimiter(capacity = 64, refillPerSecond = 60.0),
+            rateLimiter = newRateLimiter(),
             transportMemoryBudgetBytes = currentTransportBudgetBytes,
         )
         val started = TimeSource.Monotonic.markNow()
@@ -418,13 +428,14 @@ class PikoClientManager(
                 account = normalizedExpected ?: "google-device-bootstrap",
                 passwordSupplier = null,
                 sessionStore = InMemorySessionStore(),
-                httpClient = httpClient,
+                httpClient = httpClient ?: gated?.api,
+                cdnHttpClient = gated?.cdn?.takeIf { httpClient == null },
                 loginUsername = "",
                 explicitDeviceId = preferredDeviceId,
                 authProfile = AuthClientProfile.AndroidDefault,
                 connectionBudget = CONNECTION_BUDGET,
                 accountConnectionBudget = ACCOUNT_CONNECTION_BUDGET,
-                rateLimiter = RateLimiter(capacity = 64, refillPerSecond = 60.0),
+                rateLimiter = newRateLimiter(),
                 transportMemoryBudgetBytes = currentTransportBudgetBytes,
             )
             val authorization = try {
@@ -963,14 +974,15 @@ class PikoClientManager(
             account = account,
             passwordSupplier = supplier,
             sessionStore = sessionStore,
-            httpClient = httpClient,
+            httpClient = httpClient ?: gated?.api,
+            cdnHttpClient = gated?.cdn?.takeIf { httpClient == null },
             loginUsername = loginUsername,
             explicitDeviceId = explicitDeviceId,
             connectionBudget = CONNECTION_BUDGET,
             accountConnectionBudget = ACCOUNT_CONNECTION_BUDGET,
             // 解除 OkHttp 单主机 5 并发枷锁后，实测 HTTP/2 下 80~115 req/s 均 0 次 429 与 0 次验证码（2026-10-30 ApiRateWallProbeTest）；
             // 取 64 突发 / 60 req/s 留足近一倍安全余量，批量重命名、引用保存与归档直接跑满多路并发
-            rateLimiter = RateLimiter(capacity = 64, refillPerSecond = 60.0),
+            rateLimiter = newRateLimiter(),
             transportMemoryBudgetBytes = currentTransportBudgetBytes,
         ).also { created ->
             saved?.toAccountSnapshot()?.let { snapshot ->

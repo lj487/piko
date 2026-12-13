@@ -3,6 +3,7 @@
 package dev.piko.ui.platform
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -66,9 +67,19 @@ import kotlin.time.TimeSource
  * 使信息流与片段截取预览在 iOS 15.0 至 iOS 27+ 全版本稳定起播、定位与三槽位循环复用。
  */
 internal class IosVideoPreviewSupport : VideoPreviewSupport {
+    private val backends = mutableSetOf<IosPreviewBackend>()
+
+    val isPlayingVideo: Boolean get() = backends.any { it.hasPlaybackRequest }
+
     @Composable
-    override fun rememberPreviewBackend(keyframeStart: Boolean): PreviewBackend =
-        remember(keyframeStart) { IosPreviewBackend(keyframeStart = keyframeStart) }
+    override fun rememberPreviewBackend(keyframeStart: Boolean): PreviewBackend {
+        val backend = remember(keyframeStart) { IosPreviewBackend(keyframeStart = keyframeStart) }
+        DisposableEffect(backend) {
+            backends.add(backend)
+            onDispose { backends.remove(backend) }
+        }
+        return backend
+    }
 
     @Composable
     override fun Surface(backend: PreviewBackend, modifier: Modifier) {
@@ -177,6 +188,7 @@ internal class IosPreviewBackend(
     private var openTicket = 0L
     private var bufferAheadSeconds = DEFAULT_BUFFER_AHEAD_SECONDS
     private var desiredPlaying = false
+    val hasPlaybackRequest: Boolean get() = !released && (desiredPlaying || player.timeControlStatus != AVPlayerTimeControlStatusPaused)
     private var isLoadingItem = false
     private var isSeeking = false
     private var readyEmitted = false

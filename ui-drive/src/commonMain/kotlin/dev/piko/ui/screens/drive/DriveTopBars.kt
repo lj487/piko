@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.Image
 
 import dev.piko.ui.components.fileDropTarget
 import dev.piko.ui.components.releasesFocusOnOutsidePress
+import dev.piko.ui.components.tapsToTop
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -257,7 +258,7 @@ internal fun DriveBrowseTopBar(
                 trailing = actions,
                 moreActions = moreActions,
                 middle = {
-                    Column {
+                    Column(Modifier.tapsToTop()) {
                         Text(
                             text = title,
                             maxLines = 1,

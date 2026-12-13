@@ -7,6 +7,8 @@ import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFolder
+import dev.piko.shared.viewer.ViewOnlyException
+import dev.piko.shared.viewer.ViewerMode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Semaphore
@@ -18,16 +20,20 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
     private val executions = AccountExecutionScopes(repository, scope)
     private val _active = MutableStateFlow<Map<Long, FileWriteCommand>>(emptyMap())
     val active = _active.asStateFlow()
+    private val _undoBlocking = MutableStateFlow<Map<Long, FileWriteCommand>>(emptyMap())
+    internal val undoBlocking = _undoBlocking.asStateFlow()
     private val _outcomes = MutableSharedFlow<FileWriteOutcome>(extraBufferCapacity = 32)
     val outcomes = _outcomes.asSharedFlow()
     private val accounts = mutableMapOf<Long, String>()
     private val results = mutableMapOf<Long, Deferred<FileWriteResult>>()
+    private val renameTailByTarget = mutableMapOf<String, Job>()
 
     internal fun submit(id: Long, command: FileWriteCommand): Long? {
         require(command !is FileWriteCommand.Copy)
         val account = repository.currentAccount ?: return null
         val access = repository.writeAccess(account) ?: return null
         accounts[id] = account
+        _undoBlocking.update { it + (id to command) }
         _active.update { it + (id to command) }
         val distinctIds = command.ids.distinct()
         val parts = distinctIds.chunked(if (command is FileWriteCommand.Star) 100 else 500)
@@ -63,10 +69,14 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
                 repository.finishOptimisticWrites(remainingWrites, remainingOutcomes.toBooleanArray())
             }
         }
+        val renameKey = if (command is FileWriteCommand.Rename) "$account|${command.id}" else null
+        val previousRename = renameKey?.let { renameTailByTarget[it] }
         val job = executions.forAccount(account).async(start = CoroutineStart.LAZY) {
+            previousRename?.join()
             val confirmed = mutableSetOf<String>()
             val failed = mutableSetOf<String>()
             val undoIds = mutableListOf<Long>()
+            val refusals = MutableStateFlow<String?>(null)
             var created: String? = null
             try {
                 if (command is FileWriteCommand.CreateFolder) {
@@ -103,6 +113,7 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
                                     }
                                 }
                                 ensureActive()
+                                (response.exceptionOrNull() as? ViewOnlyException)?.let { refusals.value = it.errorDescription }
                                 val verified = if (response.isSuccess) {
                                     false
                                 } else {
@@ -145,43 +156,49 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
                     is FileWriteCommand.Rename -> (before[command.id] ?: command.knownBefore)?.takeIf { command.id in confirmed && it.name != command.name }?.let {
                         DriveChangeJournal.Change.Rename(listOf(DriveChangeJournal.Renamed(command.id, it.name, command.name)), command.title)
                     }
-                    is FileWriteCommand.Trash -> confirmed.takeIf { it.isNotEmpty() }?.let { DriveChangeJournal.Change.Trash(it.toList(), command.title) }
+                    is FileWriteCommand.Trash -> confirmed.takeIf { it.isNotEmpty() && !ViewerMode.active }?.let { DriveChangeJournal.Change.Trash(it.toList(), command.title) }
                     else -> null
                 }
-                // Do not advertise an undo while this mutation still owns its active
-                // conflict guard. Finish confirmed projections and rollback failed
-                // chunks first. Back on the presentation dispatcher, release the guard
-                // and publish the inverse without suspending between the two.
-                // Dependent mutation completions also return to this dispatcher.
-                withContext(NonCancellable) {
-                    withContext(Dispatchers.Default) {
+                if (settled.any { !it }) {
+                    withContext(Dispatchers.Default + NonCancellable) {
                         settleRemaining(useRecordedOutcomes = true)
                     }
-                    _active.update { it - id }
-                    inverse?.let { access.recordChange(it); undoIds += it.id }
                 }
+                // Release undo barrier before publishing the inverse so immediate Undo never self-blocks,
+                // and clear active after publishing so observers waiting on active.isEmpty() see the inverse.
+                _undoBlocking.update { it - id }
+                inverse?.let { access.recordChange(it); undoIds += it.id }
+                _active.update { it - id }
                 val completion = when {
                     failed.isEmpty() -> FileWriteCompletion.SUCCEEDED
                     confirmed.isEmpty() -> FileWriteCompletion.FAILED
                     else -> FileWriteCompletion.PARTIAL
                 }
-                val message = if (failed.isEmpty()) tr("已完成", "Completed", "完了", "완료", "已完成")
+                val message = refusals.value ?: if (failed.isEmpty()) tr("已完成", "Completed", "完了", "완료", "已完成")
                     else tr("${failed.size} 项修改未完成，请刷新后重试", "${failed.size} edits did not complete. Refresh and retry", "${failed.size} 件の変更が未完了です。更新して再試行してください", "변경 ${failed.size}개가 완료되지 않았습니다. 새로고침 후 다시 시도하세요", "${failed.size} 項修改未完成，請重新整理後重試")
                 FileWriteResult(completion, message, confirmed = confirmed, failed = failed, undoChangeIds = undoIds,
                     createdId = created, finishedAtMs = Clock.System.now().toEpochMilliseconds()).also {
                     _outcomes.tryEmit(FileWriteOutcome(account, id, command.title, it))
                 }
             } finally {
-                withContext(Dispatchers.Default + NonCancellable) {
-                    settleRemaining(useRecordedOutcomes = true)
+                if (settled.any { !it }) {
+                    withContext(Dispatchers.Default + NonCancellable) {
+                        settleRemaining(useRecordedOutcomes = true)
+                    }
                 }
+                _undoBlocking.update { it - id }
                 _active.update { it - id }
             }
         }
         results[id] = job
+        if (renameKey != null) renameTailByTarget[renameKey] = job
         job.invokeOnCompletion {
             accounts -= id
+            if (renameKey != null && renameTailByTarget[renameKey] === job) {
+                renameTailByTarget.remove(renameKey)
+            }
             settleRemaining(useRecordedOutcomes = false)
+            _undoBlocking.update { it - id }
             _active.update { it - id }
         }
         results.entries.removeAll { it.key != id && it.value.isCompleted && results.size > 64 }
@@ -244,6 +261,7 @@ class FileMutations(private val repository: PikoDriveRepository, scope: Coroutin
     fun clear(account: String?) {
         accounts.filterValues { account == null || it == account }.keys.toList().forEach { id ->
             results[id]?.cancel()
+            _undoBlocking.update { it - id }
             _active.update { it - id }
         }
     }

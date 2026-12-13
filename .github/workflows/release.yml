@@ -29,7 +29,7 @@ on:
       version:
         description: 演练用的版本号（MAJOR.MINOR.PATCH），不发布
         required: true
-        default: '9.9.9'
+        default: '2.0.0'
       windows-only:
         description: 仅演练 Windows 签名（仍运行两个架构的桌面单测）
         type: boolean
@@ -127,7 +127,9 @@ jobs:
           chmod 600 "$ANDROID_KEYSTORE_PATH"
 
       - name: Build signed release APKs
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        uses: ./.github/actions/run-gradle
+        with:
+          command: ./gradlew assembleRelease --no-daemon --stacktrace
 
       # 装错架构会装不上，文件名要一眼看出是哪个变体
       - name: Collect artifacts
@@ -289,6 +291,20 @@ jobs:
       # 进到某一页才崩，gradle run 与单测都走不到（见 desktopApp/package/VerifyClasses.java）
       - name: Verify classes
         run: java -Xverify:all desktopApp/package/VerifyClasses.java desktopApp/build/compose/binaries/main-release/app/Piko/app
+
+      - name: Verify bundled SQLite JNI
+        shell: pwsh
+        run: |
+          .\gradlew.bat :desktopApp:desktopTest --tests "*BundledNativesTest*" --tests "*DesktopPikoDownloadStorageTest*" `
+            --no-daemon --no-configuration-cache --stacktrace `
+            '-DGRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE=true' `
+            '-Dorg.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8' `
+            '-Dkotlin.daemon.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC'
+          $testExit = $LASTEXITCODE
+          Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like '*KotlinCompileDaemon*' } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          if ($testExit -ne 0) { exit $testExit }
 
       # SignPath 正式生产证书尚未就绪，暂时注释掉签名步骤，直接用构建出的应用目录打包
       # - name: Upload unsigned launcher
@@ -483,7 +499,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
 
       - name: Build
-        run: ./gradlew :desktopApp:packageReleaseDmg --no-daemon --no-configuration-cache --stacktrace
+        uses: ./.github/actions/run-gradle
+        with:
+          command: ./gradlew :desktopApp:packageReleaseDmg --no-daemon --no-configuration-cache --stacktrace
 
       - name: Verify classes
         run: java -Xverify:all desktopApp/package/VerifyClasses.java desktopApp/build/compose/binaries/main-release/app/Piko.app/Contents/app
@@ -530,7 +548,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsync appstream desktop-file-utils xvfb xauth
 
       - name: Build
-        run: xvfb-run -a ./gradlew :desktopApp:packageReleaseAppImage --no-daemon --no-configuration-cache --stacktrace
+        uses: ./.github/actions/run-gradle
+        with:
+          command: xvfb-run -a ./gradlew :desktopApp:packageReleaseAppImage --no-daemon --no-configuration-cache --stacktrace
 
       - name: Verify classes
         run: java -Xverify:all desktopApp/package/VerifyClasses.java desktopApp/build/compose/binaries/main-release/app/Piko/lib/app

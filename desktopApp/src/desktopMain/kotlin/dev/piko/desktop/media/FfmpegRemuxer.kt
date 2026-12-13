@@ -365,7 +365,7 @@ internal class FfmpegRemuxer(private val ffmpeg: Ffmpeg) {
  * 等这次原生调用返回后由 [guarded] 原样抛出（取消照样是 CancellationException）。
  * [read] 与 [seek] 经 MethodHandles 按名字取出，代码里没有直接调用，release 的 ProGuard 要 keep（proguard-rules.pro）。
  */
-internal class AvioReader(private val source: RandomAccessMediaSource, val job: Job) {
+internal class AvioReader(private val source: RandomAccessMediaSource, var job: Job) {
     private var position = 0L
     private var chunk = ByteArray(0)
     private var failure: Throwable? = null

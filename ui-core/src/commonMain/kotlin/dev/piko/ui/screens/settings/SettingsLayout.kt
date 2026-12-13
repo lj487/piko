@@ -361,13 +361,20 @@ fun SettingsRow(
                             color = titleColor.takeOrElse(contentColor).copy(alpha = dimmed),
                         )
                         if (supporting != null) {
+                            val viewer = dev.piko.shared.viewer.ViewerMode.active
+                            var expanded by remember(title) { androidx.compose.runtime.mutableStateOf(false) }
+                            var clipped by remember(title, supporting) { androidx.compose.runtime.mutableStateOf(false) }
                             Text(
-                                text = supporting,
+                                text = if (viewer) dev.piko.shared.viewer.publicTaskText(supporting) else supporting,
                                 style = style.supportingStyle,
                                 color = supportingColor.takeOrElse(colors.onSurfaceVariant),
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
+                                maxLines = if (expanded) Int.MAX_VALUE else 3,
+                                overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                                onTextLayout = { if (viewer && !expanded) clipped = it.hasVisualOverflow },
                             )
+                            if (viewer && (expanded || clipped)) {
+                                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起全文" else "展开全文") }
+                            }
                         }
                     }
                 }

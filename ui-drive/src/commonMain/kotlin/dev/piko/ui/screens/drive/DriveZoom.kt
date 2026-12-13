@@ -71,9 +71,10 @@ internal fun tileColumns(mode: DriveViewMode, size: TileSize, width: WidthClass)
             WidthClass.Expanded -> Triple(3, 2, 1)
         }
         DriveViewMode.POSTER -> when (width) {
-            WidthClass.Compact -> Triple(3, 2, 1)
-            WidthClass.Medium -> Triple(4, 3, 2)
-            WidthClass.Expanded -> Triple(6, 4, 3)
+            // 竖版海报窄，一行多排一栏
+            WidthClass.Compact -> if (viewerPosters) Triple(4, 3, 2) else Triple(3, 2, 1)
+            WidthClass.Medium -> if (viewerPosters) Triple(6, 5, 4) else Triple(4, 3, 2)
+            WidthClass.Expanded -> if (viewerPosters) Triple(9, 7, 5) else Triple(6, 4, 3)
         }
     }
     return when (size) {

@@ -1,0 +1,309 @@
+package dev.piko.ui.viewer
+
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.draw.clip
+import dev.piko.ui.components.FileArtwork
+import dev.piko.ui.components.FileArtworkFormat
+import dev.piko.ui.components.filePresentation
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.piko.shared.i18n.tr
+import dev.piko.shared.viewer.LoadProblem
+import dev.piko.shared.viewer.PeopleIndex
+import dev.piko.shared.viewer.Watched
+import dev.piko.ui.LocalPikoServices
+import dev.piko.ui.components.ActionGroup
+import dev.piko.ui.components.OverflowMenu
+import dev.piko.ui.components.PikoEmptyState
+import dev.piko.ui.components.SheetAction
+import dev.piko.ui.components.ToTopOnTap
+import dev.piko.ui.components.onSecondaryPress
+import dev.piko.ui.screens.drive.PosterCard
+import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.imageThumbnailUrlOf
+
+/** 竖版海报的网格，手机上一行三张。 */
+private val LocalPosterGrid = androidx.compose.runtime.staticCompositionLocalOf<LazyGridState?> { null }
+
+@Composable
+internal fun PosterGrid(
+    padding: PaddingValues,
+    state: LazyGridState = rememberLazyGridState(),
+    columns: Int = 0,
+    onColumns: ((Int) -> Unit)? = null,
+    content: LazyGridScope.() -> Unit,
+) {
+    ToTopOnTap(state)
+    val resize = androidx.compose.runtime.rememberUpdatedState(onColumns)
+    val count = androidx.compose.runtime.rememberUpdatedState(columns)
+    val pinch = if (onColumns == null) Modifier else Modifier.pointerInput(state) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            var scale = 1f
+            var current = count.value.takeIf { it > 0 } ?: state.layoutInfo.maxSpan.coerceIn(2, 4)
+            do {
+                val event = awaitPointerEvent()
+                if (event.changes.count { it.pressed } >= 2) {
+                    scale *= event.calculateZoom()
+                    event.changes.forEach { it.consume() }
+                    if (scale > 1.2f || scale < .83f) {
+                        current = (current + if (scale > 1f) -1 else 1).coerceIn(2, 4)
+                        resize.value?.invoke(current)
+                        scale = 1f
+                    }
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalPosterGrid provides state) {
+        LazyVerticalGrid(
+            columns = if (columns in 2..4) GridCells.Fixed(columns) else GridCells.Adaptive(108.dp),
+            state = state,
+            contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(padding).fillMaxSize().then(pinch),
+            content = content,
+        )
+    }
+}
+
+/** 再点一次当前标签就回到最上面；从别的页退回来时不动。 */
+@Composable
+internal fun ScrollToTop(requests: Int, state: LazyGridState) {
+    var seen by rememberSaveable { mutableIntStateOf(requests) }
+    LaunchedEffect(requests) {
+        if (requests != seen) {
+            seen = requests
+            state.animateScrollToItem(0)
+        }
+    }
+}
+
+@Composable
+internal fun Poster(
+    file: FileStat,
+    modifier: Modifier = Modifier,
+    progress: Float? = null,
+    starred: Boolean = false,
+    /** 正在选视频时选中没有；不在选为 null。 */
+    selected: Boolean? = null,
+    /** 左上角的小字，比如“未整理”。 */
+    badge: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val preferences = LocalPikoServices.current.preferences
+    val blurred by preferences.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = preferences.currentSnapshot.spoilerBlurEnabled)
+    // 已显示的卡片不降级。滚动中新进入视口的卡片短暂等待，掠过即取消解码。
+    val grid = LocalPosterGrid.current
+    var deferred by remember(file.id, grid) { mutableStateOf(grid?.isScrollInProgress == true) }
+    if (deferred && !blurred) LaunchedEffect(file.id, grid) {
+        kotlinx.coroutines.delay(80)
+        deferred = false
+    }
+    val visibleFile = remember(file, blurred, deferred) {
+        if (blurred || deferred) file.copy(thumbnailLink = "", hash = "") else file
+    }
+    PosterCard(
+        file = visibleFile,
+        isSelectionMode = selected != null,
+        isSelected = selected == true,
+        isSpoilerBlurred = blurred,
+        isHighlighted = false,
+        onClick = onClick,
+        onLongClick = onLongClick,
+        onSelectToggle = { onClick() },
+        onMoreClick = {},
+        moreButton = false,
+        modifier = if (onLongClick != null && selected == null) {
+            modifier.onSecondaryPress(enabled = true) { onLongClick() }
+        } else modifier,
+        watchProgress = progress?.takeIf { it > 0f },
+        coverOverlay = if (starred || badge != null) {
+            {
+                if (starred) {
+                    Icon(
+                        Icons.Filled.Star,
+                        contentDescription = tr("已收藏", "Favourite", "お気に入り", "즐겨찾기", "已收藏"),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp),
+                    )
+                }
+                if (badge != null) {
+                    Text(
+                        badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        } else {
+            null
+        },
+    )
+}
+
+/** Reuse the regular image pipeline, including the account's spoiler preference. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun ViewerBanner(file: FileStat, modifier: Modifier = Modifier, title: String? = null,
+                          onLongClick: (() -> Unit)? = null, play: () -> Unit) {
+    val prefs = LocalPikoServices.current.preferences
+    val blur by prefs.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = prefs.currentSnapshot.spoilerBlurEnabled)
+    val item = file.filePresentation()
+    var failed by remember(file) { mutableStateOf(false) }
+    var attempt by remember(file) { mutableIntStateOf(0) }
+    Box(modifier.aspectRatio(16f / 9f).clip(MaterialTheme.shapes.large)
+        .combinedClickable(onClickLabel = "播放 ${file.name}", onLongClick = onLongClick, onClick = play)) {
+        if (blur) Text("封面已隐藏", Modifier.align(Alignment.Center))
+        else androidx.compose.runtime.key(file.id, item.visual.thumbnail, attempt) {
+            FileArtwork(item.visual, FileArtworkFormat.Poster,
+                modifier = Modifier.fillMaxSize(), onCoverError = { failed = true })
+        }
+        if (title != null) Text(title, Modifier.align(Alignment.BottomStart).fillMaxWidth()
+            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = .6f)).padding(10.dp),
+            color = androidx.compose.ui.graphics.Color.White, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        if (!blur && failed) androidx.compose.material3.FilledTonalButton(
+            onClick = { failed = false; attempt++ }, modifier = Modifier.align(Alignment.Center)
+        ) { Text("重试图片") }
+    }
+}
+
+/** 换了海报图时连内容标识一起换，免得取到视频自己的缩略图缓存。只用来显示，播放仍用原来的文件。 */
+internal fun FileStat.withPoster(index: PeopleIndex?): FileStat =
+    index?.posters?.get(id)?.let { copy(thumbnailLink = imageThumbnailUrlOf(it, large = true), hash = it) } ?: this
+
+internal fun List<Watched>.progressOf(fileId: String): Float? = firstOrNull { it.fileId == fileId }?.let { if (it.finished) 1f else it.progress }
+
+/** 一排可以左右滑的筛选。 */
+@Composable
+internal fun ChipRow(content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
+internal fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, maxLines = 1) },
+        leadingIcon = if (selected) {
+            { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
+        } else {
+            null
+        },
+    )
+}
+
+/** 几选一的排序，点开是菜单。 */
+@Composable
+internal fun <T> SortChip(options: List<Triple<T, String, ImageVector>>, current: T, onChoose: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        FilterChip(
+            selected = false,
+            onClick = { open = true },
+            label = { Text(options.first { it.first == current }.second, maxLines = 1) },
+            trailingIcon = { Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) },
+        )
+        OverflowMenu(
+            expanded = open,
+            onDismiss = { open = false },
+            actions = options.map { (value, label, icon) ->
+                SheetAction(icon, label, { onChoose(value) }, group = ActionGroup.Default, checked = value == current)
+            },
+        )
+    }
+}
+
+/** 手上有旧的能看时，没读到新的就只在上面写一行。 */
+@Composable
+internal fun ProblemLine(problem: LoadProblem, label: String = problem.label, onRetry: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onRetry) { Text(tr("重试", "Retry", "再試行", "다시 시도", "重試")) }
+    }
+}
+
+@Composable
+internal fun ProblemPage(problem: LoadProblem, padding: PaddingValues, onRetry: () -> Unit) {
+    PikoEmptyState(
+        title = problem.text,
+        description = tr("代码 ${problem.code}", "Code ${problem.code}", "コード ${problem.code}", "코드 ${problem.code}", "代碼 ${problem.code}"),
+        actionText = tr("重试", "Retry", "再試行", "다시 시도", "重試"),
+        onActionClick = onRetry,
+        modifier = Modifier.padding(padding).fillMaxSize(),
+    )
+}
+
+@Composable
+internal fun Note(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+internal fun SectionTitle(text: String) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Text(text, style = MaterialTheme.typography.titleMedium)
+    }
+}

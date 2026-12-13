@@ -1,7 +1,9 @@
 package dev.piko.shared.media
 
 import dev.piko.shared.log.PikoLog
+import dev.piko.shared.media.player.SubtitleCue
 import io.ktor.network.selector.SelectorManager
+import io.ktor.network.sockets.InetSocketAddress
 import io.ktor.network.sockets.ServerSocket
 import io.ktor.network.sockets.Socket
 import io.ktor.network.sockets.aSocket
@@ -29,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readByteArray
@@ -50,6 +53,8 @@ import kotlin.uuid.Uuid
  */
 class IosAvPlayerMediaBridge(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val bindAddress: String = LOOPBACK,
+    private val lanMask: String? = null,
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher + CoroutineName("IosAvPlayerMediaBridge"))
     private val startLock = Mutex()
@@ -75,6 +80,13 @@ class IosAvPlayerMediaBridge(
         data class HlsLocalTs(
             val filePath: String,
             val durationSeconds: Long,
+        ) : BridgeEntry
+
+        data class AirPlayTs(
+            val upstream: LoopbackTarget,
+            val seconds: Long,
+            val bandwidth: Long,
+            val subtitle: ByteArray?,
         ) : BridgeEntry
 
         data class MimeProxy(
@@ -124,6 +136,63 @@ class IosAvPlayerMediaBridge(
         return WrappedAvPlayerUrl(playbackUrl = url, onClose = {})
     }
 
+    /** 单独的 AirPlay 监听器只暴露这一条临时媒体路径，不能发布任意代理地址。 */
+    suspend fun wrapAirPlayTs(
+        url: String,
+        seconds: Long,
+        bandwidth: Long,
+        cues: List<SubtitleCue>?,
+        delayMs: Int,
+    ): WrappedAvPlayerUrl {
+        require(lanMask != null && ipv4Number(lanMask) != null && ipv4Number(bindAddress) != null && bindAddress != LOOPBACK)
+        val upstream = requireNotNull(parseLoopbackUrl(url))
+        val token = newToken()
+        val port = ensureStarted()
+        val subtitle = cues?.let {
+            val timestamp = try {
+                withTimeoutOrNull(3_000L) { firstVideoTimestamp(upstream) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            airPlayWebVtt(it, delayMs, seconds, timestamp)
+        }
+        val entry = BridgeEntry.AirPlayTs(upstream, seconds.coerceAtLeast(1), bandwidth.coerceAtLeast(1), subtitle)
+        entriesLock.withLock { entries[token] = entry }
+        return WrappedAvPlayerUrl("http://$bindAddress:$port/$token/master.m3u8", isHls = true) { close() }
+    }
+
+    private suspend fun firstVideoTimestamp(target: LoopbackTarget): Long? {
+        val manager = selector ?: return null
+        val upstream = aSocket(manager).tcp().connect(LOOPBACK, target.port)
+        try {
+            upstream.openWriteChannel(autoFlush = true).writeFully(
+                ("GET ${target.path} HTTP/1.1\r\nHost: $LOOPBACK:${target.port}\r\n" +
+                    "Range: bytes=0-65535\r\nConnection: close\r\n\r\n").encodeToByteArray(),
+            )
+            val input = upstream.openReadChannel()
+            val status = input.readLineStrict(MAX_LINE_BYTES)?.split(' ')?.getOrNull(1)
+            if (status != "206" && status != "200") return null
+            repeat(MAX_HEADER_LINES) {
+                val header = input.readLineStrict(MAX_LINE_BYTES) ?: return null
+                if (header.isEmpty()) {
+                    val buffer = ByteArray(65_536)
+                    var count = 0
+                    while (count < buffer.size) {
+                        val read = input.readAvailable(buffer, count, buffer.size - count)
+                        if (read <= 0) break
+                        count += read
+                    }
+                    return firstTsVideoTimestamp(buffer, count)
+                }
+            }
+            return null
+        } finally {
+            upstream.close()
+        }
+    }
+
     /** 包装本机 `.ts` 文件为本地 HLS VOD 播放列表；非 `.ts` 本机文件无需桥接，返回 `null` 由调用方直接 `fileURLWithPath`。 */
     suspend fun wrapLocalTsFile(
         filePath: String,
@@ -152,9 +221,9 @@ class IosAvPlayerMediaBridge(
     private suspend fun ensureStarted(): Int = startLock.withLock {
         server?.takeUnless { it.isClosed }?.let { return@withLock it.port }
         val manager = selector ?: SelectorManager(dispatcher).also { selector = it }
-        val bound = aSocket(manager).tcp().bind(LOOPBACK, 0)
+        val bound = aSocket(manager).tcp().bind(bindAddress, 0)
         server = bound
-        PikoLog.i(TAG, "iOS AVPlayer media bridge listening on $LOOPBACK:${bound.port}")
+        PikoLog.i(TAG, "iOS AVPlayer media bridge listening on port ${bound.port}")
         scope.launch { acceptLoop(bound, manager) }
         bound.port
     }
@@ -175,6 +244,11 @@ class IosAvPlayerMediaBridge(
                 }
                 return
             }
+            val peer = (socket.remoteAddress as? InetSocketAddress)?.hostname
+            if (lanMask != null && (peer == null || !sameAirPlaySubnet(peer, bindAddress, lanMask))) {
+                socket.close()
+                continue
+            }
             scope.launch { serveConnection(socket, bound.port, manager) }
         }
     }
@@ -184,7 +258,7 @@ class IosAvPlayerMediaBridge(
             coroutineScope {
                 val input = socket.openReadChannel()
                 val output = socket.openWriteChannel(autoFlush = false)
-                val request = readHttpRequest(input) ?: return@coroutineScope
+                val request = withTimeoutOrNull(5_000L) { readHttpRequest(input) } ?: return@coroutineScope
                 val response = launch { respond(request, listenPort, manager, output) }
                 val watcher = launch {
                     try {
@@ -259,6 +333,22 @@ class IosAvPlayerMediaBridge(
                 } else {
                     output.writeSimpleResponse(404, "Not Found")
                 }
+            }
+
+            is BridgeEntry.AirPlayTs -> when (subPath) {
+                "master.m3u8" -> {
+                    val body = buildAirPlayMaster(entry.bandwidth, entry.subtitle != null).encodeToByteArray()
+                    output.writePlaylistResponse(body, isHead)
+                }
+                "video.m3u8" -> output.writePlaylistResponse(buildVodPlaylist("video.ts", entry.seconds).encodeToByteArray(), isHead)
+                "video.ts" -> proxyUpstream(manager, entry.upstream, request, VIDEO_MP2T_MIME, output)
+                "subs.m3u8" -> if (entry.subtitle != null) {
+                    output.writePlaylistResponse(buildVodPlaylist("subs.vtt", entry.seconds).encodeToByteArray(), isHead)
+                } else output.writeSimpleResponse(404, "Not Found")
+                "subs.vtt" -> if (entry.subtitle != null) {
+                    output.writeBridgeBody(entry.subtitle, "text/vtt; charset=utf-8", isHead)
+                } else output.writeSimpleResponse(404, "Not Found")
+                else -> output.writeSimpleResponse(404, "Not Found")
             }
 
             is BridgeEntry.MimeProxy -> {
@@ -510,6 +600,80 @@ internal fun buildVodPlaylist(segmentUrl: String, durationSeconds: Long): String
     }
 }
 
+internal fun buildAirPlayMaster(bandwidth: Long, subtitles: Boolean): String = buildString {
+    append("#EXTM3U\n#EXT-X-VERSION:3\n")
+    if (subtitles) {
+        append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"text\",NAME=\"External\",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,URI=\"subs.m3u8\"\n")
+    }
+    append("#EXT-X-STREAM-INF:BANDWIDTH=").append(bandwidth)
+    if (subtitles) append(",SUBTITLES=\"text\"")
+    append("\nvideo.m3u8\n")
+}
+
+internal fun airPlayWebVtt(
+    cues: List<SubtitleCue>,
+    delayMs: Int,
+    durationSeconds: Long,
+    mpegTs: Long? = null,
+): ByteArray = buildString {
+    append("WEBVTT\n")
+    append("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:").append(mpegTs ?: 0).append("\n\n")
+    val limit = durationSeconds.coerceIn(1L, Long.MAX_VALUE / 1000) * 1000L
+    for (cue in cues) {
+        val start = (cue.startMillis + delayMs).coerceIn(0L, limit)
+        val end = (cue.endMillis + delayMs).coerceIn(0L, limit)
+        if (end <= start) continue
+        append(vttClock(start)).append(" --> ").append(vttClock(end)).append('\n')
+        append(cue.text.lines().filter { it.isNotBlank() }.joinToString("\n") {
+            it.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        }).append("\n\n")
+    }
+}.encodeToByteArray()
+
+/** First video PES presentation timestamp, in the 90 kHz clock used by WebVTT. */
+internal fun firstTsVideoTimestamp(bytes: ByteArray, length: Int = bytes.size): Long? {
+    val packet = 188
+    fun value(offset: Int): Int = bytes[offset].toInt() and 255
+    for (offset in 0..(length - packet) step packet) {
+        if (value(offset) != 0x47 || value(offset + 1) and 0x40 == 0) continue
+        val flags = value(offset + 3)
+        if (flags and 0x10 == 0) continue
+        val payload = offset + 4 + if (flags and 0x20 != 0) 1 + value(offset + 4) else 0
+        if (payload + 14 > offset + packet) continue
+        if (value(payload) != 0 || value(payload + 1) != 0 || value(payload + 2) != 1 ||
+            value(payload + 3) !in 0xe0..0xef || value(payload + 7) and 0x80 == 0 || value(payload + 8) < 5
+        ) continue
+        val pts = payload + 9
+        return ((value(pts) and 0x0e).toLong() shl 29) or
+            (value(pts + 1).toLong() shl 22) or ((value(pts + 2) and 0xfe).toLong() shl 14) or
+            (value(pts + 3).toLong() shl 7) or ((value(pts + 4) and 0xfe).toLong() shr 1)
+    }
+    return null
+}
+
+private fun vttClock(ms: Long): String {
+    fun two(n: Long): String = n.toString().padStart(2, '0')
+    return "${two(ms / 3_600_000)}:${two(ms / 60_000 % 60)}:${two(ms / 1_000 % 60)}.${(ms % 1000).toString().padStart(3, '0')}"
+}
+
+private fun ipv4Number(text: String): UInt? {
+    val parts = text.split('.')
+    if (parts.size != 4) return null
+    var address = 0u
+    for (part in parts) {
+        val octet = part.toUIntOrNull()?.takeIf { it <= 255u } ?: return null
+        address = (address shl 8) or octet
+    }
+    return address
+}
+
+internal fun sameAirPlaySubnet(peer: String, local: String, mask: String): Boolean {
+    val remote = ipv4Number(peer) ?: return false
+    val address = ipv4Number(local) ?: return false
+    val netmask = ipv4Number(mask)?.takeUnless { it == 0u } ?: return false
+    return (remote and netmask) == (address and netmask)
+}
+
 internal fun rewriteResponseHeaders(
     headers: List<Pair<String, String>>,
     contentType: String,
@@ -587,10 +751,13 @@ private suspend fun ByteWriteChannel.writeSimpleResponse(
     flushAndClose()
 }
 
-private suspend fun ByteWriteChannel.writePlaylistResponse(body: ByteArray, isHead: Boolean) {
+private suspend fun ByteWriteChannel.writePlaylistResponse(body: ByteArray, isHead: Boolean) =
+    writeBridgeBody(body, IosAvPlayerMediaBridge.HLS_MIME_TYPE, isHead)
+
+private suspend fun ByteWriteChannel.writeBridgeBody(body: ByteArray, mime: String, isHead: Boolean) {
     val head = buildString {
         append("HTTP/1.1 200 OK\r\n")
-        append("Content-Type: ").append(IosAvPlayerMediaBridge.HLS_MIME_TYPE).append("\r\n")
+        append("Content-Type: ").append(mime).append("\r\n")
         append("Cache-Control: no-store\r\n")
         append("Content-Length: ").append(body.size).append("\r\n")
         append("Connection: close\r\n\r\n")

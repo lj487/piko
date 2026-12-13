@@ -8,6 +8,10 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
+        if (System.getenv("CI").equals("true", ignoreCase = true)) {
+            // GitHub Actions 共享出口 IP 高发 Maven Central 429，优先走 Google 官方只读镜像，mavenCentral() 兜底
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         mavenCentral()
         gradlePluginPortal()
         maven("https://maven.pkg.jetbrains.space/public/p/compose/dev")
@@ -22,6 +26,10 @@ dependencyResolutionManagement {
     repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
     repositories {
         google()
+        if (System.getenv("CI").equals("true", ignoreCase = true)) {
+            // GitHub Actions 共享出口 IP 高发 Maven Central 429，优先走 Google 官方只读镜像，mavenCentral() 兜底
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         mavenCentral()
         maven("https://maven.pkg.jetbrains.space/public/p/compose/dev")
     }
@@ -34,7 +42,11 @@ rootProject.name = "piko"
 val enableAndroid: Boolean = providers.gradleProperty("piko.enableAndroid").map { it.toBoolean() }.orNull
     ?: providers.gradleProperty("piko.desktopOnly").map { !it.toBoolean() }.orNull
     ?: (
-        providers.environmentVariable("CI").orNull.equals("true", ignoreCase = true) ||
+        (
+            providers.environmentVariable("CI").orNull.equals("true", ignoreCase = true) &&
+                (!providers.environmentVariable("ANDROID_HOME").orNull.isNullOrBlank() ||
+                    !providers.environmentVariable("ANDROID_SDK_ROOT").orNull.isNullOrBlank())
+        ) ||
             providers.gradleProperty("android.injected.invoked.from.ide").orNull.equals("true", ignoreCase = true) ||
             gradle.startParameter.taskNames.any {
                 it.startsWith(":app:") || it == ":app" ||
@@ -48,6 +60,7 @@ if (enableAndroid) {
     include(":app")
 }
 include(":shared")
+include(":sqlite-woa64")
 include(":ui-core")
 include(":ui-drive")
 include(":ui-player")

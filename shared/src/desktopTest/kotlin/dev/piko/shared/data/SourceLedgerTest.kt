@@ -307,7 +307,12 @@ class SourceLedgerTest {
                     magnet,
                 )
                 val outcome = scope.async(start = CoroutineStart.UNDISPATCHED) { state.outcomes.first() }
-                awaitUntil("解析完成且保存目标确定") { state.resolution != null && state.target != null }
+                // resolution is published before default selection and the save plan.
+                // Wait for the same readiness conditions as the actual Save button.
+                awaitUntil("解析、默认选择及保存计划均就绪") {
+                    state.resolution != null && state.target != null && !state.isResolving &&
+                        state.canSaveSelection && state.savePlan?.blocked == false
+                }
                 state.saveSelection()
                 val saved = assertIs<InstantSaveOutcome.InstantSaved>(outcome.await())
                 val savedId = saved.createdIds.single()

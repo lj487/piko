@@ -25,7 +25,7 @@ class NativeDisplayFormatTest {
     fun restoreLanguage() { PikoLocale.apply(previousLanguage) }
 
     @Test
-    fun localizedDatesAndQuotaLabelsCoverAllFiveLanguages() {
+    fun localizedDatesAndQuotaLabelsCoverSupportedLanguagesAndLegacyFallback() {
         val date = "2027-01-01T00:30:00+14:00"
         val now = Instant.parse("2026-12-31T15:00:00Z")
         val cases = listOf(
@@ -33,7 +33,7 @@ class NativeDisplayFormatTest {
             listOf(AppLanguage.ZH_HANT, "2027 年 1 月 1 日", "1 天後重設", "1 小時後重設", "今天 15:00"),
             listOf(AppLanguage.EN, "Jan 1, 2027", "Resets in 1 day", "Resets in 1 hour", "Today 15:00"),
             listOf(AppLanguage.JA, "2027年1月1日", "1 日後にリセット", "1 時間後にリセット", "今日 15:00"),
-            listOf(AppLanguage.KO, "2027년 1월 1일", "1일 후 초기화", "1시간 후 초기화", "오늘 15:00"),
+            listOf(AppLanguage.KO, "Jan 1, 2027", "Resets in 1 day", "Resets in 1 hour", "Today 15:00"),
         )
         for (case in cases) {
             PikoLocale.apply(case[0] as AppLanguage)

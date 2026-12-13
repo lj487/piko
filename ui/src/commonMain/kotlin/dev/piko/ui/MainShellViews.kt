@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.SwapVerticalCircle
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Palette
@@ -105,6 +107,7 @@ import dev.piko.ui.components.PikoDialogConfirm
 import dev.piko.ui.components. connectedToggleShapes
 import dev.piko.ui.components.TooltipIconButton
 import dev.piko.ui.i18n.stringResource
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.navigation.MainTab
 import dev.piko.ui.navigation.Screen
 import dev.piko.ui.platform.LocalPikoPlatform
@@ -145,6 +148,8 @@ import dev.piko.ui.workbench.WorkspaceViewModel
 import dev.piko.ui.workbench.rememberActiveTransferCount
 import dev.piko.ui.workbench.rememberTransferActivity
 import io.github.nihildigit.pikpak.FileStat
+
+internal val LocalViewerInsets = androidx.compose.runtime.staticCompositionLocalOf<Modifier> { Modifier }
 
 @Composable
 internal fun MainFeedContent(
@@ -198,6 +203,7 @@ internal fun MainHomeContent(
     feedFrame: @Composable (@Composable () -> Unit) -> Unit,
     onSelectMainTab: (MainTab) -> Unit,
     onTabClick: (MainTab) -> Unit,
+    viewerTab: @Composable (MainTab) -> Unit,
     onMeasuredContentSize: (IntSize) -> Unit,
     onPlayVideo: (FileStat, List<FileStat>) -> Unit,
     onOpenDocument: (FileStat) -> Unit = {},
@@ -222,6 +228,7 @@ internal fun MainHomeContent(
     onOpenLibraryFromProfile: (DriveLibrary) -> Unit,
 ) {
     val motion = LocalPikoMotion.current
+    var viewerTasks by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf(false) }
     val mainContent: @Composable () -> Unit = {
         AnimatedContent(
             targetState = currentTab,
@@ -231,6 +238,8 @@ internal fun MainHomeContent(
                 .onSizeChanged(onMeasuredContentSize),
             label = "mainTab",
         ) { tab ->
+            // 分类栏在子页面 Scaffold 外。由这一层消费安全区，子页面不会再重复留白。
+            val viewerInsets = if (MainTab.unified) LocalViewerInsets.current else Modifier
             when (tab) {
                 MainTab.FILES -> {
                     WorkspaceContextHost(
@@ -270,16 +279,40 @@ internal fun MainHomeContent(
                     }
                 }
                 MainTab.TRANSFERS -> {
-                    TransfersScreen(
-                        state = workspaceModel.transfers,
-                        onCreateImport = onCreateImportFromTransfers,
-                        scrollToTopRequests = transfersScrollToTop,
-                        onOpenCloudFile = onOpenCloudFile,
-                        onNavigateToVideoPlayer = onPlayLocal,
-                    )
+                    Column(Modifier.fillMaxSize().then(viewerInsets)) {
+                        if (MainTab.unified) {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                                dev.piko.ui.viewer.ChipRow {
+                                    dev.piko.ui.viewer.Chip(tr("传输与云端", "Transfers", "転送", "", "傳輸與雲端"), !viewerTasks) { viewerTasks = false }
+                                    dev.piko.ui.viewer.Chip(tr("片库与电脑任务", "Library & remote", "ライブラリとリモート", "", "片庫與電腦任務"), viewerTasks) { viewerTasks = true }
+                                }
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            if (MainTab.unified && viewerTasks) viewerTab(tab)
+                            else TransfersScreen(
+                                state = workspaceModel.transfers,
+                                onCreateImport = onCreateImportFromTransfers,
+                                scrollToTopRequests = transfersScrollToTop,
+                                onOpenCloudFile = onOpenCloudFile,
+                                onNavigateToVideoPlayer = onPlayLocal,
+                            )
+                        }
+                    }
                 }
-                MainTab.SETTINGS -> {
+                MainTab.LIBRARY -> Column(Modifier.fillMaxSize().then(viewerInsets)) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        dev.piko.ui.viewer.ChipRow {
+                            dev.piko.ui.viewer.Chip("影片与分类", true) { onTabClick(MainTab.LIBRARY) }
+                            dev.piko.ui.viewer.Chip("网盘管理", false) { onTabClick(MainTab.FILES) }
+                        }
+                    }
+                    Box(Modifier.weight(1f)) { viewerTab(tab) }
+                }
+                MainTab.PEOPLE, MainTab.RECENT -> Box(Modifier.fillMaxSize().then(viewerInsets)) { viewerTab(tab) }
+                MainTab.SETTINGS -> Box(Modifier.fillMaxSize().then(viewerInsets)) {
                     ProfileScreen(
+                        viewerRows = if (ViewerMode.active) ({ viewerTab(tab) }) else null,
                         onLogout = onLogout,
                         onOpenPane = onOpenProfilePane,
                         selectedPane = null,
@@ -291,8 +324,8 @@ internal fun MainHomeContent(
     }
 
     Box(Modifier.fillMaxSize()) {
-        BackHandler(enabled = currentTab != MainTab.FILES && !feedFullScreen) {
-            onSelectMainTab(MainTab.FILES)
+        BackHandler(enabled = currentTab != MainTab.home && !feedFullScreen) {
+            onSelectMainTab(if (currentTab.inBar != currentTab) currentTab.inBar else MainTab.home)
         }
 
         val activeContextId by workspaceModel.contexts.activeContextId.collectAsStateWithLifecycle()
@@ -318,9 +351,9 @@ internal fun MainHomeContent(
                 containerColor = if (sidebarMode) MaterialTheme.colorScheme.frame else MaterialTheme.colorScheme.background,
                 navigationItems = {
                     val activeTransferCount = if (sidebarMode) 0 else rememberActiveTransferCount()
-                    MainTab.entries.forEach { tab ->
-                        val selected = currentTab == tab
-                        val badgeCount = activeTransferCount.takeIf { tab == MainTab.TRANSFERS && !selected && it > 0 }
+                    MainTab.shown.forEach { tab ->
+                        val selected = currentTab.inBar == tab
+                        val badgeCount = activeTransferCount.takeIf { tab == MainTab.TRANSFERS.inBar && !selected && it > 0 }
                         NavigationSuiteItem(
                             selected = selected,
                             onClick = { onTabClick(tab) },
@@ -583,7 +616,9 @@ private fun buildMainPaletteItems(
 }
 
 internal fun MainTab.icon(selected: Boolean) = when (this) {
-    MainTab.FILES -> if (selected) Icons.Filled.Folder else Icons.Outlined.Folder
+    MainTab.PEOPLE -> if (selected) Icons.Filled.People else Icons.Outlined.People
+    MainTab.RECENT -> if (selected) Icons.Filled.History else Icons.Outlined.History
+    MainTab.LIBRARY, MainTab.FILES -> if (selected) Icons.Filled.Folder else Icons.Outlined.Folder
     MainTab.TRANSFERS -> if (selected) Icons.Filled.SwapVerticalCircle else Icons.Outlined.SwapVerticalCircle
     MainTab.SETTINGS -> if (selected) Icons.Filled.Person else Icons.Outlined.Person
 }
@@ -676,7 +711,7 @@ private fun MainSidebar(
                 val journalState by LocalPikoServices.current.driveRepository.changes.state.collectAsStateWithLifecycle()
                 val undoableCount = journalState.available.size
                 SectionLabel(tr("库", "Library", "ライブラリ", "라이브러리", "資料庫"))
-                for (entry in LibraryEntries) {
+                for (entry in LibraryEntries.filter { !ViewerMode.active || MainTab.unified || it.screen !in setOf(Screen.MyShares, Screen.OperationHistory) }) {
                     val library = entry.library
                     val targetScreen = entry.screen ?: library?.let { Screen.Library(it.id) }
                     SidebarItem(
@@ -696,9 +731,34 @@ private fun MainSidebar(
 
 @Composable
 private fun MainTabSwitch(currentTab: MainTab?, onTabClick: (MainTab) -> Unit, collapsed: Boolean) {
-    val tabs = listOf(MainTab.FILES, MainTab.TRANSFERS)
     val snail by LocalPikoServices.current.preferences.snailModeFlow.collectAsStateWithLifecycle(initialValue = SnailMode())
     val shortcutModifier = LocalPikoPlatform.current.shortcutModifier
+    if (ViewerMode.active) {
+        // 五个入口不能挤在同一行；展开和收起侧栏时都保留独立的人物入口。
+        (MainTab.shown + MainTab.TRANSFERS).distinct().forEach { tab ->
+            val selected = tab == currentTab
+            if (tab == MainTab.TRANSFERS) {
+                CollapsedTransfersSidebarItem(
+                    selected = selected,
+                    snailed = snail.enabled,
+                    shortcut = shortcutModifier.label("2"),
+                    onClick = { onTabClick(tab) },
+                    railCompact = collapsed,
+                )
+            } else {
+                SidebarItem(
+                    icon = tab.icon(false),
+                    selectedIcon = tab.icon(true),
+                    label = tab.title,
+                    selected = selected,
+                    onClick = { onTabClick(tab) },
+                    shortcut = if (tab == MainTab.FILES) shortcutModifier.label("1") else "",
+                )
+            }
+        }
+        return
+    }
+    val tabs = listOf(MainTab.FILES, MainTab.TRANSFERS)
     if (collapsed) {
         tabs.forEach { tab ->
             val selected = tab == currentTab
@@ -775,6 +835,7 @@ private fun CollapsedTransfersSidebarItem(
     snailed: Boolean,
     shortcut: String,
     onClick: () -> Unit,
+    railCompact: Boolean = true,
 ) {
     val activity = rememberTransferActivity()
     val showSpeedOnRail = activity.maxSpeed > 0L
@@ -786,7 +847,7 @@ private fun CollapsedTransfersSidebarItem(
         selected = selected,
         onClick = onClick,
         trailing = if (showSpeedOnRail) {
-            { SidebarTransferReadout(activity, checked = selected, railCompact = true) }
+            { SidebarTransferReadout(activity, checked = selected, railCompact = railCompact, compact = !railCompact) }
         } else null,
         accent = snailed,
         shortcut = shortcut,

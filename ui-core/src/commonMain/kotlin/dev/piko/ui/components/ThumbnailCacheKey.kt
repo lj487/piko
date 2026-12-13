@@ -3,7 +3,9 @@ package dev.piko.ui.components
 import coil3.PlatformContext
 import coil3.request.ImageRequest
 import coil3.size.Precision
+import coil3.size.Scale
 import dev.piko.shared.data.ThumbnailClarity
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.platform.PikoPlatform
 import dev.piko.ui.platform.resolveCoilModel
 
@@ -106,6 +108,9 @@ fun stableThumbnailIdentity(model: Any, stableId: String? = null): String {
     return model
 }
 
+private const val VIEWER_COVER_WIDTH = 480
+private const val VIEWER_COVER_HEIGHT = 720
+
 private fun isRemoteHttpUrl(model: Any): Boolean =
     model is String && (model.startsWith("http://", ignoreCase = true) || model.startsWith("https://", ignoreCase = true))
 
@@ -163,7 +168,11 @@ fun buildThumbnailImageRequest(
     val memoryKey = thumbnailMemoryCacheKey(rawModel, clarity, stableId = stableId)
     return ImageRequest.Builder(context)
         .data(resolvedData)
-        .size(clarity.decodeMaxPx, clarity.decodeMaxPx)
+        .apply {
+            // 看片版的封面是一排三张的 2:3：按铺满这个框解码就够清楚，占的内存只有原来的几分之一，滚动时不用反复解
+            if (ViewerMode.active && clarity == ThumbnailClarity.HIGH) size(VIEWER_COVER_WIDTH, VIEWER_COVER_HEIGHT).scale(Scale.FILL)
+            else size(clarity.decodeMaxPx, clarity.decodeMaxPx)
+        }
         .precision(Precision.INEXACT)
         .memoryCacheKey(memoryKey)
         .apply {

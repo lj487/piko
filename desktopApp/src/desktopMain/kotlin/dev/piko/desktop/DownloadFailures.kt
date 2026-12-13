@@ -12,6 +12,7 @@ internal object DownloadFailures {
         "quota_exceeded" to "quota", "rate_limited" to "rate_limit",
         "server_unavailable" to "server_busy", "body_stall" to "transport_stall",
         "disk_full" to "disk", "access_denied" to "disk",
+        "dns_resolution" to "network", "network_unreachable" to "network",
         "timeout" to "network", "connection" to "network",
         "invalid_range" to "verification", "checksum" to "verification",
         "unknown" to "failed",
@@ -46,6 +47,8 @@ internal object DownloadFailures {
             has("accessdeniedexception|access is denied|permission denied|eacces|拒绝访问") -> "access_denied"
             has("invalid range|range not satisfiable") || http(416) -> "invalid_range"
             has("checksum|crc mismatch|gcid mismatch|hash mismatch|指纹不一致") -> "checksum"
+            has("unable to resolve host|unknownhostexception|name or service not known|temporary failure in name resolution|no such host") -> "dns_resolution"
+            has("network is unreachable|no route to host|network unreachable") -> "network_unreachable"
             has("timeout|timed out|超时") -> "timeout"
             has("connection reset|connection refused|connection closed|broken pipe|unknownhostexception|connectexception|socketexception|network|网络") -> "connection"
             else -> "unknown"

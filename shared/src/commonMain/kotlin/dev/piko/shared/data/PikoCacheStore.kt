@@ -41,6 +41,9 @@ interface PikoCacheStore {
 
     /** 删掉 [key]。默认写成空串，读回来解析失败也就当没有了。 */
     suspend fun delete(key: String) = write(key, "")
+
+    /** 这个键存成的文件在哪；不是存在文件里的、或者还没有为 null。给要按路径读图的地方用。 */
+    fun pathOf(key: String): String? = null
 }
 
 /**
@@ -92,6 +95,9 @@ class FilePikoCacheStore(
             }
         }
     }
+
+    override fun pathOf(key: String): String? =
+        Path(directory, key).takeIf { runCatching { SystemFileSystem.exists(it) }.getOrDefault(false) }?.toString()
 
     override suspend fun delete(key: String) {
         withContext(Dispatchers.IO) {

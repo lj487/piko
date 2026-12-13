@@ -29,6 +29,21 @@ import androidx.compose.ui.semantics.Role
 import dev.piko.ui.components.PikoDialog
 import dev.piko.ui.components.PikoDialogConfirm
 import dev.piko.shared.PikoHome
+import dev.piko.shared.network.createJvmGatedClients
+import dev.piko.shared.viewer.ViewOnlyGate
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.ViewerData
+import dev.piko.shared.viewer.ViewerBusy
+import dev.piko.shared.viewer.ViewerNotices
+import dev.piko.shared.viewer.JvmViewerWeb
+import dev.piko.shared.viewer.VaultViewerSecrets
+import dev.piko.shared.viewer.faces.PlainMath
+import dev.piko.shared.viewer.faces.faceKit
+import dev.piko.shared.viewer.plugins.RhinoScriptEngine
+import dev.piko.desktop.viewer.DesktopPictureTools
+import dev.piko.desktop.viewer.DesktopPower
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +59,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.ImageBitmap
@@ -61,6 +77,14 @@ import androidx.compose.ui.window.Tray
 import dev.piko.desktop.ui.clips.ClipFeedWindow
 import dev.piko.desktop.ui.player.PlayerWindowSlot
 import dev.piko.desktop.ui.player.VideoPlayerWindow
+import dev.piko.desktop.cast.CastReceiver
+import dev.piko.desktop.cast.CastPairingDialog
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import dev.piko.desktop.ui.player.MpvLogBridge
 import dev.piko.desktop.ui.player.openPlayerRequest
 import dev.piko.desktop.ui.viewer.ImageViewerWindow
@@ -151,12 +175,15 @@ fun main(args: Array<String>) {
     PikoLocale.bindSystemLocale(Locale.getDefault().toLanguageTag())
     dev.piko.shared.media.player.SubtitleEncoding.install(dev.piko.shared.media.player.JvmSubtitleTextTranscoder)
     dev.piko.shared.media.reader.DocumentTextDecoder.install(dev.piko.shared.media.reader.JvmDocumentCharsetDecoder)
-    // 最先做：之后任何一处碰到 JNA / SQLite JDBC 都会让它们按当时的属性初始化
+    ViewerMode.gate = ViewOnlyGate()
+    // 最先做：之后任何一处碰到 JNA / sqlite-bundled 都会让它们按当时的属性初始化
+    if (isMacOs) {
+        dev.piko.shared.media.cache.PlatformFileClone.tryClone = { src, dst ->
+            MacOs.mapCloneErrno(MacOs.tryCloneFile(src, dst))
+        }
+    }
     useBundledJnaDispatch()
     useBundledSqlite()
-    val sqliteNativesDir = PikoHome.root.resolve("cache/natives").toFile()
-    sqliteNativesDir.mkdirs()
-    System.setProperty("org.sqlite.tmpdir", sqliteNativesDir.absolutePath)
     // 走系统代理：JVM 默认只认 http.proxyHost 一类属性，不看 Windows 与 macOS 设置里的代理，
     // 在系统里开了代理（例如代理软件的「系统代理」模式）也照样直连。这个属性在 ProxySelector
     // 首次初始化时读取，所以放在一切网络请求之前。Android 不用设，系统会把网络的代理同步给进程
@@ -234,8 +261,10 @@ fun main(args: Array<String>) {
     // 外面送来的链接交给添加链接面板，四条路进来：启动参数、后来的进程转交、macOS 的 openURI 与 openFiles。
     // 记一行日志，只记哪一类、从哪条路来，不记链接本身：安装冒烟据此确认系统真把链接交给了 Piko
     fun deliverIncoming(args: List<String>, via: String): Boolean {
+        val browserShare = args.firstNotNullOfOrNull(::incomingBrowserShare)
+        if (ViewerMode.active && browserShare == null) return false
         val torrentCount = args.count(::isTorrentPath)
-        val link = magnetIn(args)
+        val link = browserShare ?: magnetIn(args)
         if (link == null) {
             if (torrentCount > 0) {
                 PikoLog.w("App", "Failed to parse $torrentCount incoming .torrent file(s) via $via (corrupted or BitTorrent v2-only)")
@@ -243,7 +272,8 @@ fun main(args: Array<String>) {
             }
             return false
         }
-        PikoLog.i("IncomingLink", "Received incoming ${linkKindOf(args)} link via $via")
+        val kind = if (browserShare == null) linkKindOf(args) else "share"
+        PikoLog.i("IncomingLink", "Received incoming $kind link via $via")
         services.instantMagnetRepository.onIncomingMagnet(link)
         return true
     }
@@ -288,6 +318,10 @@ fun main(args: Array<String>) {
         }
         val appearance by appearanceFlow.collectAsState(initialAppearance)
         val players = remember { mutableStateListOf<PlayerWindowSlot>() }
+        val castReceiver = remember {
+            if (WinRTSupport.isWindows && !isAotTraining) CastReceiver(services, settings, players) else null
+        }
+        LaunchedEffect(castReceiver) { castReceiver?.run() }
         val imageViewers = remember { mutableStateListOf<ImageViewerRequest>() }
         // 信息流从网盘页弹出，只开一个窗口；已开着时再弹一次是把它调到前台。开着的这段时间应用内的侧栏收起，
         // 收回时再出现；关窗是关掉信息流，见 ClipFeedLinks
@@ -303,10 +337,12 @@ fun main(args: Array<String>) {
         val videoPlayer = remember {
             VideoPlayerHost.Detached(
                 open = { request ->
+                    val replaceExisting = platform.replacePlayerWindow.enabled.value
+                    if (replaceExisting) castReceiver?.player?.forgetWindow()
                     openPlayerRequest(
                         slots = players,
                         request = request,
-                        replaceExisting = platform.replacePlayerWindow.enabled.value,
+                        replaceExisting = replaceExisting,
                     )
                 },
                 openClipFeed = {
@@ -323,6 +359,7 @@ fun main(args: Array<String>) {
         // 信息流与看图窗口的回调还指着上一个账号的主界面。随进程级会话一起关掉
         LaunchedEffect(Unit) {
             launchOnAccountLeave(services.clientManager) {
+                castReceiver?.pairing?.reset()
                 players.clear()
                 imageViewers.clear()
                 clipFeed = null
@@ -337,10 +374,21 @@ fun main(args: Array<String>) {
         var manualTraySession by remember { mutableStateOf(false) }
         var isMainWindowFocused by remember { mutableStateOf(true) }
         var askCloseBehavior by remember { mutableStateOf(false) }
+        var showCastPairing by remember { mutableStateOf(false) }
+        LaunchedEffect(castReceiver) {
+            castReceiver?.pairing?.challenge?.collect { challenge ->
+                showCastPairing = challenge != null
+                if (challenge != null) {
+                    isInBackground = false
+                    mainWindow?.let(::bringToFront)
+                }
+            }
+        }
 
         // 主窗口在前台时列表与 Snackbar 已经说明了，不再弹 Toast
         WorkNotifications(services) { isInBackground || !isMainWindowFocused }
 
+        val viewerBusy by ViewerBusy.working.collectAsState()
         val closeToTray = platform.closeToTray?.enabled?.collectAsState()?.value == true
         var trayInstallFailed by remember { mutableStateOf(false) }
         val isTraySupported = remember {
@@ -383,8 +431,8 @@ fun main(args: Array<String>) {
         LaunchedEffect(isInBackground) {
             if (!isInBackground) manualTraySession = false
         }
-        LaunchedEffect(isInBackground, manualTraySession, keepSessionAlive, closeToTray, isTraySupported, hasDetachedWindows) {
-            if (isInBackground && !manualTraySession && !(closeToTray && isTraySupported) && !keepSessionAlive && !hasDetachedWindows && !services.hasBackgroundWork() && !services.hasDesktopResumeContext()) quitNow()
+        LaunchedEffect(isInBackground, manualTraySession, keepSessionAlive, closeToTray, isTraySupported, hasDetachedWindows, viewerBusy) {
+            if (isInBackground && !manualTraySession && !(closeToTray && isTraySupported) && !keepSessionAlive && viewerBusy == 0 && !hasDetachedWindows && !services.hasBackgroundWork() && !services.hasDesktopResumeContext()) quitNow()
         }
         // 更新脚本等本进程退出后才替换文件。下载会被中断，更新对话框已先征得用户同意
         LaunchedEffect(Unit) {
@@ -424,14 +472,14 @@ fun main(args: Array<String>) {
                         isLinux -> LinuxDesktop.backgroundHint()
                         else -> tr("可从通知区域图标重新打开", "Reopen from the notification area icon", "通知領域のアイコンから開けます", "알림 영역 아이콘에서 다시 열 수 있습니다", "可從通知區域圖示重新開啟")
                     }
-                    if (services.hasBackgroundWork()) showSystemNotification(tr("Piko 在后台继续处理", "Piko is working in the background", "Pikoはバックグラウンドで処理中です", "Piko가 백그라운드에서 작업 중입니다", "Piko 在背景繼續處理"), tr("任务完成后将自动退出；待确认的结果会保留，$reopenHint。", "Quits automatically when tasks finish. Results requiring attention are kept. $reopenHint.", "タスク完了後に自動終了します。確認が必要な結果は保持されます。$reopenHint。", "작업 완료 후 자동 종료됩니다. 확인이 필요한 결과는 유지됩니다. $reopenHint.", "任務完成後將自動結束；待確認的結果會保留，$reopenHint。"))
+                    if (ViewerBusy.working.value > 0 || services.hasBackgroundWork()) showSystemNotification(tr("Piko 在后台继续处理", "Piko is working in the background", "Pikoはバックグラウンドで処理中です", "Piko가 백그라운드에서 작업 중입니다", "Piko 在背景繼續處理"), tr("任务完成后将自动退出；待确认的结果会保留，$reopenHint。", "Quits automatically when tasks finish. Results requiring attention are kept. $reopenHint.", "タスク完了後に自動終了します。確認が必要な結果は保持されます。$reopenHint。", "작업 완료 후 자동 종료됩니다. 확인이 필요한 결과는 유지됩니다. $reopenHint.", "任務完成後將自動結束；待確認的結果會保留，$reopenHint。"))
                     else showSystemNotification(tr("Piko 已保留待处理工作", "Piko kept your pending work", "Pikoは未処理の作業を保持しています", "Piko가 대기 중인 작업을 유지했습니다", "Piko 已保留待處理工作"), tr("重新打开窗口可继续处理，$reopenHint。", "Reopen the window to continue. $reopenHint.", "ウィンドウを開き直すと続行できます。$reopenHint。", "창을 다시 열어 계속할 수 있습니다. $reopenHint.", "重新開啟視窗即可繼續處理，$reopenHint。"))
                 }.start()
             }
         }
 
         val closeMainWindow = {
-            if (services.hasBackgroundWork() || services.hasDesktopResumeContext() || hasDetachedWindows || (closeToTray && isTraySupported)) {
+            if (viewerBusy > 0 || services.hasBackgroundWork() || services.hasDesktopResumeContext() || hasDetachedWindows || (closeToTray && isTraySupported)) {
                 hideToTray(closeToTray && isTraySupported)
             } else if (isTraySupported && platform.closeToTray != null && settings.get(CLOSE_BEHAVIOR_ASKED_KEY) != "true") {
                 askCloseBehavior = true
@@ -473,6 +521,15 @@ fun main(args: Array<String>) {
             title = "Piko",
             icon = appIcon,
             state = mainWindowState,
+            onPreviewKeyEvent = { event ->
+                if (castReceiver != null && event.type == KeyEventType.KeyDown && event.key == Key.C &&
+                    event.isCtrlPressed && event.isShiftPressed
+                ) {
+                    if (castReceiver.signedIn()) castReceiver.pairing.request(local = true)
+                    showCastPairing = true
+                    true
+                } else false
+            },
         ) {
             // 再窄就放不下 compact 布局的底部导航与列表了；宽度下限等于一台窄手机
             LaunchedEffect(Unit) {
@@ -632,6 +689,8 @@ fun main(args: Array<String>) {
                         val fallback = portableFallback
                         if (fallback != null) {
                             PortableFallbackNotice(fallback, settings, onDismiss = { portableFallback = null })
+                        } else if (showCastPairing && castReceiver != null && !askCloseBehavior && !showInvalidTorrentDialog) {
+                            CastPairingDialog(castReceiver) { showCastPairing = false }
                         } else if (askLinkAssociation) {
                             LinkAssociationPrompt(platform.linkAssociation, settings)
                         }
@@ -702,8 +761,12 @@ fun main(args: Array<String>) {
                     settings = settings,
                     appearance = appearance,
                     icon = appIcon,
-                    onClose = { players.remove(slot) },
+                    onClose = {
+                        castReceiver?.player?.takeIf { it.slot === slot }?.forgetWindow()
+                        players.remove(slot)
+                    },
                     raise = slot.raise,
+                    onPlayerAttached = castReceiver?.player?.takeIf { it.slot === slot }?.attach,
                 )
             }
         }
@@ -781,14 +844,26 @@ private fun ApplicationScope.BackgroundSystemTray(
             tooltip to canPauseAll
         }
     }
-    val (trayTooltip, canPauseAll) = traySummary
+    val (rawTooltip, canPauseAll) = traySummary
+    // 节流托盘提示文案更新（至少间隔 2 秒，启停切换立即刷新），避免 macOS 每帧跨 EDT -> AppKit 调 CTrayIcon.setToolTip。
+    var trayTooltip by remember { mutableStateOf(rawTooltip) }
+    LaunchedEffect(Unit) {
+        var lastAppliedNanos = 0L
+        var lastActive = hasActiveTransfersState.value
+        snapshotFlow { traySummary.first to hasActiveTransfersState.value }.collect { (candidate, active) ->
+            val now = System.nanoTime()
+            val immediate = active != lastActive || candidate == "Piko" || trayTooltip == "Piko"
+            if (candidate != trayTooltip && (immediate || now - lastAppliedNanos >= 2_000_000_000L)) {
+                trayTooltip = candidate
+                lastAppliedNanos = now
+                lastActive = active
+            }
+        }
+    }
     val showLabel = tr("显示 Piko", "Show Piko", "Pikoを表示", "Piko 표시", "顯示 Piko")
     val transfersLabel = tr("打开任务页", "Open tasks", "タスクを開く", "작업 열기", "開啟任務頁")
-    val pauseAllLabel = if (canPauseAll) {
-        tr("全部暂停", "Pause all", "すべて一時停止", "모두 일시 중지", "全部暫停")
-    } else {
-        null
-    }
+    val pauseAllText = tr("全部暂停", "Pause all", "すべて一時停止", "모두 일시 중지", "全部暫停")
+    val pauseAllLabel = if (canPauseAll) pauseAllText else null
     val quitLabel = tr("立即退出", "Quit now", "今すぐ終了", "지금 종료", "立即結束")
     val pauseAllFromTray = remember(services) {
         {
@@ -819,9 +894,8 @@ private fun ApplicationScope.BackgroundSystemTray(
             menu = {
                 Item(showLabel, onClick = onShow)
                 Item(transfersLabel, onClick = onOpenTransfers)
-                if (pauseAllLabel != null) {
-                    Item(pauseAllLabel, onClick = pauseAllFromTray)
-                }
+                // 保持菜单项结构静态并通过 enabled 控制可用性，避免状态切换时在 macOS 反复重建 CMenuItem。
+                Item(pauseAllText, enabled = canPauseAll, onClick = pauseAllFromTray)
                 Item(quitLabel, onClick = onQuit)
             },
         )
@@ -879,7 +953,10 @@ private fun backgroundTooltip(downloads: Collection<DownloadTask>, uploads: Coll
 private fun transferSummary(verb: String, count: Int, doneBytes: Long, totalBytes: Long): String? = when {
     count == 0 -> null
     totalBytes <= 0 -> tr("正在${verb} $count 个文件", "$verb ${enCount(count, "file", "files")}", "$count ファイルを${verb}中", "파일 ${count}개 $verb 중", "正在${verb} $count 個檔案")
-    else -> tr("正在${verb} $count 个文件，${doneBytes * 100 / totalBytes}%", "$verb ${enCount(count, "file", "files")}, ${doneBytes * 100 / totalBytes}%", "$count ファイルを${verb}中、${doneBytes * 100 / totalBytes}%", "파일 ${count}개 $verb 중, ${doneBytes * 100 / totalBytes}%", "正在${verb} $count 個檔案，${doneBytes * 100 / totalBytes}%")
+    else -> {
+        val bucketedPercent = ((doneBytes * 100 / totalBytes).toInt().coerceIn(0, 100) / 5) * 5
+        tr("正在${verb} $count 个文件，$bucketedPercent%", "$verb ${enCount(count, "file", "files")}, $bucketedPercent%", "$count ファイルを${verb}中、$bucketedPercent%", "파일 ${count}개 $verb 중, $bucketedPercent%", "正在${verb} $count 個檔案，$bucketedPercent%")
+    }
 }
 
 /**
@@ -897,10 +974,17 @@ internal fun bringToFront(window: java.awt.Frame) {
 private fun createServices(settings: DesktopSettingsStore, preferences: DesktopPikoPreferences): PikoServices {
     // 进程级作用域，与 Android 的 appScope 对应：下载与会话刷新不随某个窗口的组合结束
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val desktopTransportBudget = (Runtime.getRuntime().maxMemory() / 8L).coerceAtMost(512L * 1024 * 1024)
+    val desktopTransportBudget = (Runtime.getRuntime().maxMemory() / 8L)
+        .coerceIn(64L * 1024 * 1024, 192L * 1024 * 1024)
+    val gate = checkNotNull(ViewerMode.gate)
     val clientManager = PikoClientManager(
         sessionStore = desktopSessionStore(),
         scope = appScope,
+        gated = createJvmGatedClients(
+            gate, OkHttp,
+            api = { engine { config { dispatcher(okhttp3.Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 64 }) } } },
+            cdn = { engine { config { protocols(listOf(okhttp3.Protocol.HTTP_1_1)); dispatcher(okhttp3.Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 }) } } },
+        ),
         transportMemoryBudgetBytes = PikoMemoryGovernor.Shared.policy.value.cacheBudget(desktopTransportBudget),
     )
     appScope.launch {
@@ -963,7 +1047,7 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
             .drop(1)
             .collect { (cap, days) -> cacheManager.applyPolicy(cap, days) }
     }
-    return PikoServices(
+    val services = PikoServices(
         platformPreferences = preferences,
         clientManager = clientManager,
         mediaRepository = mediaRepository,
@@ -991,6 +1075,57 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
             }
         },
     )
+    val web = JvmViewerWeb(OkHttp, gate)
+    val viewer = ViewerData(
+        cache = FilePikoCacheStore(PikoHome.root.resolve("cache/viewer").toString()),
+        kept = FilePikoCacheStore(PikoHome.root.resolve("viewer").toString()),
+        scope = appScope,
+        client = { clientManager.currentClient.value },
+        repository = { services.driveRepository },
+        web = web,
+        tools = DesktopPictureTools(
+            open = { id -> services.mediaRepository.openRandomAccess(id).getOrThrow() },
+            faceReader = { ViewerMode.data?.work?.faceReader() },
+            scope = appScope,
+        ),
+        secrets = VaultViewerSecrets(desktopPreferenceSecrets()),
+        faces = faceKit(PikoHome.root.resolve("cache/viewer-faces").toString(), web, PlainMath),
+        files = DesktopViewerFiles,
+        scripts = RhinoScriptEngine(limitMillis = 30_000),
+        notices = object : ViewerNotices {
+            override fun say(title: String, body: String) {
+                appScope.launch(Dispatchers.IO) { showSystemNotification(title, body) }
+            }
+            override fun ask(done: (Boolean) -> Unit) = done(true)
+        },
+    )
+    ViewerMode.data = viewer
+    appScope.launch {
+        clientManager.currentClient.map { it?.account }.distinctUntilChanged().collect { account ->
+            account?.let { viewer.open(it) }
+        }
+    }
+    // The desktop process remains alive in the tray; it needs no iOS audio trick.
+    appScope.launch {
+        var idleTicks = 0
+        while (isActive) {
+            delay(60_000)
+            if (clientManager.currentClient.value == null || ViewerBusy.working.value > 0) continue
+            try {
+                if (++idleTicks >= 15 && DesktopPower.resting()) {
+                    idleTicks = 0
+                    viewer.idle()
+                } else {
+                    viewer.wake()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                PikoLog.w("Viewer", "Periodic work stopped: ${e::class.simpleName}")
+            }
+        }
+    }
+    return services
 }
 
 /**

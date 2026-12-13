@@ -20,6 +20,7 @@ import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.platform.PikoPlatform
 import dev.piko.ui.screens.archive.ArchiveExtractHost
 import dev.piko.ui.screens.auth.LoginScreen
+import dev.piko.shared.viewer.forViewer
 import dev.piko.ui.screens.drive.LocalDriveAppearancePrefs
 import dev.piko.ui.screens.upload.UploadRequestHost
 import dev.piko.ui.theme.Appearance
@@ -65,7 +66,7 @@ fun PikoApp(
             LocalPikoServices provides services,
             LocalPikoPlatform provides platform,
             LocalPointerSource provides pointerSource,
-            LocalDriveAppearancePrefs provides driveAppearancePrefs,
+            LocalDriveAppearancePrefs provides driveAppearancePrefs.forViewer(),
         ) {
             val appContent: @Composable () -> Unit = {
                 val clientManager = services.clientManager

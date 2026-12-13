@@ -1,0 +1,124 @@
+name: Piko 2.0 unified UI preview
+on:
+  workflow_dispatch:
+    inputs:
+      publish_rc1:
+        description: Publish RC1 only from the exact merged PR #41 commit on main
+        type: boolean
+        default: false
+  pull_request:
+    types: [closed]
+    branches: [main]
+  push:
+    branches: ['codex/piko-2.0']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: unified-ui-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  windows:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.merged == true && github.event.pull_request.number == 41 && github.event.pull_request.head.ref == 'codex/piko-2.0')
+    uses: ./.github/workflows/windows-package-verification.yml
+    with:
+      version: ${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.3' || '2.0.0' }}
+  ios:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.merged == true && github.event.pull_request.number == 41 && github.event.pull_request.head.ref == 'codex/piko-2.0')
+    uses: ./.github/workflows/ios-ipa.yml
+    with:
+      version: ${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.3' || '2.0.0' }}
+      version-code: ${{ github.ref == 'refs/heads/codex/piko-2.0' && '2000003' || '2000000' }}
+      artifact-name: piko-${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.3' || '2.0.0' }}-ios-${{ github.sha }}
+  ios-validation:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ios-native.yml
+    with:
+      sdk-main: false
+  regression:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.merged == true && github.event.pull_request.number == 41 && github.event.pull_request.head.ref == 'codex/piko-2.0')
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Test shared state, all UI modules and desktop bridges
+        shell: pwsh
+        run: |
+          .\gradlew.bat '-Ppiko.enableAndroid=false' :shared:desktopTest :ui-core:desktopTest :ui-drive:desktopTest :ui-player:desktopTest :ui-settings:desktopTest :ui-transfers:desktopTest :ui-reader:desktopTest :ui:desktopTest :desktopApp:desktopTest --continue --stacktrace
+      - name: Render the unified layout using the fake drive
+        if: '!cancelled()'
+        shell: pwsh
+        run: .\gradlew.bat '-Ppiko.enableAndroid=false' :shots:run --args=verify-unified
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: piko-${{ github.ref == 'refs/heads/codex/piko-2.0' && '2.0.3' || '2.0.0' }}-checks-${{ github.sha }}
+          path: |
+            build/unified-preview/
+            */build/reports/tests/
+            */build/test-results/
+          if-no-files-found: error
+
+  publish-rc1:
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.number == 41 && github.event.pull_request.head.ref == 'codex/piko-2.0') || (github.event_name == 'workflow_dispatch' && inputs.publish_rc1 == true))
+    needs: [windows, ios, regression]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v2.0.0-rc1
+    steps:
+      - name: Verify exact merged revision and unused release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/41")"
+          jq -e --arg sha "$GITHUB_SHA" '.merged == true and .base.ref == "main" and .head.ref == "codex/piko-2.0" and .merge_commit_sha == $sha' <<< "$pr"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag already exists; refusing to overwrite"
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: piko-*
+          path: artifacts
+      - name: Verify exact expected assets and compute checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in x64 arm64; do
+            for ext in msi 7z; do
+              name="piko-windows-${arch}-2.0.0.${ext}"
+              test -s "artifacts/$name/$name"
+              cp "artifacts/$name/$name" "dist/$name"
+            done
+          done
+          name=piko-ios-arm64-2.0.0.ipa
+          test -s "artifacts/piko-2.0.0-ios-$GITHUB_SHA/$name"
+          cp "artifacts/piko-2.0.0-ios-$GITHUB_SHA/$name" "dist/$name"
+          (cd dist && sha256sum *.msi *.7z *.ipa > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - name: Create draft with verified assets, then publish prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'Piko 2.0 RC1 — Windows x64/ARM64 and iOS.\n\nSource: %s\nCI: %s/%s/actions/runs/%s\n\nUnsigned iOS IPA requires signing before installation. Real-device casting and live cloud migration remain separate acceptance items.\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release-notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "Piko 2.0.0 RC1" --notes-file release-notes.md dist/*
+          release="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets,isDraft,isPrerelease)"
+          jq -e '.isDraft and .isPrerelease and (.assets | length == 6)' <<< "$release"
+          for asset in dist/*; do
+            jq -e --arg name "$(basename "$asset")" --argjson size "$(stat -c %s "$asset")" '.assets | any(.name == $name and .size == $size)' <<< "$release"
+          done
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false

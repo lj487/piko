@@ -1,3 +1,5 @@
+> **这是修改版「Piko 看片版」**，个人自用，改自 [NihilDigit/piko](https://github.com/NihilDigit/piko)，改动见 [docs/VIEWER.md](docs/VIEWER.md)。以下是原版说明。
+
 <p align="right"><b>简体中文</b> | <a href="README.zh-Hant.md">繁體中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.ja.md">日本語</a> | <a href="README.en.md">English</a></p>
 
 <p align="center">
@@ -21,6 +23,10 @@
 </p>
 
 <p align="center">Telegram 更新频道 <a href="https://t.me/piko_dev">@piko_dev</a> ｜ <a href="https://t.me/+mTkqVFyYnjszMjA1">交流群</a></p>
+
+<p align="center">
+<a href="https://trendshift.io/repositories/263280?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-263280" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/263280" alt="NihilDigit%2Fpiko | Trendshift" width="250" height="55"/></a>
+</p>
 
 ## 工作区
 

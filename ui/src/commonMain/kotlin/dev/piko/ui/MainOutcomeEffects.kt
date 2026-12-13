@@ -22,11 +22,11 @@ import dev.piko.shared.state.FileWriteCompletion
 import dev.piko.shared.state.InstantSaveOutcome
 import dev.piko.shared.state.OfflineSubmitStatus
 import dev.piko.shared.state.VaultEntryEditCompletion
+import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.platform.LocalPikoPlatform
 import dev.piko.ui.workbench.TaskSlot
 import dev.piko.ui.workbench.WorkspaceViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -60,17 +60,11 @@ internal fun MainOutcomeEffects(
     val clipboardPlatform = LocalPikoPlatform.current
     val detectClipboard by services.preferences.autoDetectClipboardLinksFlow.collectAsStateWithLifecycle(initialValue = false)
     val clipboardWindowFocused = LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(detectClipboard, clipboardWindowFocused, clipboardPlatform) {
-        if (detectClipboard && clipboardWindowFocused) {
+    val useWorkspaceClipboard = ViewerMode.data?.work == null
+    LaunchedEffect(detectClipboard, clipboardWindowFocused, clipboardPlatform, useWorkspaceClipboard) {
+        if (useWorkspaceClipboard && detectClipboard && clipboardWindowFocused) {
             val links = ClipboardLinkDetection.session.detect(clipboardPlatform.readClipboardText())
-            if (links != null) {
-                val result = rootSnackbar.showSnackbar(
-                    tr("检测到剪贴板中的链接", "Link detected in clipboard", "クリップボードにリンクがあります", "클립보드에서 링크 감지됨", "偵測到剪貼簿中的連結"),
-                    actionLabel = tr("解析", "Resolve", "解析", "분석", "解析"),
-                    withDismissAction = true,
-                )
-                if (result == SnackbarResult.ActionPerformed) latestOpenAddLink(links)
-            }
+            if (links != null) offerWorkspaceClipboardLink(links, rootSnackbar) { latestOpenAddLink(it) }
         }
     }
 
@@ -259,4 +253,17 @@ internal fun MainOutcomeEffects(
             },
         )
     }
+}
+
+internal suspend fun offerWorkspaceClipboardLink(
+    link: String,
+    snackbar: SnackbarHostState,
+    onOpen: (String) -> Unit,
+) {
+    val result = snackbar.showSnackbar(
+        tr("检测到剪贴板中的链接", "Link detected in clipboard", "クリップボードにリンクがあります", "클립보드에서 링크 감지됨", "偵測到剪貼簿中的連結"),
+        actionLabel = tr("解析", "Resolve", "解析", "분석", "解析"),
+        withDismissAction = true,
+    )
+    if (result == SnackbarResult.ActionPerformed) onOpen(link)
 }

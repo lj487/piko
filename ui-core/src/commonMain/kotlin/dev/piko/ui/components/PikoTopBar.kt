@@ -141,7 +141,7 @@ private fun PikoTopBarContent(
                     // 设置这类只有标题的页，顶上一大片空白按住不动。高度写死为顶栏高：标题格的高度不设上限，
                     // fillMaxHeight 会把整条顶栏撑到窗口那么高（实测）
                     Box(
-                        modifier = if (caption.atTop) Modifier.fillMaxWidth().height(barHeight).windowDragArea() else Modifier,
+                        modifier = if (caption.atTop) Modifier.fillMaxWidth().height(barHeight).windowDragArea() else Modifier.fillMaxWidth().height(barHeight).tapsToTop(),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(

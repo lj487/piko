@@ -14,13 +14,17 @@ import io.github.nihildigit.pikpak.CreatedShare
 import io.github.nihildigit.pikpak.EventPage
 import io.github.nihildigit.pikpak.FileDetail
 import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.FollowedShareListPage
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.QuotaResponse
 import io.github.nihildigit.pikpak.ResolvedFile
 import io.github.nihildigit.pikpak.SearchHit
+import io.github.nihildigit.pikpak.ShareFollowResult
 import io.github.nihildigit.pikpak.ShareFolderPage
 import io.github.nihildigit.pikpak.ShareInfo
 import io.github.nihildigit.pikpak.ShareListPage
+import io.github.nihildigit.pikpak.ShareNewTag
+import io.github.nihildigit.pikpak.ShareUpdateListPage
 import io.github.nihildigit.pikpak.TransferQuota
 import kotlin.jvm.JvmMultifileClass
 import kotlin.jvm.JvmName
@@ -116,6 +120,10 @@ interface DriveService {
     fun writeAccess(expectedAccount: String): DriveWriteAccess?
     fun historyAccess(expectedAccount: String): HistoryWriteAccess?
     fun enterAccount(account: String?)
+    fun enterAccountAsync(account: String?): kotlinx.coroutines.Job? {
+        enterAccount(account)
+        return null
+    }
     fun pinFolder(folder: PikoPathBreadcrumb)
     fun unpinFolder(folderId: String)
     fun refreshActiveListings()
@@ -185,6 +193,13 @@ interface DriveService {
     suspend fun createShare(fileIds: List<String>, passCode: String?, expirationDays: Int): Result<CreatedShare>
     suspend fun myShares(pageToken: String = ""): Result<ShareListPage>
     suspend fun cancelShares(shareIds: List<String>): Result<Unit>
+    suspend fun followedShares(pageToken: String = "", pageSize: Int = 20): Result<FollowedShareListPage>
+    suspend fun followShare(shareId: String, passCodeToken: String = ""): Result<ShareFollowResult>
+    suspend fun unfollowShare(shareId: String): Result<Unit>
+    suspend fun shareNewTag(shareId: String): Result<ShareNewTag>
+    suspend fun shareUpdates(pageToken: String = "", pageSize: Int = 20): Result<ShareUpdateListPage>
+    suspend fun shareUpdatesForShare(shareId: String, pageToken: String = "", pageSize: Int = 20): Result<ShareUpdateListPage>
+    suspend fun findSavedShareItemId(shareId: String, shareName: String = ""): String?
 
     suspend fun starredFiles(): Result<List<FileStat>>
     fun setVaultStarred(stats: Collection<FileStat>, starred: Boolean)
@@ -265,7 +280,7 @@ open class PikoDriveRepository(
         val manifestsTotal: Int = 0,
     )
 
-    enum class CanaryProbeResult { UNCHANGED, INCREMENTAL_PATCH, FULL_REBUILD }
+    enum class CanaryProbeResult { UNCHANGED, INCREMENTAL_PATCH, FULL_REBUILD, DEFERRED }
 
     internal class SyncFolderCache {
         private data class CachedListing(val folderId: String, val entries: List<FileStat>, val fetchedAt: TimeMark)
@@ -355,6 +370,9 @@ open class PikoDriveRepository(
     internal fun unregisterFolderReferences(source: FolderReferenceSource) = indexCoordinator.unregisterFolderReferences(source)
 
     override fun enterAccount(account: String?) = indexCoordinator.enterAccount(account)
+    override fun enterAccountAsync(account: String?): kotlinx.coroutines.Job = indexCoordinator.enterAccountAsync(account)
+    internal fun issueActivationTokenForTest(): Long = indexCoordinator.issueActivationToken()
+    internal fun enterAccountWithTokenForTest(account: String?, token: Long) = indexCoordinator.enterAccountWithToken(account, token)
     override fun pinFolder(folder: PikoPathBreadcrumb) = overlay.pinFolder(folder)
     override fun unpinFolder(folderId: String) = overlay.unpinFolder(folderId)
     override fun refreshActiveListings() = indexCoordinator.refreshActiveListings()
@@ -443,8 +461,8 @@ open class PikoDriveRepository(
     override suspend fun warmDriveTree(): Result<Unit> = indexCoordinator.warmDriveTree()
     override fun requestTreeRebuild() = indexCoordinator.requestTreeRebuild()
     override fun onRootPullRefresh() = indexCoordinator.onRootPullRefresh()
-    suspend fun probeRemoteChanges(asked: PikPakClient = client, force: Boolean = false): Result<CanaryProbeResult> =
-        indexCoordinator.probeRemoteChanges(asked, force)
+    suspend fun probeRemoteChanges(asked: PikPakClient = client, force: Boolean = false, incrementalOnly: Boolean = false): Result<CanaryProbeResult> =
+        indexCoordinator.probeRemoteChanges(asked, force, incrementalOnly)
     override fun searchRecursive(query: String, parentId: String): Flow<SearchHit> = librarySource.searchRecursive(query, parentId)
     override fun searchLocalFolders(query: String, limit: Int): Flow<FolderSearchSnapshot> = librarySource.searchLocalFolders(query, limit)
 
@@ -465,6 +483,18 @@ open class PikoDriveRepository(
         librarySource.createShare(fileIds, passCode, expirationDays)
     override suspend fun myShares(pageToken: String): Result<ShareListPage> = librarySource.myShares(pageToken)
     override suspend fun cancelShares(shareIds: List<String>): Result<Unit> = librarySource.cancelShares(shareIds)
+    override suspend fun followedShares(pageToken: String, pageSize: Int): Result<FollowedShareListPage> =
+        librarySource.followedShares(pageToken, pageSize)
+    override suspend fun followShare(shareId: String, passCodeToken: String): Result<ShareFollowResult> =
+        librarySource.followShare(shareId, passCodeToken)
+    override suspend fun unfollowShare(shareId: String): Result<Unit> = librarySource.unfollowShare(shareId)
+    override suspend fun shareNewTag(shareId: String): Result<ShareNewTag> = librarySource.shareNewTag(shareId)
+    override suspend fun shareUpdates(pageToken: String, pageSize: Int): Result<ShareUpdateListPage> =
+        librarySource.shareUpdates(pageToken, pageSize)
+    override suspend fun shareUpdatesForShare(shareId: String, pageToken: String, pageSize: Int): Result<ShareUpdateListPage> =
+        librarySource.shareUpdatesForShare(shareId, pageToken, pageSize)
+    override suspend fun findSavedShareItemId(shareId: String, shareName: String): String? =
+        librarySource.findSavedShareItemId(shareId, shareName)
 
     override suspend fun starredFiles(): Result<List<FileStat>> = librarySource.starredFiles()
     override fun setVaultStarred(stats: Collection<FileStat>, starred: Boolean) = mutationExecutor.setVaultStarred(stats, starred)

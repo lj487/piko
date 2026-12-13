@@ -1,5 +1,6 @@
 package dev.piko.shared.media
 
+import dev.piko.shared.media.player.SubtitleCue
 import dev.piko.shared.media.proxy.PikoMediaProxy
 import dev.piko.shared.media.proxy.ProxyByteSource
 import dev.piko.shared.media.proxy.ProxyReader
@@ -22,6 +23,40 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class IosAvPlayerMediaBridgeTest {
+    @Test
+    fun airPlayPlaylistLinksTheSubtitleAndKeepsTheDelay() {
+        val master = buildAirPlayMaster(2_000_000, subtitles = true)
+        assertTrue(master.contains("URI=\"subs.m3u8\""))
+        assertTrue(master.contains("SUBTITLES=\"text\"\nvideo.m3u8"))
+        assertFalse(buildAirPlayMaster(2_000_000, subtitles = false).contains("SUBTITLES"))
+        val subtitles = airPlayWebVtt(
+            listOf(SubtitleCue(500, 1_250, "A & <B>"), SubtitleCue(2_000, 2_500, "Beyond the video")),
+            delayMs = 750,
+            durationSeconds = 2,
+        ).decodeToString()
+        assertEquals("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n\n00:00:01.250 --> 00:00:02.000\nA &amp; &lt;B&gt;\n\n", subtitles)
+    }
+
+    @Test
+    fun airPlaySubtitleUsesTheFirstVideoPacketPresentationTimestamp() {
+        val packet = ByteArray(188)
+        byteArrayOf(0x47, 0x40, 0, 0x10, 0, 0, 1, 0xe0.toByte(), 0, 0, 0x80.toByte(), 0x80.toByte(), 5,
+            0x21, 0, 5, 0xbf.toByte(), 0x21).copyInto(packet)
+        val timestamp = firstTsVideoTimestamp(packet)
+        assertEquals(90_000L, timestamp)
+        assertNull(firstTsVideoTimestamp(packet, length = 187))
+        val subtitle = airPlayWebVtt(emptyList(), 0, 1, timestamp).decodeToString()
+        assertTrue(subtitle.contains("MPEGTS:90000"))
+    }
+
+    @Test
+    fun airPlayPeersMustMatchTheSelectedInterfaceSubnet() {
+        assertTrue(sameAirPlaySubnet("192.168.5.41", "192.168.4.20", "255.255.254.0"))
+        assertFalse(sameAirPlaySubnet("192.168.6.41", "192.168.4.20", "255.255.254.0"))
+        assertFalse(sameAirPlaySubnet("127.0.0.1", "192.168.4.20", "255.255.254.0"))
+        assertFalse(sameAirPlaySubnet("10.20.30.1", "192.168.4.20", "0.0.0.0"))
+    }
+
     @Test
     fun mpegTsAndMimeDetectionHandlesQueriesAndCases() {
         assertTrue(isMpegTsUrl("http://127.0.0.1:41234/abc/media.ts"))

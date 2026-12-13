@@ -27,6 +27,7 @@ import dev.piko.ui.components.detailLineParts
 import dev.piko.ui.components.extensionLabel
 import dev.piko.ui.components.fileDurationMillis
 import dev.piko.ui.components.filePresentation
+import dev.piko.shared.data.FolderStyle
 import dev.piko.ui.components.toReadableSize
 import dev.piko.ui.format.formatDurationMillis
 import io.github.nihildigit.pikpak.FileStat
@@ -135,7 +136,8 @@ fun PosterCard(
         corners = corners,
         badgeData = badgeData,
         detailParts = detailParts,
-        folderStyle = gridPrefs.folderStyle,
+        // 竖版海报铺满，不画拟物文件夹
+        folderStyle = if (viewerPosters) FolderStyle.MINIMAL_ICON else gridPrefs.folderStyle,
         showTitle = gridPrefs.showTitle,
         showSecondaryName = true,
         showDetailLine = gridPrefs.showDetailLine,
@@ -183,7 +185,8 @@ fun PosterCardSkeleton(titleFraction: Float, modifier: Modifier = Modifier) {
     }
 }
 
-private const val COVER_ASPECT = 16f / 9f
+// 看片版用 2:3 的竖版海报，画面居中裁切
+private val COVER_ASPECT: Float get() = if (viewerPosters) 2f / 3f else 16f / 9f
 private const val TITLE_LINES = 2
 private const val COVER_CORNER_TAGS = 2
 private val TITLE_HEIGHT = 40.dp

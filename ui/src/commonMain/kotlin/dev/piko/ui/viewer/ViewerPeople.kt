@@ -146,9 +146,16 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                     if (library) update(filters.copy(kind = next?.wire.orEmpty())) else kind = next
                 }
                 val counts = remember(history, index) { history.groupingBy { index.withVideo(it.fileId)?.id ?: it.person }.eachCount() }
-                val candidates by produceState<List<Person>>(emptyList(), index, query, library) {
-                    if (!library) value = withContext(Dispatchers.Default) { index.matchingPeople(query) }
+                // 返回人物页时，只有页头的空网格会把已恢复的行号和行内偏移压回顶部。
+                // 无搜索词时直接使用索引，有搜索词时等首批结果再布局，空结果仍正常显示筛选栏。
+                val initialPeople = when {
+                    library -> emptyList()
+                    query.isBlank() -> index.people
+                    else -> null
                 }
+                val candidates = produceState<List<Person>?>(initialPeople, index, query, library) {
+                    value = initialPeople ?: withContext(Dispatchers.Default) { index.matchingPeople(query) }
+                }.value ?: return@RefreshBox
                 val arranged = remember(candidates, shownKind, choices.peopleSort, choices.favourites, mode, missing, frequent, counts, library) {
                     if (library) emptyList() else {
                         val filtered = arrangePeople(candidates, "", shownKind, choices.peopleSort, choices.favourites)

@@ -275,7 +275,17 @@ private fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (S
                         checked = choices.playNext,
                         onCheckedChange = { wanted -> data.settings.change { it.copy(playNext = wanted) } },
                     )
-                    SettingsSwitchRow(
+                    if (OwnPlayer.guard != null) SettingsSwitchRow(
+                        icon = Icons.Outlined.Bolt,
+                        title = tr("下载引擎高速播放", "High-speed streaming", "高速ストリーミング", "", "下載引擎高速播放"),
+                        supporting = tr("下次播放时优先使用下载引擎预读，替代省电直放。可能增加流量消耗",
+                            "Use the download engine for read-ahead instead of direct playback on the next video. May use more data.",
+                            "次の再生からダウンロード機能で先読みします。通信量が増える場合があります", "",
+                            "下次播放時優先使用下載引擎預讀，取代省電直放。可能增加流量消耗"),
+                        checked = choices.fastPlayback,
+                        onCheckedChange = { wanted -> data.settings.change { it.copy(fastPlayback = wanted) } },
+                    )
+                    if (!choices.fastPlayback || OwnPlayer.guard == null) SettingsSwitchRow(
                         icon = Icons.Outlined.BatterySaver,
                         title = tr("省电播放", "Low-power playback", "省電力再生", "저전력 재생", "省電播放"),
                         supporting = tr("系统直放支持的网盘视频，卡住时改由应用加载。指定默认清晰度时，先查询符合该设置的转码", "Streams supported videos directly, with an app fallback if playback stalls. A default quality setting gives matching transcodes priority", "対応する動画を直接再生し、停止時はアプリ経由に切り替えます。既定の画質を指定すると、条件に合う変換済み動画を優先します", "지원되는 영상을 바로 재생하고 재생이 멈추면 앱을 통해 불러옵니다. 기본 화질을 지정하면 조건에 맞는 변환 영상을 우선합니다", "系統直接播放支援的網盤影片，卡住時改由應用程式載入。指定預設畫質時，先查詢符合設定的轉檔"),

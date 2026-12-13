@@ -234,8 +234,15 @@ internal const val PLAYBACK_WAITING_READ_AHEAD_FLOOR_BYTES = 10L * 256 * 1024L
 internal const val PLAYBACK_WAITING_READ_AHEAD_MAX_BYTES = 4L * 1024 * 1024L
 internal const val ABR_CACHE_WINDOW_BYTES = 1024L * 1024L
 
-internal fun playbackBufferBudget(estimatedBytesPerSecond: Long? = null): BufferBudget =
-    if (estimatedBytesPerSecond != null) {
+internal fun playbackBufferBudget(estimatedBytesPerSecond: Long? = null, fastPlayback: Boolean = false): BufferBudget =
+    if (fastPlayback) {
+        // 同一下载缓存、同一连接预算。只扩大当前播放位置的预读窗口，不创建整片下载任务。
+        val rate = (estimatedBytesPerSecond ?: 1024L * 1024).coerceIn(0L, PikPakStreamReader.DEFAULT_READ_AHEAD_BYTES)
+        BufferBudget(
+            maxReadAheadBytes = (rate * 20L).coerceIn(12L * 1024 * 1024, PikPakStreamReader.DEFAULT_READ_AHEAD_BYTES),
+            waitingReadAheadBytes = (rate * 6L).coerceIn(4L * 1024 * 1024, 8L * 1024 * 1024),
+        )
+    } else if (estimatedBytesPerSecond != null) {
         BufferBudget(
             maxReadAheadBytes = (estimatedBytesPerSecond * 8L).coerceIn(
                 12L * 1024 * 1024,
@@ -575,9 +582,10 @@ internal class PlaybackSessionPreparer(
         preferredResolution: String? = null,
         defaultMaxHeight: Int = 0,
         startPositionMillis: Long = 0L,
+        fastPlayback: Boolean = false,
     ): Result<PreparedPlayback> {
         val accountClient = requireClient()
-        val initialBudget = playbackBufferBudget()
+        val initialBudget = playbackBufferBudget(fastPlayback = fastPlayback)
         val owner = accountClient.openTransferDemand(
             ConsumerIntent(
                 epoch = 0L,
@@ -588,7 +596,7 @@ internal class PlaybackSessionPreparer(
         var created: PreparedPlayback? = null
         try {
             return withContext(owner) {
-                preparePlaybackOwned(accountClient, owner, fileId, preferredResolution, defaultMaxHeight, startPositionMillis)
+                preparePlaybackOwned(accountClient, owner, fileId, preferredResolution, defaultMaxHeight, startPositionMillis, fastPlayback)
                     .onSuccess { created = it }
             }.onFailure { owner.close() }
         } catch (e: Throwable) {
@@ -605,6 +613,7 @@ internal class PlaybackSessionPreparer(
         preferredResolution: String?,
         defaultMaxHeight: Int,
         startPositionMillis: Long,
+        fastPlayback: Boolean,
     ): Result<PreparedPlayback> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
@@ -633,7 +642,7 @@ internal class PlaybackSessionPreparer(
                                     "無法建立本機播放工作階段",
                                 ),
                             )
-                        val partialBudget = playbackBufferBudget()
+                        val partialBudget = playbackBufferBudget(fastPlayback = fastPlayback)
                         owner.updateIntent { it.copy(bufferBudget = partialBudget) }
                         return@runSuspendCatching PreparedPlayback(info, stream, defaultBufferBudget = partialBudget, demand = owner, client = client)
                     }
@@ -661,7 +670,7 @@ internal class PlaybackSessionPreparer(
                     durationSeconds = durationSeconds,
                     bitRateBitsPerSecond = resolved.video?.bitRate,
                 )
-                val defaultBudget = playbackBufferBudget(estimatedRate)
+                val defaultBudget = playbackBufferBudget(estimatedRate, fastPlayback)
                 owner.updateIntent { it.copy(bufferBudget = defaultBudget) }
                 val prepared = PreparedPlayback(resolvedInfo, stream, estimatedRate, defaultBudget, owner, client = client)
                 if (stream != null && stream.size > 0L) {
@@ -670,6 +679,7 @@ internal class PlaybackSessionPreparer(
                         isOrigin = resolved.isOrigin,
                         startPositionMillis = startPositionMillis,
                         durationMillis = durationSeconds * 1000L,
+                        fastPlayback = fastPlayback,
                     )
                     val prewarm = backgroundScope.launch {
                         runCatching { stream.prefetch(prewarmRanges, StreamRole.FOREGROUND, PikPakStreamReader.BLOCKING_PRIORITY) }
@@ -690,21 +700,24 @@ internal class PlaybackSessionPreparer(
         isOrigin: Boolean,
         startPositionMillis: Long,
         durationMillis: Long,
+        fastPlayback: Boolean = false,
     ): List<LongRange> {
         if (streamSize <= 0L) return emptyList()
         val blockBytes = 256L * 1024L
-        if (isOrigin || startPositionMillis <= 0L) {
+        if (!fastPlayback && (isOrigin || startPositionMillis <= 0L)) {
             return listOf(0L..(minOf(streamSize, blockBytes) - 1L))
         }
         val rawRanges = buildList {
-            add(0L..(minOf(streamSize, 2L * blockBytes) - 1L))
+            val headBlocks = if (fastPlayback) 4L else 2L
+            add(0L until minOf(streamSize, headBlocks * blockBytes))
             val tailStart = ((streamSize - blockBytes).coerceAtLeast(0L) / blockBytes) * blockBytes
             add(tailStart..(streamSize - 1L))
-            if (durationMillis > 0L && startPositionMillis < durationMillis) {
+            // 按时长估计的字节位置仅用于预取，不用它替代播放器的实际 seek。
+            if (startPositionMillis > 0L && startPositionMillis < durationMillis) {
                 val estByte = ((streamSize.toDouble() * startPositionMillis.toDouble() / durationMillis.toDouble()).toLong())
                     .coerceIn(0L, streamSize - 1L)
                 val midStart = (estByte / blockBytes) * blockBytes
-                val midEnd = minOf(streamSize, midStart + blockBytes) - 1L
+                val midEnd = midStart + minOf(streamSize - midStart, if (fastPlayback) 4L * blockBytes else blockBytes) - 1L
                 add(midStart..midEnd)
             }
         }.sortedBy { it.first }

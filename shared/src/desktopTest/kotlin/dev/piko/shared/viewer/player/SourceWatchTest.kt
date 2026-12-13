@@ -7,6 +7,21 @@ import kotlin.test.assertTrue
 
 class SourceWatchTest {
     @Test
+    fun slowDirectOnlySwitchesDuringContinuousBuffering() {
+        val watch = DirectWatch()
+        fun sample(time: Long, kib: Long, waiting: Boolean = true) =
+            watch.see(time, waiting, playing = !waiting, broken = false, transferred = kib * 1024L)
+        sample(0, 0)
+        assertFalse(sample(2_000, 400).leave)
+        assertTrue(sample(3_000, 600).leave)
+        assertFalse(sample(4_000, 610, waiting = false).leave)
+        sample(5_000, 620)
+        assertFalse(sample(8_000, 2_200).leave)
+        assertFalse(sample(8_100, 10).leave)
+        assertFalse(sample(8_200, 20).leave)
+    }
+
+    @Test
     fun `waiting first prepares another way and then takes it`() {
         val watch = DirectWatch()
         assertEquals(DirectWatch.Verdict(false, false, false), watch.see(0, waiting = true, playing = false, broken = false))

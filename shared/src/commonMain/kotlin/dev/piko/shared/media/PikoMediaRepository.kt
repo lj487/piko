@@ -61,6 +61,7 @@ interface MediaPlaybackService {
         preferredResolution: String? = null,
         defaultMaxHeight: Int = 0,
         startPositionMillis: Long = 0L,
+        fastPlayback: Boolean = false,
     ): Result<PreparedPlayback>
     suspend fun cachedRenditionCoverage(
         info: PlayableMediaInfo,
@@ -270,16 +271,18 @@ class PikoMediaRepository(
         preferredResolution: String?,
         defaultMaxHeight: Int,
         startPositionMillis: Long,
+        fastPlayback: Boolean,
     ): Result<PreparedPlayback> =
-        sessionPreparer.preparePlayback(fileId, preferredResolution, defaultMaxHeight, startPositionMillis)
+        sessionPreparer.preparePlayback(fileId, preferredResolution, defaultMaxHeight, startPositionMillis, fastPlayback)
 
     internal fun playbackPrewarmRanges(
         streamSize: Long,
         isOrigin: Boolean,
         startPositionMillis: Long,
         durationMillis: Long,
+        fastPlayback: Boolean = false,
     ): List<LongRange> =
-        sessionPreparer.playbackPrewarmRanges(streamSize, isOrigin, startPositionMillis, durationMillis)
+        sessionPreparer.playbackPrewarmRanges(streamSize, isOrigin, startPositionMillis, durationMillis, fastPlayback)
 
     override suspend fun openRandomAccess(fileId: String, retainedBy: String?, mediaId: String?): Result<RandomAccessMediaSource> =
         sessionPreparer.openRandomAccess(fileId, retainedBy, mediaId)

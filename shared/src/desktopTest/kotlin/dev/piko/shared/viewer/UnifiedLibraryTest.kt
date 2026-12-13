@@ -6,6 +6,9 @@ class UnifiedLibraryTest {
     @Test fun oldSettingsOpenInUnifiedModeAndKeepIndependentFavourites() {
         val legacy = parseChoices("""{"favourites":["person"]}""")!!
         assertTrue(legacy.unifiedUi)
+        assertFalse(legacy.fastPlayback)
+        val fast = legacy.copy(fastPlayback = true)
+        assertEquals(fast, parseChoices(choicesText(fast)))
         val current = legacy.copy(unifiedUi = false, videoFavourites = setOf("movie"))
         assertEquals(current, parseChoices(choicesText(current)))
         assertEquals(setOf("person"), current.favourites)

@@ -287,6 +287,15 @@ class PlayerScreenStateSmokeTest {
 
         val block = 256L * 1024L
         assertEquals(
+            listOf(0L until 4 * block, 10 * block until 14 * block, 19 * block until 20 * block),
+            repository.playbackPrewarmRanges(20 * block, true, 300_000L, 600_000L, fastPlayback = true),
+        )
+        assertEquals(listOf(0L until 73L), repository.playbackPrewarmRanges(73L, true, 0L, 0L, fastPlayback = true))
+        assertEquals(emptyList(), repository.playbackPrewarmRanges(0L, true, 0L, 0L, fastPlayback = true))
+        val fastBudget = dev.piko.shared.media.playbackBufferBudget(1024L * 1024, fastPlayback = true)
+        assertEquals(20L * 1024 * 1024, fastBudget.maxReadAheadBytes)
+        assertEquals(6L * 1024 * 1024, fastBudget.waitingReadAheadBytes)
+        assertEquals(
             listOf(0L until block),
             repository.playbackPrewarmRanges(streamSize = 10L * block, isOrigin = true, startPositionMillis = 180_000L, durationMillis = 600_000L),
         )

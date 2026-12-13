@@ -5,9 +5,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.viewer.*
+import dev.piko.ui.LocalPikoServices
+import dev.piko.ui.components.FileArtwork
+import dev.piko.ui.components.FileArtworkFormat
+import dev.piko.ui.components.filePresentation
 import dev.piko.ui.components.PikoDialog
 import dev.piko.ui.components.rememberDownloadLauncher
 import io.github.nihildigit.pikpak.FileStat
@@ -112,7 +119,23 @@ internal fun VideoDetails(data: ViewerData, index: PeopleIndex, initial: FileSta
             }
             if (related.isNotEmpty()) {
                 SectionTitle("同人物作品")
-                related.forEach { next -> TextButton(onClick = { file = next }) { Text(next.name) } }
+                val prefs = LocalPikoServices.current.preferences
+                val hidden by prefs.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = prefs.currentSnapshot.spoilerBlurEnabled)
+                related.forEach { next ->
+                    key(next.id) {
+                        val visual = next.withPoster(index).filePresentation().visual
+                        Surface(onClick = { file = next }, shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainer) {
+                            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                FileArtwork(visual, if (hidden) FileArtworkFormat.Icon else FileArtworkFormat.Poster,
+                                    modifier = Modifier.size(64.dp, 88.dp).clip(MaterialTheme.shapes.small),
+                                    showVideoPlayMark = false)
+                                Text(next.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
             }
         }
     }, confirmButton = {

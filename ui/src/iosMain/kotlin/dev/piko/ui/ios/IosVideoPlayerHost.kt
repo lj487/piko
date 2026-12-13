@@ -615,6 +615,7 @@ private class PlayerSession(
 
                 // 选过默认清晰度的要先问有没有那么小的转码，不走快链接
                 val most = ViewerMode.data?.settings?.flow?.value?.quality ?: 0
+                val fast = fastPlaybackEnabled()
                 // 找手机上下好的和向网盘要链接同时做
                 val quickJob = if (!forceCompatibility && request.localPath.isNullOrBlank() && most == 0) async(Dispatchers.Main.immediate) { quickLink(sessionClient, request) } else null
                 val localPath = request.localPath?.takeIf { it.isNotBlank() } ?: downloaded(request)
@@ -633,9 +634,13 @@ private class PlayerSession(
                     quick
                 } else {
                     val result = withTimeoutOrNull(QUALITY_TIMEOUT_MS) {
-                        (if (forceCompatibility) {
-                            services.mediaRepository.preparePlayback(request.fileId, preferredResolution = ORIGINAL_QUALITY)
-                        } else services.mediaRepository.preparePlayback(request.fileId, defaultMaxHeight = most))
+                        services.mediaRepository.preparePlayback(
+                            request.fileId,
+                            preferredResolution = if (forceCompatibility) ORIGINAL_QUALITY else null,
+                            defaultMaxHeight = if (forceCompatibility) 0 else most,
+                            startPositionMillis = if (fast) explicitStart ?: localSaved ?: 0L else 0L,
+                            fastPlayback = fast,
+                        )
                             .logFailure(TAG, "Failed to prepare playback for $targetLog")
                             .also { prepared = it.getOrNull() }
                     }
@@ -720,6 +725,9 @@ private class PlayerSession(
                 }
 
                 startMark = prepareStarted
+                if (fast && localPath == null) {
+                    PikoLog.i(TAG, "Fast playback: download cache=${prepared?.proxyUrl != null}, network=${netKind()}")
+                }
                 startNote = "local ${localMs}ms, link ${linkMs}ms (${if (localPath != null) "local" else if (quick != null) "quick" else "prepared"}), resume ${prepareStarted.elapsedNow().inWholeMilliseconds}ms"
                 val fastRate = services.preferences.playerBoostSpeedFlow.first()
                 val host = waiting?.controller ?: awaitPresentableHost()
@@ -864,8 +872,11 @@ private class PlayerSession(
 
     private fun netKind(): NetKind = if (ViewerMode.data?.onWifi == true) NetKind.WIFI else NetKind.OTHER
 
+    private fun fastPlaybackEnabled() = ViewerMode.data?.settings?.flow?.value?.fastPlayback == true
+
     private fun maySkipProxy(name: String): Boolean =
-        ViewerMode.data?.settings?.flow?.value?.directPlay == true && name.substringAfterLast('.', "").lowercase() in AIRPLAY_EXTENSIONS && directMemory.allows(netKind())
+        !fastPlaybackEnabled() && ViewerMode.data?.settings?.flow?.value?.directPlay == true &&
+            name.substringAfterLast('.', "").lowercase() in AIRPLAY_EXTENSIONS && directMemory.allows(netKind())
 
     /** 下载链接比完整的播放信息取得快，分到的节点也稳。取不到、太慢为 null，照原来的办法。 */
     private suspend fun quickLink(client: PikPakClient?, request: VideoPlayerRequest): NSURL? {
@@ -893,7 +904,10 @@ private class PlayerSession(
             var prepared: PreparedPlayback? = null
             var bridge: WrappedAvPlayerUrl? = null
             try {
-                prepared = services.mediaRepository.preparePlayback(fileId).getOrNull() ?: return@launch
+                prepared = services.mediaRepository.preparePlayback(
+                    fileId, preferredResolution = ORIGINAL_QUALITY,
+                    startPositionMillis = resumeSnapshot(current).position, fastPlayback = true,
+                ).getOrNull() ?: return@launch
                 val raw = (prepared.proxyUrl ?: prepared.info.currentUrl).takeIf { it.isNotBlank() } ?: return@launch
                 bridge = IosAvPlayerMediaBridge.Shared.wrap(
                     url = raw,
@@ -1136,6 +1150,7 @@ private class PlayerSession(
     ) {
         var lastPeriodicPersistAt = TimeSource.Monotonic.markNow()
         val directWatch = DirectWatch()
+        var lastService: ServiceIntent? = null
         val blackWatch = BlackWatch()
         val connection = ConnectionWatch()
         var lastPositionMs: Long? = null
@@ -1165,11 +1180,13 @@ private class PlayerSession(
                     brokenSaid = true
                     PikoLog.w(TAG, "Direct link failed (${item.whyFailed()}): $targetLog")
                 }
+                val waitingForDirect = avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
                 val direct = directWatch.see(
                     now,
-                    waiting = avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate,
+                    waiting = waitingForDirect,
                     playing = avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying,
                     broken = broken,
+                    transferred = if (waitingForDirect) item.transferredBytes() else 0L,
                 )
                 if (direct.prepare) prepareBacking(current, ticket)
                 if (direct.proven && !directJudged) {
@@ -1202,6 +1219,19 @@ private class PlayerSession(
             val fetchingBackup = broken && usingDirect && backing?.isActive == true
             val waitingForData = avPlayer.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate ||
                 (pendingInitialSeekMs > 0L && playAfterSeek && item.status == AVPlayerItemStatusUnknown)
+            // 与 VLC 保持一致。尚未起播时 AVPlayer 可能短暂报告暂停，不能提前取消预取。
+            if (!usingDirect && !externalActive && playback?.proxyUrl != null) {
+                val service = when {
+                    waitingForData -> ServiceIntent.WAITING
+                    avPlayer.timeControlStatus == AVPlayerTimeControlStatusPlaying -> ServiceIntent.PLAYING
+                    !everPlayed || pendingInitialSeekMs > 0L -> ServiceIntent.WAITING
+                    else -> ServiceIntent.PAUSED
+                }
+                if (service != lastService) {
+                    playback?.updateIntent { it.copy(service = service) }
+                    lastService = service
+                }
+            }
             val connecting = (watched(current) || externalActive && UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateActive) &&
                 (fetchingBackup || waitingForData && !advancing) &&
                 playback?.isReactivating?.value != true
@@ -1597,6 +1627,7 @@ private class PlayerSession(
                     fileId,
                     preferredResolution = name.ifEmpty { ORIGINAL_QUALITY },
                     startPositionMillis = position,
+                    fastPlayback = fastPlaybackEnabled(),
                 )
                     .logFailure(TAG, "Failed to prepare requested playback quality").getOrNull()
                     ?.also { received = it }

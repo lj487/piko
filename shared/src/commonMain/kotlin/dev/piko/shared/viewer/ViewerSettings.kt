@@ -54,6 +54,7 @@ data class ViewerChoices(
     val libraryScanHours: Int = 0,
     val autoPeopleIndex: Boolean = false,
     val details: TaskPreferences = TaskPreferences(),
+    val fastPlayback: Boolean = false,
 )
 
 /** 默认清晰度可以选的。 */
@@ -119,6 +120,7 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("videoSort", choices.videoSort.name)
     put("playNext", choices.playNext)
     put("directPlay", choices.directPlay)
+    put("fastPlayback", choices.fastPlayback)
     put("faces", choices.faces)
     put("player", if (choices.ownPlayer) "own" else "system")
     put("scrubPreview", choices.scrubPreview)
@@ -152,6 +154,7 @@ internal fun parseChoices(text: String): ViewerChoices? {
         favourites = (root["favourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),
         playNext = word("playNext").toBooleanStrictOrNull() ?: defaults.playNext,
         directPlay = word("directPlay").toBooleanStrictOrNull() ?: defaults.directPlay,
+        fastPlayback = word("fastPlayback").toBooleanStrictOrNull() ?: defaults.fastPlayback,
         faces = word("faces").toBooleanStrictOrNull() ?: defaults.faces,
         // 1.1 以前的 ownPlayer 是试用时的开关，不看它
         ownPlayer = when (word("player")) {

@@ -9,7 +9,7 @@ fun playbackTrackLayout(hasVideo: Boolean, hasAudio: Boolean, videoTranscode: Bo
 }
 
 /**
- * 直接放（系统自己从网盘取）顺不顺。只看时间，播放器那边每秒报一次在不在等、在不在放、坏没坏。
+ * 直接放（系统自己从网盘取）顺不顺。只在持续等待时评估吞吐量，避免把缓冲已满误判为慢速。
  * 换一次地址用一个新的。
  */
 class DirectWatch(
@@ -22,18 +22,31 @@ class DirectWatch(
     private var waitingSince: Long? = null
     private var steadySince: Long? = null
     private var played = false
+    private var sampleAt = 0L
+    private var sampleBytes = 0L
+    private var lastBytes = 0L
 
     /** [prepare]：该备着别的路了；[leave]：该换过去了；[proven]：顺顺当当放了一阵，这种网络可以直接放。 */
     data class Verdict(val prepare: Boolean, val leave: Boolean, val proven: Boolean)
 
-    fun see(now: Long, waiting: Boolean, playing: Boolean, broken: Boolean): Verdict {
+    fun see(now: Long, waiting: Boolean, playing: Boolean, broken: Boolean, transferred: Long = 0L): Verdict {
+        if (!waiting || waitingSince == null || transferred < lastBytes) {
+            sampleAt = now
+            sampleBytes = transferred
+        }
+        lastBytes = transferred
+        val elapsed = now - sampleAt
+        val bytes = transferred - sampleBytes
+        // AVPlayer 没有上报字节时仍用原超时，不能把缺失的统计当作低速。
+        val slow = waiting && !playing && elapsed >= 3_000L && bytes > 0L &&
+            bytes * 1_000L / elapsed < 512L * 1024
         waitingSince = if (waiting) waitingSince ?: now else null
         val waited = waitingSince?.let { now - it } ?: 0
         if (playing) played = true
         if (waiting) steadySince = null else if (playing && steadySince == null) steadySince = now
         return Verdict(
-            prepare = broken || waited >= worry,
-            leave = broken || waited >= if (played) stall else startStall,
+            prepare = broken || slow || waited >= worry,
+            leave = broken || slow || waited >= if (played) stall else startStall,
             proven = !broken && playing && steadySince?.let { now - it >= steady } == true,
         )
     }

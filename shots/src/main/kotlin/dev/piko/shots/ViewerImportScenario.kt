@@ -86,23 +86,25 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
             if (unifiedPreview) {
                 val preview = File("build/unified-preview").apply { mkdirs() }
                 for ((width, height) in listOf(412 to 900, 1280 to 850)) {
-                    AppScene.open(env, width, height, ThemeMode.LIGHT, mobile = width < 600, waitFor = "Person A").use { scene ->
+                    AppScene.open(env, width, height, ThemeMode.LIGHT, mobile = width < 600, waitFor = "续播").use { scene ->
                         fun capture(name: String, expected: String) {
                             check(scene.pumpUntil(12000) { scene.hasText(expected) }) { "$name: ${scene.texts()}" }
                             scene.settle(500)
                             scene.save(File(preview, "$width-$name.png"))
                         }
+                        capture("home", "续播")
+                        scene.click("人物")
+                        capture("people", "Person A")
+                        scene.click("片库")
                         capture("library", "全部影片")
-                        scene.click("全部影片")
                         capture("videos", "Old clip.mp4")
-                        scene.click("最近")
-                        capture("recent", "续播")
-                        scene.click("文件")
+                        scene.click("网盘管理")
                         capture("files", "按人物")
                         scene.click("任务")
                         capture("transfers", "片库与电脑任务")
                         scene.click("片库与电脑任务")
-                        capture("tasks", "导入视频")
+                        capture("tasks", "操作说明与最近一次结果")
+                        check(scene.hasText("导入视频"))
                         scene.click("我的")
                         capture("management", "片库管理")
                         scene.click("索引管理")

@@ -13,13 +13,17 @@ jobs:
   windows:
     uses: ./.github/workflows/windows-package-verification.yml
     with:
-      version: '2.0.0'
+      version: '2.0.2'
   ios:
     uses: ./.github/workflows/ios-ipa.yml
     with:
-      version: '2.0.0'
-      version-code: '2000000'
-      artifact-name: piko-2.0.0-ios-${{ github.sha }}
+      version: '2.0.2'
+      version-code: '2000002'
+      artifact-name: piko-2.0.2-ios-${{ github.sha }}
+  ios-validation:
+    uses: ./.github/workflows/ios-native.yml
+    with:
+      sdk-main: false
   regression:
     runs-on: windows-latest
     timeout-minutes: 90
@@ -41,7 +45,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: piko-2.0.0-checks-${{ github.sha }}
+          name: piko-2.0.2-checks-${{ github.sha }}
           path: |
             build/unified-preview/
             */build/reports/tests/

@@ -123,6 +123,28 @@ class ViewerDataTest {
     }
 
     @Test
+    fun `cached generation opens before workers and skips only complete video lookups`() = runBlocking {
+        val name = "people-20261212-120000.json"
+        val cache = Memory()
+        val drive = Drive()
+        val people = store(cache, drive)
+        cache.files[PeopleStore.indexKey("me")] = "$name\n" + listed.replace("[\"v1\",\"v2\"]", "[\"v1\"]")
+        people.preload("me", emptyList(), emptySet())
+        val person = people.state.value.index!!.person("a")!!
+        assertTrue(drive.asked.isEmpty())
+        assertEquals(0L, people.state.value.checkedAt)
+        assertEquals(listOf("v1"), people.knownVideos(person)?.map { it.id })
+        assertFalse(people.needsCheck(person))
+        people.open("me")
+        assertEquals(listOf(name), drive.asked)
+        people.preload("other", emptyList(), emptySet())
+        assertTrue(people.state.value.index == null)
+        drive.answer = { loaded(name, index()) }
+        people.open("other")
+        assertTrue(people.needsCheck(people.state.value.index!!.person("a")!!))
+    }
+
+    @Test
     fun `a person's page opens from the index and asks the drive at most every ten minutes`() = runBlocking {
         var now = 1_000_000_000L
         val one = listed.replace("[\"v1\",\"v2\"]", "[\"v1\"]")

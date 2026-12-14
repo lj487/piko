@@ -1,0 +1,97 @@
+name: Piko 2.0.5 Preview 2 - Windows merged build
+on:
+  push:
+    branches: [release/piko-2.0.5-preview.2-windows]
+    paths: [.github/workflows/piko-205-preview2-windows.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: piko-205-preview2-windows
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: 6e95fe2090c597ab8e1a74185eaff94bfc04ff1c
+  RELEASE_TAG: piko-2.0.5-preview.2
+jobs:
+  source:
+    if: github.ref == 'refs/heads/release/piko-2.0.5-preview.2-windows'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the build tree matches the approved merge
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+          test "$(git diff --name-only "$SOURCE_SHA" HEAD)" = ".github/workflows/piko-205-preview2-windows.yml"
+  windows:
+    needs: source
+    uses: ./.github/workflows/windows-package-verification.yml
+    with:
+      version: '2.0.5'
+  regression:
+    needs: source
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 6e95fe2090c597ab8e1a74185eaff94bfc04ff1c
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Run desktop and shared regressions
+        shell: pwsh
+        run: |
+          .\gradlew.bat '-Ppiko.enableAndroid=false' :shared:desktopTest :ui-core:desktopTest :ui-drive:desktopTest :ui-player:desktopTest :ui-settings:desktopTest :ui-transfers:desktopTest :ui-reader:desktopTest :ui:desktopTest :desktopApp:desktopTest --continue --stacktrace
+      - name: Run Windows interactions with the fake drive
+        shell: pwsh
+        run: .\gradlew.bat '-Ppiko.enableAndroid=false' :shots:run --args=verify-unified
+  publish:
+    needs: [source, windows, regression]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: piko-windows-*-2.0.5.*
+          path: artifacts
+      - name: Require the four expected Windows packages
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in x64 arm64; do
+            for ext in msi 7z; do
+              filename="piko-windows-$arch-2.0.5.$ext"
+              test -s "artifacts/$filename/$filename"
+              cp "artifacts/$filename/$filename" "dist/$filename"
+            done
+          done
+          (cd dist && sha256sum *.msi *.7z > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
+      - name: Create and verify the new prerelease without replacing existing files
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite"
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" | jq -e --arg ref "refs/tags/$RELEASE_TAG" 'all(.[]; .ref != $ref)' >/dev/null
+          cat > release-notes.md <<'NOTES'
+          Windows-only preview for the merged 2.0.5 source commit 6e95fe2. This combines Windows carousel, poster actions, shortcuts and playback gestures with the previous preview branch changes. Windows x64 and ARM64 MSI and portable 7z packages are supplied, plus SHA-256 checksums. No new iOS package is included; Preview 1 is unchanged.
+          NOTES
+          gh release create "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --target "$SOURCE_SHA" --title "Piko 2.0.5 Preview 2 (Windows)" --notes-file release-notes.md
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets,targetCommitish |
+            jq -e --arg sha "$SOURCE_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha and ([.assets[].name] | sort) == ["SHA256SUMS.txt","piko-windows-arm64-2.0.5.7z","piko-windows-arm64-2.0.5.msi","piko-windows-x64-2.0.5.7z","piko-windows-x64-2.0.5.msi"]'
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" | jq -e --arg sha "$SOURCE_SHA" '.object.sha == $sha'
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,isPrerelease | jq -e '.isDraft == false and .isPrerelease'

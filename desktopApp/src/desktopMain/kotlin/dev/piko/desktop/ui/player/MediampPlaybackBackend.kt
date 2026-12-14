@@ -607,6 +607,14 @@ internal class MediampPlaybackBackend(
         currentSpeed = clamped
     }
 
+    private var zoomSteps = 0
+
+    fun wheelZoom(step: Int) {
+        if (closing) return
+        zoomSteps = if (step == 0) 0 else (zoomSteps + step).coerceIn(-10, 20)
+        mpv?.setPropertyString("video-zoom", (zoomSteps / 10.0).toString())
+    }
+
     override fun setVolume(volume: Float) {
         if (closing) return
         val feature = audioFeature ?: return

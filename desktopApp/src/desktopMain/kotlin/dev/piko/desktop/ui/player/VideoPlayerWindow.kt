@@ -823,6 +823,7 @@ private fun VideoPlayerContent(
                 volume = volume,
                 seekThumbOnHoverOnly = true,
                 idleCursor = BlankPointerIcon,
+                wheelZoom = if (platform.windowsInput) backend::wheelZoom else null,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 fileActions = rememberPlayerFileActions(state.fileId, state.isLocalPlayback) { message ->
                     scope.launch { snackbarHostState.showSnackbar(message, withDismissAction = true) }

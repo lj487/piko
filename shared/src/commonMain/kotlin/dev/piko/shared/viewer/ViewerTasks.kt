@@ -10,7 +10,16 @@ import dev.piko.shared.viewer.imports.JobState
 import kotlinx.serialization.json.Json
 
 @Serializable
+data class CarouselPreferences(
+    val automatic: Boolean = true, val pauseOnHover: Boolean = true,
+    val wheel: Boolean = true, val drag: Boolean = true,
+    val dots: Boolean = true, val arrows: Boolean = true,
+    val seconds: Int = 5, val animation: String = "水平滑动",
+)
+
+@Serializable
 data class TaskPreferences(
+    val carousel: CarouselPreferences = CarouselPreferences(),
     val mode: String = "精简显示", val expanded: Set<String> = emptySet(),
     val duration: Boolean = true, val paths: Boolean = false, val errors: Boolean = true,
     val autoExpand: Boolean = true, val columns: Int = 0,

@@ -32,6 +32,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -83,6 +85,8 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     val choices by data.settings.flow.collectAsStateWithLifecycle()
     var section by rememberSaveable(library) { mutableStateOf(if (library) "videos" else "people") }
     var missing by rememberSaveable { mutableStateOf(false) }
+    var peopleMark by rememberSaveable { mutableStateOf(VideoFilter.ALL) }
+    var unseen by rememberSaveable { mutableStateOf(false) }
     var frequent by rememberSaveable { mutableStateOf(false) }
     var editing by remember(client?.account) { mutableStateOf<Editing?>(null) }
     var detail by remember(client?.account) { mutableStateOf<FileStat?>(null) }
@@ -98,6 +102,9 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     var kind by rememberSaveable { mutableStateOf<PersonKind?>(null) }
     val scope = rememberCoroutineScope()
     val grid = rememberLazyGridState()
+    val search = remember { FocusRequester() }
+    val windows = dev.piko.ui.platform.LocalPikoPlatform.current.windowsInput
+    var selection by remember(client?.account, filters, query) { mutableStateOf(emptySet<String>()) }
     val focus = LocalFocusManager.current
     var typing by remember { mutableStateOf(false) }
     // 点那一排时输入框可能先失去焦点：晚一点再收，免得点不着
@@ -126,6 +133,7 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     ScrollToTop(scrollToTop, grid)
     val refresh: () -> Unit = { scope.launch { data.refreshPeople(force = true) } }
 
+    viewerShortcuts(grid, data, search.takeIf { state.index != null }, typing, refresh)
     PikoScaffold(topBar = { PikoTopBar(title = if (library) MainTab.LIBRARY.title else MainTab.PEOPLE.title) }) { padding ->
         val index = state.index
         val problem = state.problem
@@ -146,13 +154,30 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                     if (library) update(filters.copy(kind = next?.wire.orEmpty())) else kind = next
                 }
                 val counts = remember(history, index) { history.groupingBy { index.withVideo(it.fileId)?.id ?: it.person }.eachCount() }
-                val candidates by produceState<List<Person>>(emptyList(), index, query, library) {
-                    if (!library) value = withContext(Dispatchers.Default) { index.matchingPeople(query) }
+                // 返回人物页时，只有页头的空网格会把已恢复的行号和行内偏移压回顶部。
+                // 无搜索词时直接使用索引，有搜索词时等首批结果再布局，空结果仍正常显示筛选栏。
+                val initialPeople = when {
+                    library -> emptyList()
+                    query.isBlank() -> index.people
+                    else -> null
                 }
-                val arranged = remember(candidates, shownKind, choices.peopleSort, choices.favourites, mode, missing, frequent, counts, library) {
+                val candidates = produceState<List<Person>?>(initialPeople, index, query, library) {
+                    value = initialPeople ?: withContext(Dispatchers.Default) { index.matchingPeople(query) }
+                }.value ?: return@RefreshBox
+                val eligible by produceState<Set<String>?>(null, peopleMark, unseen, index, history) {
+                    value = if (peopleMark == VideoFilter.ALL && !unseen) null else withContext(Dispatchers.Default) {
+                        val seen = history.mapTo(hashSetOf()) { it.fileId }
+                        index.people.filter { person ->
+                            person.videoIds.any { id ->
+                                (!unseen || id !in seen) && index.marks(id, index.files[id]?.name.orEmpty()).matches(peopleMark)
+                            }
+                        }.mapTo(hashSetOf()) { it.id }
+                    }
+                }
+                val arranged = remember(eligible, candidates, shownKind, choices.peopleSort, choices.favourites, mode, missing, frequent, counts, library) {
                     if (library) emptyList() else {
                         val filtered = arrangePeople(candidates, "", shownKind, choices.peopleSort, choices.favourites)
-                            .filter { (mode != "saved" || it.id in choices.favourites) && (!missing || it.avatarHash.isBlank()) }
+                            .filter { (eligible?.contains(it.id) != false) && (mode != "saved" || it.id in choices.favourites) && (!missing || it.avatarHash.isBlank()) }
                         if (frequent) filtered.sortedByDescending { counts[it.id] ?: 0 } else filtered
                     }
                 }
@@ -175,15 +200,18 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                     }
                 }
                 EditPanels(data, index, editing, onChange = { editing = it })
+                fun playVideo(selected: FileStat) {
+                    data.history.playingFrom("", emptyList())
+                    scope.launch {
+                        val queue = withContext(Dispatchers.Default) { videos.mapNotNull(index::file) }
+                        onPlay(selected, if (queue.any { it.id == selected.id }) queue else listOf(selected))
+                    }
+                }
                 detail?.let { video ->
                     VideoDetails(data, index, video, { detail = null }, { detail = null; editing = Editing.Video(it, index.withVideo(it.id)) },
                         { detail = null; onOpenPerson(it) }) { selected ->
                         detail = null
-                        data.history.playingFrom("", emptyList())
-                        scope.launch {
-                            val queue = withContext(Dispatchers.Default) { videos.mapNotNull(index::file) }
-                            onPlay(selected, if (queue.any { it.id == selected.id }) queue else listOf(selected))
-                        }
+                        playVideo(selected)
                     }
                 }
                 if (library) {
@@ -195,11 +223,15 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                         shown.getOrNull(i)?.let { personCard(it, index, covers, localHeads) }
                     }
                 }
+                val actions = if (!library) null else movieActions(data, choices.videoFavourites, videos, selection,
+                    { selection = it.orEmpty() }) { detail = it }
+                val names = remember(shown, windows) { if (windows) shown.map { it.name } else emptyList() }
                 PosterGrid(PaddingValues(), grid, choices.details.columns, onColumns = { n ->
                     data.settings.change { it.copy(details = it.details.copy(columns = n)) }
-                }) {
+                }, actions = actions, letters = names) {
                     item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (selection.isNotEmpty()) SelectionBar(selection, actions, index::file) { selection = emptySet() }
                             if (MainTab.unified) ChipRow {
                                 fun choose(next: String) {
                                     if (library) update(filters.copy(saved = next == "saved")) else section = next
@@ -226,7 +258,7 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                                 },
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                                modifier = Modifier.fillMaxWidth().onFocusChanged {
+                                modifier = Modifier.fillMaxWidth().focusRequester(search).onFocusChanged {
                                     if (typing && !it.isFocused) SearchTerms.people.add(query)
                                     typing = it.isFocused
                                 },
@@ -237,7 +269,13 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                                 Chip("常看优先", frequent) { frequent = !frequent }
                                 SortChip(peopleSorts(), choices.peopleSort) { sort -> frequent = false; data.settings.change { it.copy(peopleSort = sort) } }
                             }
-                            if (!library && choices.peopleSort == PeopleSort.NAME && !frequent) ChipRow {
+                            if (!library && windows) ChipRow {
+                                VideoFilter.entries.take(4).forEach { mark ->
+                                    Chip(mark.label, mark == peopleMark) { peopleMark = mark }
+                                }
+                                Chip("未观看", unseen) { unseen = !unseen }
+                            }
+                            if (!library && !windows && choices.peopleSort == PeopleSort.NAME && !frequent) ChipRow {
                                 val letters = remember(shown) { shown.map { it.name.firstOrNull()?.uppercaseChar()?.takeIf { c -> c in 'A'..'Z' } ?: '#' } }
                                 letters.distinct().sorted().forEach { c ->
                                     Chip(c.toString(), false) { scope.launch { grid.scrollToItem(letters.indexOf(c) + 1) } }
@@ -281,18 +319,18 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                     items(videos, key = { "video/$it" }) { id ->
                         val video = remember(index, id) { index.file(id) } ?: return@items
                         val entry = progress[video.id]
-                        Poster(video.withPoster(index), starred = video.id in choices.videoFavourites,
+                        Poster(video.withPoster(index), source = video, starred = video.id in choices.videoFavourites,
                             progress = entry?.let { if (it.finished) 1f else it.progress },
                             badge = if (choices.details.badges) index.marks(id, video.name).badge else null,
                             onLongClick = { detail = video }) {
-                            detail = video
+                            if (windows) playVideo(video) else detail = video
                         }
                     }
                     items(shown, key = { "person/${it.id}" }) { person ->
                         val card = remember(person, covers, index, localHeads) { personCard(person, index, covers, localHeads) }
                         Poster(
                             file = if (person.folderId != null) rememberFolderPoster(card) else card,
-                            starred = person.id in choices.favourites,
+                            person = person, starred = person.id in choices.favourites,
                             onLongClick = { if (index.editable && !person.isDraft) editing = Editing.Menu(person) else data.settings.toggleFavourite(person.id) },
                         ) {
                             SearchTerms.people.add(query)

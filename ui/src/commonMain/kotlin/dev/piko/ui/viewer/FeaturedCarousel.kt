@@ -1,9 +1,19 @@
 package dev.piko.ui.viewer
 
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.focus.*
+import androidx.compose.ui.platform.LocalWindowInfo
+import dev.piko.ui.components.onPointerHover
+import dev.piko.ui.platform.LocalPikoPlatform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -32,6 +42,7 @@ import dev.piko.ui.components.PosterSpoilerBlur
 import dev.piko.ui.components.SpoilerThumbnail
 import dev.piko.ui.components.filePresentation
 import dev.piko.ui.theme.LocalPikoMotion
+import dev.piko.ui.theme.LocalWindowVisible
 import io.github.nihildigit.pikpak.FileStat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -58,6 +69,7 @@ private fun FeaturedPages(
     files: List<FileStat>, index: PeopleIndex?, choices: ViewerChoices, data: ViewerData,
     history: List<Watched>, play: (FileStat) -> Unit, paused: Boolean, togglePause: () -> Unit,
 ) {
+    val windows = LocalPikoPlatform.current.windowsInput
     val pager = rememberPagerState { files.size }
     val scope = rememberCoroutineScope()
     val prefs = LocalPikoServices.current.preferences
@@ -67,7 +79,7 @@ private fun FeaturedPages(
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     // 自动滚动也会触发 isScrollInProgress，不能用它作为启动动画的 effect 键。
     LaunchedEffect(pager, pager.settledPage, dragging, paused, reduced, lifecycle) {
-        if (paused || reduced || dragging || files.size < 2 || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
+        if (windows || paused || reduced || dragging || files.size < 2 || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
         delay(6500)
         if (!pager.isScrollInProgress) pager.animateScrollToPage((pager.currentPage + 1) % files.size)
     }
@@ -86,7 +98,7 @@ private fun FeaturedPages(
                 val large = scale > 1.25f
                 val frame = (maxWidth * (9f / 16f)).coerceIn(if (large) 224.dp else 176.dp, 380.dp)
                 val allowPair = allowPortraitPair(choices.details.pairedPortraits, concealed, maxWidth.value, scale)
-                HorizontalPager(pager, Modifier.fillMaxWidth(), key = { files[it].id }) { page ->
+                val content: @Composable (Int) -> Unit = { page ->
                     val file = files[page]
                     val cover = file.withPoster(index)
                     var layout by remember(file.id, cover.hash, concealed) { mutableStateOf(CoverLayout.UNKNOWN) }
@@ -100,6 +112,7 @@ private fun FeaturedPages(
                     Column {
                         Row(Modifier.fillMaxWidth().height(frame), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(if (portrait && !paired) .45f else .5f).fillMaxHeight()
+                                .movieMenu(file, play)
                                 .clickable(onClickLabel = "播放 ${file.name}") { play(file) }, contentAlignment = Alignment.Center) {
                                 if (concealed) Text("封面已隐藏")
                                 else FeaturedImage(file, cover, layout) { layout = it }
@@ -111,7 +124,7 @@ private fun FeaturedPages(
                                     val opacity = if (paired) 1f else 0f
                                     val opacityValue = if (reduced) opacity else animateFloatAsState(opacity, label = "second poster").value
                                     Box(Modifier.fillMaxSize().graphicsLayer { alpha = opacityValue }
-                                        .then(if (paired) Modifier.clickable(onClickLabel = "播放 ${next.name}") { play(next) } else Modifier)) {
+                                        .then(if (paired) Modifier.movieMenu(next, play).clickable(onClickLabel = "播放 ${next.name}") { play(next) } else Modifier)) {
                                         key(next.id, nextCover.hash) {
                                             FeaturedImage(next, nextCover, otherLayout, placeholder = false) { otherLayout = it }
                                         }
@@ -142,9 +155,13 @@ private fun FeaturedPages(
                         }
                     }
                 }
+                if (windows) {
+                    WindowSlides(files.size, choices.details.carousel, paused, togglePause,
+                        lifecycle == Lifecycle.State.RESUMED, reduced, content)
+                } else HorizontalPager(pager, Modifier.fillMaxWidth(), key = { files[it].id }) { page -> content(page) }
             }
         }
-        if (files.size > 1) ChipRow {
+        if (!windows && files.size > 1) ChipRow {
             fun move(delta: Int) {
                 scope.launch {
                     val target = (pager.currentPage + files.size + delta) % files.size
@@ -184,6 +201,7 @@ private fun FeaturedImage(file: FileStat, cover: FileStat, layout: CoverLayout,
 @Composable
 private fun FeaturedActions(file: FileStat, compact: Boolean, saved: Boolean, resume: Boolean,
                             data: ViewerData, play: (FileStat) -> Unit) {
+    val tools = LocalMovieActions.current
     val action = if (resume) "续播" else "播放"
     fun hide() = data.settings.change {
         it.copy(details = it.details.copy(hiddenPicks = it.details.hiddenPicks + file.id))
@@ -196,11 +214,84 @@ private fun FeaturedActions(file: FileStat, compact: Boolean, saved: Boolean, re
                 Icon(if (saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
                     (if (saved) "取消收藏 " else "收藏 ") + file.name)
             }
+            if (tools != null) IconButton({ tools.details(file) }) { Icon(Icons.Outlined.Info, "影片详情") }
             IconButton(onClick = ::hide) { Icon(Icons.Outlined.VisibilityOff, "隐藏 ${file.name}") }
         } else ChipRow {
             Button(onClick = { play(file) }) { Text(action) }
             Chip(if (saved) "已收藏" else "收藏", saved) { data.toggleMovie(file.id) }
+            if (tools != null) TextButton({ tools.details(file) }) { Text("详情") }
             TextButton(onClick = ::hide, colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current)) { Text("隐藏") }
+        }
+    }
+}
+
+@Composable
+private fun WindowSlides(count: Int, prefs: CarouselPreferences, paused: Boolean, toggle: () -> Unit,
+                         active: Boolean, reduced: Boolean, content: @Composable (Int) -> Unit) {
+    var page by remember(count) { mutableIntStateOf(0) }
+    var direction by remember { mutableIntStateOf(1) }
+    var hovered by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+    var restart by remember { mutableIntStateOf(0) }
+    val focus = remember { FocusRequester() }
+    fun move(delta: Int) {
+        restart++
+        direction = if (delta < 0) -1 else 1
+        page = carouselPage(page, delta, count)
+    }
+    val running = count > 1 && active && LocalWindowVisible.current && LocalWindowInfo.current.isWindowFocused &&
+        !LocalViewerPlaying.current && prefs.automatic && !paused && !dragging && !(prefs.pauseOnHover && hovered)
+    LaunchedEffect(running, restart, prefs.seconds) {
+        if (running) {
+            delay(prefs.seconds.coerceIn(3, 15) * 1000L)
+            move(1)
+        }
+    }
+    val drag = if (!prefs.drag || count < 2) Modifier else Modifier.pointerInput(count) {
+        var x = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { dragging = true; x = 0f },
+            onDragCancel = { dragging = false },
+            onDragEnd = {
+                dragging = false
+                if (kotlin.math.abs(x) > 30.dp.toPx()) move(if (x < 0) 1 else -1)
+            },
+        ) { change, delta -> change.consume(); x += delta }
+    }
+    Box(Modifier.fillMaxWidth().onPointerHover { hovered = it }
+        .viewerWheel(prefs.wheel && count > 1) { focus.requestFocus(); move(it) }
+        .onPreviewKeyEvent {
+            if (count < 2 || it.type != KeyEventType.KeyDown) false
+            else when (it.key) {
+                Key.DirectionLeft -> { move(-1); true }
+                Key.DirectionRight -> { move(1); true }
+                else -> false
+            }
+        }.focusRequester(focus).focusable().then(drag)) {
+        AnimatedContent(page, transitionSpec = {
+            when {
+                reduced || prefs.animation == "无动画" -> EnterTransition.None togetherWith ExitTransition.None
+                prefs.animation == "淡入淡出" -> fadeIn(tween(300)) togetherWith fadeOut(tween(300))
+                else -> slideInHorizontally(tween(300)) { it * direction } togetherWith
+                    slideOutHorizontally(tween(300)) { -it * direction }
+            }
+        }, label = "首页精选") { content(it) }
+        if (count > 1) {
+            if (hovered && prefs.arrows) {
+                FilledTonalIconButton({ move(-1) }, Modifier.align(Alignment.CenterStart)) { Text("❮") }
+                FilledTonalIconButton({ move(1) }, Modifier.align(Alignment.CenterEnd)) { Text("❯") }
+            }
+            FilledTonalButton(toggle, Modifier.align(Alignment.TopEnd).padding(6.dp), enabled = prefs.automatic) {
+                Text((if (paused || !prefs.automatic) "▶" else "Ⅱ") + "  ${page + 1}/$count")
+            }
+            if (prefs.dots) Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = 84.dp),
+                shape = MaterialTheme.shapes.large, color = Color.Black.copy(alpha = .5f)) {
+                Row { repeat(count) { i ->
+                    IconButton({ move(i - page) }, Modifier.size(30.dp)) {
+                        Text(if (i == page) "●" else "○", color = Color.White)
+                    }
+                } }
+            }
         }
     }
 }

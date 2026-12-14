@@ -35,11 +35,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -81,7 +83,10 @@ fun ViewerPersonScreen(
     var videos by remember(personId) { mutableStateOf<List<FileStat>?>(null) }
     var checking by remember(personId) { mutableStateOf(false) }
     var problem by remember(personId) { mutableStateOf<LoadProblem?>(null) }
+    val windows = dev.piko.ui.platform.LocalPikoPlatform.current.windowsInput
+    var both by rememberSaveable(personId) { mutableStateOf(false) }
     var onlyUnwatched by rememberSaveable(personId) { mutableStateOf(false) }
+    var onlyUncensored by rememberSaveable(personId) { mutableStateOf(false) }
     var onlySubtitled by rememberSaveable(personId) { mutableStateOf(false) }
     var detail by remember(personId) { mutableStateOf<FileStat?>(null) }
     var editing by remember(personId) { mutableStateOf<Editing?>(null) }
@@ -169,7 +174,19 @@ fun ViewerPersonScreen(
         priority = PinnedPriority,
         key = "select",
     )
-    val chosen = picked
+    // 播放过程中保持“没看完”的列表稳定。筛选、连播和批量选择使用同一份作品列表。
+    val finished = remember(personId, onlyUnwatched, all != null) { history.filter { windows || it.finished }.mapTo(mutableSetOf()) { it.fileId } }
+    val arranged = remember(all, choices.videoSort, onlyUnwatched, onlyUncensored, onlySubtitled, both, index, finished) {
+        val matching = if (!both && !onlyUncensored && !onlySubtitled) all.orEmpty() else all.orEmpty().filter { file ->
+            val marks = index.marks(file.id, file.name)
+            (!both || marks.uncensored && marks.chinese) && (!onlyUncensored || marks.uncensored) && (!onlySubtitled || marks.subtitles)
+        }
+        arrangeVideos(matching, choices.videoSort, onlyUnwatched) { it in finished }
+    }
+    val shown = if (arranged.isEmpty()) arranged else key(personId, onlyUnwatched, onlyUncensored, onlySubtitled, both) {
+        withPlugins(data, PluginHooks.VIDEOS, arranged) { list -> person?.let { personVideos(it, list) } }
+    }
+    val chosen = remember(picked, shown) { picked?.intersect(shown.mapTo(mutableSetOf()) { it.id }) }
     // 合演的：还归在别的人物下面的视频
     val shared = remember(index, person) { if (index != null && person != null) index.sharedVideos(person) else emptySet() }
     val bar = when {
@@ -177,24 +194,24 @@ fun ViewerPersonScreen(
             iconBarItem(
                 icon = Icons.Outlined.SelectAll,
                 label = tr("全选", "Select all", "すべて選択", "모두 선택", "全選"),
-                onClick = { picked = all.orEmpty().mapTo(mutableSetOf()) { it.id } },
+                onClick = { picked = shown.mapTo(mutableSetOf()) { it.id } },
                 priority = PinnedPriority,
                 key = "all",
             ),
             iconBarItem(
                 icon = Icons.Outlined.PersonPin,
                 label = tr("只选独有的", "Only theirs", "本人だけの動画", "본인만 나오는 것", "只選獨有的"),
-                onClick = { picked = all.orEmpty().filter { it.id !in shared }.mapTo(mutableSetOf()) { it.id } },
+                onClick = { picked = shown.filter { it.id !in shared }.mapTo(mutableSetOf()) { it.id } },
                 priority = PinnedPriority,
                 key = "own",
             ).takeIf { shared.isNotEmpty() },
-            iconBarItem(
+            if (choices.writes == ViewerWrites.VIEW) null else iconBarItem(
                 icon = Icons.Outlined.Delete,
                 label = tr("移到待删除", "Move to _待删除", "_待删除 に移動", "_待删除로 이동", "移到待刪除"),
-                onClick = { editing = Editing.Remove(all.orEmpty().filter { it.id in chosen }) },
+                onClick = { editing = Editing.Remove(shown.filter { it.id in chosen }) },
                 priority = PinnedPriority,
                 destructive = true,
-                enabled = chosen.isNotEmpty(),
+                enabled = chosen.isNotEmpty() && choices.writes != ViewerWrites.VIEW,
                 key = "remove",
             ),
         )
@@ -215,13 +232,6 @@ fun ViewerPersonScreen(
             )
             return@PikoScaffold
         }
-        // 只按打开这一页时看过没有来筛，免得放着放着列表自己变
-        val finished = remember(personId, onlyUnwatched) { history.filter { it.finished }.mapTo(mutableSetOf()) { it.fileId } }
-        val arranged = remember(all, choices.videoSort, onlyUnwatched, onlySubtitled, index, finished) {
-            val matching = if (onlySubtitled) all.filter { index.marks(it.id, it.name).subtitles } else all
-            arrangeVideos(matching, choices.videoSort, onlyUnwatched) { it in finished }
-        }
-        val shown = withPlugins(data, PluginHooks.VIDEOS, arranged) { list -> person?.let { personVideos(it, list) } }
         // Avoid waking hundreds of videos on a brief visit. Use the actual display order.
         val firstPage = shown.take(12).map { it.id }
         LaunchedEffect(personId, firstPage) {
@@ -247,9 +257,17 @@ fun ViewerPersonScreen(
         }
         val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
         dev.piko.ui.components.PrefetchPosterPage(grid, shown, shown.size) { i -> shown.getOrNull(i)?.withPoster(index) }
-        PosterGrid(padding, grid) {
+        viewerShortcuts(grid, data, refresh = retry)
+        val order = remember(shown) { shown.map { it.id } }
+        val actions = movieActions(data, choices.videoFavourites, order, chosen.orEmpty(), { picked = it }) {
+            if (index != null) detail = it else editing = Editing.Video(it, person?.takeIf { editable })
+        }
+        PosterGrid(padding, grid, if (windows) choices.details.columns else 0, onColumns = if (!windows) null else { n ->
+            data.settings.change { it.copy(details = it.details.copy(columns = n)) }
+        }, actions = actions) {
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (chosen != null && windows) SelectionBar(chosen, actions, { id -> shown.firstOrNull { it.id == id } }) { picked = null }
                     if (choices.unifiedUi && chosen == null && person != null && index != null) {
                         shown.firstOrNull()?.let { first ->
                             ViewerBanner(first.withPoster(index), Modifier.widthIn(max = 420.dp).fillMaxWidth(), person.name) { play(first) }
@@ -273,7 +291,9 @@ fun ViewerPersonScreen(
                     }
                     ChipRow {
                         SortChip(videoSorts(), choices.videoSort) { sort -> data.settings.change { it.copy(videoSort = sort) } }
-                        Chip(tr("没看完", "Unwatched", "未視聴", "안 본 것", "沒看完"), onlyUnwatched) { onlyUnwatched = !onlyUnwatched }
+                        if (windows) Chip(tr("无码", "Uncensored", "無修正", "", "無碼"), onlyUncensored) { onlyUncensored = !onlyUncensored }
+                        if (windows) Chip("无码中字", both) { both = !both }
+                        Chip(if (windows) "未观看" else tr("没看完", "Unwatched", "未視聴", "안 본 것", "沒看完"), onlyUnwatched) { onlyUnwatched = !onlyUnwatched }
                         if (index != null) {
                             Chip(tr("有字幕", "Subtitled", "字幕あり", "자막 있음", "有字幕"), onlySubtitled) { onlySubtitled = !onlySubtitled }
                         }
@@ -293,12 +313,16 @@ fun ViewerPersonScreen(
             items(shown, key = { it.id }) { file ->
                 val card = remember(file, index) { file.withPoster(index) }
                 Poster(
-                    card,
+                    card, source = file,
                     progress = history.progressOf(file.id),
                     badge = if (choices.details.badges) index.marks(file.id, file.name).badge else null,
                     selected = chosen?.let { file.id in it },
                     onLongClick = { if (chosen == null && (choices.writes != ViewerWrites.VIEW || index?.editable == true)) editing = Editing.Video(file, person?.takeIf { editable }) },
-                ) { if (chosen != null) picked = if (file.id in chosen) chosen - file.id else chosen + file.id else if (choices.unifiedUi && index != null) detail = file else play(file) }
+                ) {
+                    if (chosen == null && !windows && choices.unifiedUi && index != null) detail = file
+                    else if (chosen == null) play(file)
+                    else picked = if (file.id in chosen) chosen - file.id else chosen + file.id
+                }
             }
         }
     }

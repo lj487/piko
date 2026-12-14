@@ -12,6 +12,7 @@ import dev.piko.ui.platform.PlatformToggle
  * 横屏锁给一个空实现，信息流顶栏的「横屏」按钮才画得出来；窗口方向不会真的转。
  */
 class MobileShotPlatform(base: PikoPlatform) : PikoPlatform by base {
+    override val windowsInput = false
     override val formFactor: FormFactor = FormFactor.Mobile
     override val replacePlayerWindow: PlatformToggle? = null
 

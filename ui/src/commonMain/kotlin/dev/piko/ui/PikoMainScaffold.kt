@@ -98,6 +98,10 @@ import dev.piko.ui.viewer.ViewerDuplicatesScreen
 import dev.piko.ui.viewer.ViewerPersonScreen
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.ui.viewer.ViewerTab
+import dev.piko.ui.viewer.ViewerKeys
+import dev.piko.ui.viewer.LocalViewerKeys
+import dev.piko.ui.viewer.LocalViewerPlaying
+import androidx.compose.ui.input.key.*
 import dev.piko.ui.viewer.WorkHost
 import dev.piko.shared.viewer.forViewer
 import dev.piko.ui.platform.LocalPikoPlatform
@@ -645,7 +649,20 @@ fun PikoMainScaffold(
         },
     )
 
+    val windowsInput = LocalPikoPlatform.current.windowsInput
+    val viewerKeys = remember(account) { ViewerKeys() }
+    val tabHistory = remember(account) { mutableListOf<MainTab>() }
+    var lastTab by remember(account) { mutableStateOf(currentTab) }
+    LaunchedEffect(currentTab) {
+        if (windowsInput && lastTab != currentTab) {
+            tabHistory.remove(currentTab)
+            tabHistory.add(lastTab)
+            lastTab = currentTab
+        }
+    }
     CompositionLocalProvider(
+        LocalViewerKeys provides viewerKeys.takeIf { windowsInput },
+        LocalViewerPlaying provides (hasDetachedPlayer || feedPoppedOut || !onHome || currentTab != MainTab.RECENT),
         LocalFileWorkspace provides fileWorkspace,
         LocalRootSnackbar provides rootSnackbar,
         LocalFileDrag provides fileDrag,
@@ -678,6 +695,27 @@ fun PikoMainScaffold(
                 .focusFallbackRoot(focusFallback)
                 .focusRequester(shortcutFocus)
                 .focusable(!pointerSource.isTouchLike)
+                .onPreviewKeyEvent { event ->
+                    if (!windowsInput || event.type != KeyEventType.KeyDown || drawerOpen || workspaceModel.paletteOpen) false
+                    else if (event.isAltPressed && event.key == Key.DirectionLeft && (!onHome || !workspaceSurface && tabHistory.isNotEmpty())) {
+                        if (!onHome) nav.popBack() else {
+                            val previous = tabHistory.removeAt(tabHistory.lastIndex)
+                            lastTab = previous
+                            onTabClick(previous)
+                        }
+                        true
+                    } else if (viewerKeys.handle?.invoke(event) == true) true
+                    else if (event.isCtrlPressed && event.key == Key.F && onHome && !workspaceSurface && ViewerMode.data != null) {
+                        onTabClick(MainTab.RECENT)
+                        coroutineScope.launch {
+                            repeat(3) {
+                                androidx.compose.runtime.withFrameNanos { }
+                                if (viewerKeys.handle?.invoke(event) == true) return@launch
+                            }
+                        }
+                        true
+                    } else false
+                }
                 .mainShellShortcuts(
                     shortcutModifier = shortcutModifier,
                     workspaceModel = workspaceModel,

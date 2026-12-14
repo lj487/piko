@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -72,6 +74,9 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     val history by data.history.flow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val grid = rememberLazyGridState()
+    val search = remember { FocusRequester() }
+    var typing by remember { mutableStateOf(false) }
+    var details by remember(client?.account) { mutableStateOf<FileStat?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var problem by remember { mutableStateOf<LoadProblem?>(null) }
     // null 是还没问到；问到了却没有的，是已经删掉的
@@ -171,6 +176,19 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
         }
     }
 
+    viewerShortcuts(grid, data, search.takeIf { unified }, typing) {
+        attempt++
+        scope.launch { data.refreshPeople(force = true) }
+    }
+    if (index != null) details?.let { file ->
+        VideoDetails(data, index, file, { details = null }, {
+            details = null; editing = Editing.Video(it, index.withVideo(it.id))
+        }, { details = null; onPerson(it) }) { details = null; play(it, "") }
+    }
+    var selection by remember(client?.account, mode, query) { mutableStateOf(emptySet<String>()) }
+    val actions = movieActions(data, choices.videoFavourites, results.first, selection, { selection = it.orEmpty() }) {
+        if (index != null) details = it else editing = Editing.Video(it, null)
+    }
     PikoScaffold(topBar = { PikoTopBar(title = if (unified) "Piko" else MainTab.RECENT.title) }) { padding ->
         val failed = problem
         if (!unified && resume.isEmpty() && seen.isEmpty() && added.isEmpty() && loose.isEmpty()) {
@@ -182,11 +200,16 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
             return@PikoScaffold
         }
         RefreshBox(isRefreshing = state.refreshing, onRefresh = { scope.launch { data.refreshPeople(force = true) } }, modifier = Modifier.padding(padding)) {
-        PosterGrid(PaddingValues(), grid) {
+        PosterGrid(PaddingValues(), grid, if (actions != null) prefs.columns else 0, onColumns = if (actions == null) null else { n ->
+            data.settings.change { it.copy(details = it.details.copy(columns = n)) }
+        }, actions = actions) {
+            if (selection.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                SelectionBar(selection, actions, { loose[it] ?: files[it] ?: index?.file(it) }) { selection = emptySet() }
+            }
             if (unified) item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        OutlinedTextField(query, { data.libraryQuery.value = it }, Modifier.weight(1f),
+                        OutlinedTextField(query, { data.libraryQuery.value = it }, Modifier.weight(1f).focusRequester(search).onFocusChanged { typing = it.isFocused },
                             label = { Text("搜索人物、别名、番号、文件名或分类") }, singleLine = true,
                             trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { data.libraryQuery.value = "" }) { Text("清除") } })
                         val account = client?.account?.let { accounts.find(it) }
@@ -213,9 +236,9 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                 item(key = "people-$title", span = { GridItemSpan(maxLineSpan) }) {
                     Column {
                         SectionTitle(title)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MovieRow() {
                             items(people, key = { it.id }) { person ->
-                                Poster(personCard(person, index, covers), Modifier.width(116.dp),
+                                Poster(personCard(person, index, covers), Modifier.width(116.dp), person = person,
                                     badge = if (title == "最近更新人物") person.latest.take(10) else null,
                                     starred = person.id in choices.favourites,
                                     onLongClick = { data.settings.toggleFavourite(person.id) }) { onPerson(person) }
@@ -229,7 +252,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                 item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("影片 · ${results.first.size}") }
                 items(results.first, key = { "result-$it" }) { id ->
                     index?.file(id)?.let { file ->
-                        Poster(file.withPoster(index), progress = history.progressOf(id),
+                        Poster(file.withPoster(index), source = file, progress = history.progressOf(id),
                             badge = if (prefs.badges) index.marks(id, file.name).badge else null,
                             onLongClick = { editing = Editing.Video(file, index.withVideo(id)) }) { play(file, "") }
                     }
@@ -286,10 +309,11 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                                     onSelectTab(MainTab.LIBRARY)
                                 }) { Text("更多") }
                             }
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val rowOrder = remember(row) { row.map { it.id } }
+                            MovieRow(adaptive = title == "最近入库") {
                                 items(row, key = { it.id }) { file ->
                                     val entry = history.firstOrNull { it.fileId == file.id }
-                                    Poster(file.withPoster(index), Modifier.width(116.dp),
+                                    Poster(file.withPoster(index), Modifier.width(LocalMovieWidth.current), source = file, order = rowOrder,
                                         badge = if (prefs.badges) index.marks(file.id, file.name).badge else null,
                                         progress = history.progressOf(file.id), starred = file.id in choices.videoFavourites,
                                         onLongClick = {
@@ -312,10 +336,11 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                 if (!unified && mode == "all" && entries.isNotEmpty()) {
                     item(key = "$key-title", span = { GridItemSpan(maxLineSpan) }) { SectionTitle(title) }
                     item(key = key, span = { GridItemSpan(maxLineSpan) }) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val ids = remember(entries) { entries.map { it.fileId } }
+                        MovieRow() {
                             items(entries.mapNotNull { entry -> card(entry)?.let { entry to it } }, key = { it.first.fileId }) { (entry, file) ->
                                 Poster(
-                                    file = file.withPoster(index),
+                                    file = file.withPoster(index), source = file, order = ids,
                                     modifier = Modifier.width(116.dp),
                                     progress = if (entry.finished) 1f else entry.progress,
                                     onLongClick = { forgetting = entry },
@@ -327,9 +352,10 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
             }
             if (mode == "history" || mode == "resume") {
                 val entries = if (mode == "history") seen else resume
+                val ids = entries.map { it.fileId }
                 items(entries, key = { "history-${it.fileId}" }) { entry ->
                     card(entry)?.let { file ->
-                        Poster(file.withPoster(index), progress = if (entry.finished) 1f else entry.progress,
+                        Poster(file.withPoster(index), source = file, order = ids, progress = if (entry.finished) 1f else entry.progress,
                             onLongClick = { forgetting = entry }) { play(file, entry.person) }
                     }
                 }
@@ -337,10 +363,11 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
             val fresh = if (mode == "loose") loose.values.toList() else if ((!unified && mode == "all") || mode == "added") added.mapNotNull { loose[it] ?: if (it in files) files[it] else index?.file(it) } else emptyList()
             if (fresh.isNotEmpty()) {
                 item(key = "added-title", span = { GridItemSpan(maxLineSpan) }) { SectionTitle(if (mode == "loose") tr("未整理", "Unsorted", "未整理", "", "未整理") else tr("最近添加", "Recently added", "最近追加", "최근 추가", "最近新增")) }
+                val freshIds = fresh.map { it.id }
                 items(fresh, key = { "added-${it.id}" }) { file ->
                     val isLoose = file.id in loose
                     Poster(
-                        file.withPoster(index),
+                        file.withPoster(index), source = file, order = freshIds,
                         progress = history.progressOf(file.id),
                         // 还没整理进片库的：标出来，长按不给改（电脑只改片库里的）
                         badge = if (isLoose) tr("未整理", "Unsorted", "未整理", "미정리", "未整理") else null,

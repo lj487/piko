@@ -51,6 +51,14 @@ import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.isBackPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -150,6 +158,7 @@ fun MobilePlayerControls(
     volume: PlayerLevelControl? = null,
     seekThumbOnHoverOnly: Boolean = false,
     idleCursor: PointerIcon? = null,
+    wheelZoom: ((Int) -> Unit)? = null,
     snackbarHost: @Composable () -> Unit = {},
     fileActions: List<SheetAction> = emptyList(),
     rotationDegrees: Int? = null,
@@ -235,6 +244,7 @@ fun MobilePlayerControls(
         },
     )
     val ui = rememberPlayerControlsUiState(
+        windowsMouse = wheelZoom != null,
         currentFileId = currentFileId,
         isPlaying = isPlaying,
         isHoveringControls = isHoveringControls,
@@ -428,6 +438,8 @@ fun MobilePlayerControls(
         ?.label
         ?.let { if (it.matches(PLAIN_EPISODE)) tr("第 $it 集", "Episode $it", "第 $it 話", "에피소드 $it", "第 $it 集") else it }
 
+    var mouseMenu by remember { mutableStateOf<DpOffset?>(null) }
+    val backAction by rememberUpdatedState(onBack)
     val hideCursor = idleCursor != null && !pointerSource.isTouchLike &&
         ui.isMouseIdle && !ui.controlsVisible && isPlaying && !speedController.active
 
@@ -478,6 +490,15 @@ fun MobilePlayerControls(
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             if (speedController.active) continue
                             val mouse = event.changes.firstOrNull { it.type == PointerType.Mouse }
+                            if (wheelZoom != null && event.type == PointerEventType.Press && mouse != null) {
+                                when {
+                                    event.buttons.isBackPressed -> { mouse.consume(); backAction() }
+                                    event.buttons.isSecondaryPressed -> {
+                                        mouse.consume()
+                                        mouseMenu = DpOffset(mouse.position.x.toDp(), mouse.position.y.toDp())
+                                    }
+                                }
+                            }
                             val hovering = event.type == PointerEventType.Move && mouse != null && !mouse.pressed &&
                                 lastMousePosition.let { it != null && it != mouse.position }
                             if (mouse != null) lastMousePosition = if (event.type == PointerEventType.Exit) null else mouse.position
@@ -580,15 +601,28 @@ fun MobilePlayerControls(
                             val event = awaitPointerEvent()
                             if (event.type != PointerEventType.Scroll || speedController.active) continue
                             val change = event.changes.firstOrNull() ?: continue
-                            val dy = change.scrollDelta.y
-                            if (dy == 0f) continue
-                            ui.stepVolume(if (dy < 0f) VOLUME_KEY_STEP else -VOLUME_KEY_STEP)
+                            val dy = change.scrollDelta.y.takeIf { it != 0f } ?: change.scrollDelta.x
+                            if (dy == 0f || change.isConsumed) continue
+                            when {
+                                wheelZoom != null && event.keyboardModifiers.isCtrlPressed -> wheelZoom(if (dy < 0) 1 else -1)
+                                wheelZoom != null && event.keyboardModifiers.isShiftPressed -> ui.stepSpeed(dy < 0, latestOnSpeedChange)
+                                else -> ui.stepVolume(if (dy < 0f) VOLUME_KEY_STEP else -VOLUME_KEY_STEP)
+                            }
                             change.consume()
                         }
                     }
                 },
             )
 
+            mouseMenu?.let { position ->
+                DropdownMenu(true, { mouseMenu = null }, offset = position) {
+                    DropdownMenuItem({ Text(if (isPlaying) "暂停" else "播放") }, { mouseMenu = null; onPlayPause() })
+                    DropdownMenuItem({ Text(if (isFullscreen) "退出全屏" else "全屏") }, { mouseMenu = null; onToggleFullscreen() })
+                    DropdownMenuItem({ Text("播放速度") }, { mouseMenu = null; ui.isSpeedPopupOpen = true })
+                    DropdownMenuItem({ Text("恢复画面大小") }, { mouseMenu = null; wheelZoom?.invoke(0) })
+                    DropdownMenuItem({ Text("关闭播放器") }, { mouseMenu = null; onBack() })
+                }
+            }
             val isSeeking = ui.isScrubbing || seekPreviewMillis != null
             PlayerBottomStack(controlsVisible = bottomBarVisible, isLandscape = isLandscape) {
                 snackbarHost()

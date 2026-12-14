@@ -129,6 +129,7 @@ class DesktopPikoPlatform(
         if (WinRTSupport.isWindows) System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() }
             ?.let { WindowsLaunchAtStartup(it) } else null
 
+    override val windowsInput: Boolean get() = WinRTSupport.isWindows
     override val closeToTray: PlatformToggle? =
         if (java.awt.SystemTray.isSupported()) StoredToggle(settings, "window.closeToTray", default = false) else null
 

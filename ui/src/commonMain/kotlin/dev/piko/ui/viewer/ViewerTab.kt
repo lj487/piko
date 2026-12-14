@@ -1114,7 +1114,9 @@ private fun ManagementHome(data: ViewerData, transfers: () -> Unit, openPane: (S
     val state by data.people.state.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable { mutableStateOf("") }
-    val pages = listOf(
+    val windows = LocalPikoPlatform.current.windowsInput
+    val pages = listOfNotNull(
+        if (windows) ManagementPage("appearance", "外观与交互", "首页轮播、鼠标操作与切换动画", Icons.Outlined.Settings) else null,
         ManagementPage("storage", tr("账号与容量", "Account and storage", "アカウントと容量", "", "帳號與容量"),
             tr("空间分布图与存储用量", "Storage map and usage", "容量の内訳と使用量", "", "空間分布圖與儲存用量"), Icons.Outlined.PieChart),
         ManagementPage("library", tr("片库管理", "Library management", "ライブラリ管理", "", "片庫管理"),
@@ -1164,6 +1166,7 @@ private fun ManagementHome(data: ViewerData, transfers: () -> Unit, openPane: (S
     PikoDialog(onDismissRequest = { page = "" }, title = { Text(current.title) }, text = {
         Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
             val work = data.work
+            if (page == "appearance") CarouselOptions(data, data.settings.flow.collectAsStateWithLifecycle().value.details.carousel)
             if (page == "details") TaskOptions(data)
             if (page == "index") {
                 val scope = rememberCoroutineScope()

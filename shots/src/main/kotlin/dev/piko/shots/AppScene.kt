@@ -406,6 +406,21 @@ class AppScene private constructor(
     }
 
     /** 鼠标移到 [at]，不按键。 */
+    fun selectMovie(at: Offset, shift: Boolean) {
+        val mods = PointerKeyboardModifiers(isCtrlPressed = !shift, isShiftPressed = shift)
+        edt {
+            scene.sendPointerEvent(PointerEventType.Move, at, keyboardModifiers = mods)
+            scene.sendPointerEvent(PointerEventType.Press, at, button = PointerButton.Primary, keyboardModifiers = mods)
+            scene.sendPointerEvent(PointerEventType.Release, at, button = PointerButton.Primary, keyboardModifiers = mods)
+        }
+        pump(250)
+    }
+
+    fun wheel(at: Offset, ticks: Float) {
+        edt { scene.sendPointerEvent(PointerEventType.Scroll, at, scrollDelta = Offset(0f, ticks)) }
+        pump(400)
+    }
+
     fun moveTo(at: Offset) {
         edt { scene.sendPointerEvent(PointerEventType.Move, at) }
         pump(30)

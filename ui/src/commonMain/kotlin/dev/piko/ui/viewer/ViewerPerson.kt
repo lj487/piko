@@ -86,6 +86,8 @@ fun ViewerPersonScreen(
     var videos by remember(personId) { mutableStateOf<List<FileStat>?>(null) }
     var checking by remember(personId) { mutableStateOf(false) }
     var problem by remember(personId) { mutableStateOf<LoadProblem?>(null) }
+    val windows = dev.piko.ui.platform.LocalPikoPlatform.current.windowsInput
+    var both by rememberSaveable(personId) { mutableStateOf(false) }
     var onlyUnwatched by rememberSaveable(personId) { mutableStateOf(false) }
     var onlyUncensored by rememberSaveable(personId) { mutableStateOf(false) }
     var onlySubtitled by rememberSaveable(personId) { mutableStateOf(false) }
@@ -176,15 +178,15 @@ fun ViewerPersonScreen(
         key = "select",
     )
     // 播放过程中保持“没看完”的列表稳定。筛选、连播和批量选择使用同一份作品列表。
-    val finished = remember(personId, onlyUnwatched, all != null) { history.filter { it.finished }.mapTo(mutableSetOf()) { it.fileId } }
-    val arranged = remember(all, choices.videoSort, onlyUnwatched, onlyUncensored, onlySubtitled, index, finished) {
-        val matching = if (!onlyUncensored && !onlySubtitled) all.orEmpty() else all.orEmpty().filter { file ->
+    val finished = remember(personId, onlyUnwatched, all != null) { history.filter { windows || it.finished }.mapTo(mutableSetOf()) { it.fileId } }
+    val arranged = remember(all, choices.videoSort, onlyUnwatched, onlyUncensored, onlySubtitled, both, index, finished) {
+        val matching = if (!both && !onlyUncensored && !onlySubtitled) all.orEmpty() else all.orEmpty().filter { file ->
             val marks = index.marks(file.id, file.name)
-            (!onlyUncensored || marks.uncensored) && (!onlySubtitled || marks.subtitles)
+            (!both || marks.uncensored && marks.chinese) && (!onlyUncensored || marks.uncensored) && (!onlySubtitled || marks.subtitles)
         }
         arrangeVideos(matching, choices.videoSort, onlyUnwatched) { it in finished }
     }
-    val shown = if (arranged.isEmpty()) arranged else key(personId, onlyUnwatched, onlyUncensored, onlySubtitled) {
+    val shown = if (arranged.isEmpty()) arranged else key(personId, onlyUnwatched, onlyUncensored, onlySubtitled, both) {
         withPlugins(data, PluginHooks.VIDEOS, arranged) { list -> person?.let { personVideos(it, list) } }
     }
     val chosen = remember(picked, shown) { picked?.intersect(shown.mapTo(mutableSetOf()) { it.id }) }
@@ -206,13 +208,13 @@ fun ViewerPersonScreen(
                 priority = PinnedPriority,
                 key = "own",
             ).takeIf { shared.isNotEmpty() },
-            iconBarItem(
+            if (choices.writes == ViewerWrites.VIEW) null else iconBarItem(
                 icon = Icons.Outlined.Delete,
                 label = tr("移到待删除", "Move to _待删除", "_待删除 に移動", "_待删除로 이동", "移到待刪除"),
                 onClick = { editing = Editing.Remove(shown.filter { it.id in chosen }) },
                 priority = PinnedPriority,
                 destructive = true,
-                enabled = chosen.isNotEmpty(),
+                enabled = chosen.isNotEmpty() && choices.writes != ViewerWrites.VIEW,
                 key = "remove",
             ),
         )
@@ -258,9 +260,17 @@ fun ViewerPersonScreen(
         }
         val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
         dev.piko.ui.components.PrefetchPosterPage(grid, shown, shown.size) { i -> shown.getOrNull(i)?.withPoster(index) }
-        PosterGrid(padding, grid) {
+        viewerShortcuts(grid, data, refresh = retry)
+        val order = remember(shown) { shown.map { it.id } }
+        val actions = movieActions(data, choices.videoFavourites, order, chosen.orEmpty(), { picked = it }) {
+            if (index != null) detail = it else editing = Editing.Video(it, person?.takeIf { editable })
+        }
+        PosterGrid(padding, grid, if (windows) choices.details.columns else 0, onColumns = if (!windows) null else { n ->
+            data.settings.change { it.copy(details = it.details.copy(columns = n)) }
+        }, actions = actions) {
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (chosen != null && windows) SelectionBar(chosen, actions, { id -> shown.firstOrNull { it.id == id } }) { picked = null }
                     if (choices.unifiedUi && chosen == null && person != null && index != null) {
                         shown.firstOrNull()?.let { first ->
                             ViewerBanner(first.withPoster(index), Modifier.widthIn(max = 420.dp).fillMaxWidth(), person.name) { play(first) }
@@ -285,7 +295,8 @@ fun ViewerPersonScreen(
                     ChipRow {
                         SortChip(videoSorts(), choices.videoSort) { sort -> data.settings.change { it.copy(videoSort = sort) } }
                         Chip(tr("无码", "Uncensored", "無修正", "", "無碼"), onlyUncensored) { onlyUncensored = !onlyUncensored }
-                        Chip(tr("没看完", "Unwatched", "未視聴", "안 본 것", "沒看完"), onlyUnwatched) { onlyUnwatched = !onlyUnwatched }
+                        if (windows) Chip("无码中字", both) { both = !both }
+                        Chip(if (windows) "未观看" else tr("没看完", "Unwatched", "未視聴", "안 본 것", "沒看完"), onlyUnwatched) { onlyUnwatched = !onlyUnwatched }
                         if (index != null) {
                             Chip(tr("有字幕", "Subtitled", "字幕あり", "자막 있음", "有字幕"), onlySubtitled) { onlySubtitled = !onlySubtitled }
                         }
@@ -306,7 +317,7 @@ fun ViewerPersonScreen(
                 val card = remember(file, index) { file.withPoster(index) }
                 Box {
                     Poster(
-                        card,
+                        card, source = file,
                         progress = history.progressOf(file.id),
                         badge = if (choices.details.badges) index.marks(file.id, file.name).badge else null,
                         selected = chosen?.let { file.id in it },
@@ -315,7 +326,7 @@ fun ViewerPersonScreen(
                         if (chosen == null) play(file)
                         else picked = if (file.id in chosen) chosen - file.id else chosen + file.id
                     }
-                    if (chosen == null && choices.unifiedUi && index != null) {
+                    if (!windows && chosen == null && choices.unifiedUi && index != null) {
                         FilledTonalIconButton(onClick = { detail = file }, modifier = Modifier.align(Alignment.TopEnd)) {
                             Icon(Icons.Outlined.Info, contentDescription = tr("影片详情", "Video details", "動画の詳細", "동영상 상세", "影片詳情"))
                         }

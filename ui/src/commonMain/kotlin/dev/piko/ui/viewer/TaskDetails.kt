@@ -46,6 +46,7 @@ internal fun TaskOptions(data: ViewerData) {
             Chip(if (n == 0) "自适应" else "$n 列", prefs.columns == n) { data.preferences { it.copy(columns = n) } }
         }
     }
+    if (LocalPikoPlatform.current.windowsInput) CarouselOptions(data, prefs.carousel)
     SectionTitle("首页精选")
     toggle("两张竖版海报并排显示", prefs.pairedPortraits) { p, b -> p.copy(pairedPortraits = b) }
     ChipRow {

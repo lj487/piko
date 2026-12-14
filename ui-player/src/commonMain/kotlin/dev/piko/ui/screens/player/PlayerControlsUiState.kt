@@ -53,7 +53,6 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
 private const val CONTROLS_HIDE_DELAY_MILLIS = 4_500L
-private const val CURSOR_HIDE_DELAY_MILLIS = CONTROLS_HIDE_DELAY_MILLIS
 private const val AUTO_HIDE_POLL_STEP_MILLIS = 500L
 private const val RESUME_TIP_DURATION_MILLIS = 5_000L
 private const val DOUBLE_TAP_FEEDBACK_MILLIS = 700L
@@ -396,7 +395,7 @@ internal class PlayerControlsUiState(
         return true
     }
 
-    private fun stepSpeed(faster: Boolean, onSpeedChange: (Float) -> Unit) {
+    internal fun stepSpeed(faster: Boolean, onSpeedChange: (Float) -> Unit) {
         val speed = currentPlaybackSpeed ?: return
         val next = if (faster) PlayerSpeedPresets.firstOrNull { it > speed + 0.001f }
         else PlayerSpeedPresets.lastOrNull { it < speed - 0.001f }
@@ -628,6 +627,7 @@ internal fun rememberPlayerControlsUiState(
     errorMessage: String?,
     onSpeedChange: (Float) -> Unit,
     isSpeedDialActive: Boolean = false,
+    windowsMouse: Boolean = false,
 ): PlayerControlsUiState {
     val scope = rememberCoroutineScope()
     val accessibilityManager = LocalAccessibilityManager.current
@@ -646,13 +646,14 @@ internal fun rememberPlayerControlsUiState(
         state.showResumeTip = resumedFromMillis != null
     }
 
-    val hideDelayMillis = remember(accessibilityManager) {
+    val timeout = if (windowsMouse) 3000L else CONTROLS_HIDE_DELAY_MILLIS
+    val hideDelayMillis = remember(accessibilityManager, timeout) {
         accessibilityManager?.calculateRecommendedTimeoutMillis(
-            originalTimeoutMillis = CONTROLS_HIDE_DELAY_MILLIS,
+            originalTimeoutMillis = timeout,
             containsIcons = true,
             containsText = true,
             containsControls = true,
-        ) ?: CONTROLS_HIDE_DELAY_MILLIS
+        ) ?: timeout
     }
 
     val windowFocused = LocalWindowInfo.current.isWindowFocused
@@ -681,12 +682,12 @@ internal fun rememberPlayerControlsUiState(
         state.controlsVisible = false
     }
 
-    LaunchedEffect(state.isMouseIdle) {
+    LaunchedEffect(state.isMouseIdle, timeout) {
         if (state.isMouseIdle) return@LaunchedEffect
         var seen = state.readMouseMoveSeq()
         var idleMs = 0L
-        while (idleMs < CURSOR_HIDE_DELAY_MILLIS) {
-            val waitMs = (CURSOR_HIDE_DELAY_MILLIS - idleMs).coerceAtMost(AUTO_HIDE_POLL_STEP_MILLIS)
+        while (idleMs < timeout) {
+            val waitMs = (timeout - idleMs).coerceAtMost(AUTO_HIDE_POLL_STEP_MILLIS)
             delay(waitMs)
             val current = state.readMouseMoveSeq()
             if (current != seen) {

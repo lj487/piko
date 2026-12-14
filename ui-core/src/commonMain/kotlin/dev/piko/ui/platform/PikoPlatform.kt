@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.emptyFlow
  * expect/actual：实现要拿 Context、窗口与各自的播放后端，这些都是运行时对象，不是编译期的平台差异。
  */
 interface PikoPlatform {
+    val windowsInput: Boolean get() = false
     /** 仅支持实时活动的宿主提供设置入口。 */
     val liveActivitySettings: (() -> Unit)? get() = null
 

@@ -1,6 +1,13 @@
 package dev.piko.ui.viewer
 
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.graphics.Color
+import dev.piko.ui.components.onPointerHover
+import dev.piko.ui.platform.LocalPikoPlatform
+import dev.piko.shared.viewer.Person
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,6 +83,8 @@ internal fun PosterGrid(
     state: LazyGridState = rememberLazyGridState(),
     columns: Int = 0,
     onColumns: ((Int) -> Unit)? = null,
+    actions: MovieActions? = null,
+    letters: List<String> = emptyList(),
     content: LazyGridScope.() -> Unit,
 ) {
     ToTopOnTap(state)
@@ -100,16 +109,28 @@ internal fun PosterGrid(
             } while (event.changes.any { it.pressed })
         }
     }
-    androidx.compose.runtime.CompositionLocalProvider(LocalPosterGrid provides state) {
+    val platform = LocalPikoPlatform.current
+    val win = platform.windowsInput
+    val anchor = remember(state) { SelectionAnchor() }
+    androidx.compose.runtime.CompositionLocalProvider(LocalPosterGrid provides state, LocalMovieActions provides actions, LocalAnchor provides anchor) {
+        Box(Modifier.fillMaxSize().padding(padding)) {
         LazyVerticalGrid(
-            columns = if (columns in 2..4) GridCells.Fixed(columns) else GridCells.Adaptive(108.dp),
+            columns = if (columns in 2..(if (win) 16 else 4)) GridCells.Fixed(columns) else GridCells.Adaptive(108.dp),
             state = state,
             contentPadding = PaddingValues(12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(padding).fillMaxSize().then(pinch),
+            modifier = Modifier.fillMaxSize().padding(end = if (!win) 0.dp else if (letters.isEmpty()) 12.dp else 38.dp)
+                .then(pinch).viewerWheel(win && onColumns != null, ctrl = true) { delta ->
+                    onColumns?.invoke((state.layoutInfo.maxSpan + delta).coerceIn(2, 16))
+                },
             content = content,
         )
+        if (win) {
+            platform.ListScrollbar(state, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+            LetterRail(letters, state, Modifier.align(Alignment.CenterEnd).padding(end = 12.dp))
+        }
+        }
     }
 }
 
@@ -136,8 +157,15 @@ internal fun Poster(
     /** 左上角的小字，比如“未整理”。 */
     badge: String? = null,
     onLongClick: (() -> Unit)? = null,
+    person: Person? = null,
+    order: List<String>? = null,
+    source: FileStat = file,
     onClick: () -> Unit,
 ) {
+    val win = LocalPikoPlatform.current.windowsInput
+    val tools = LocalMovieActions.current.takeIf { person == null }
+    var hover by remember(file.id) { mutableStateOf(false) }
+    var menu by remember(file.id) { mutableStateOf(false) }
     val preferences = LocalPikoServices.current.preferences
     val blurred by preferences.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = preferences.currentSnapshot.spoilerBlurEnabled)
     // 已显示的卡片不降级。滚动中新进入视口的卡片短暂等待，掠过即取消解码。
@@ -150,24 +178,56 @@ internal fun Poster(
     val visibleFile = remember(file, blurred, deferred) {
         if (blurred || deferred) file.copy(thumbnailLink = "", hash = "") else file
     }
+    val interaction = if (win) modifier.onPointerHover { hover = it }.selectWithMouse(source, tools, order) else modifier
     PosterCard(
         file = visibleFile,
-        isSelectionMode = selected != null,
-        isSelected = selected == true,
+        isSelectionMode = selected != null || tools?.selection?.isNotEmpty() == true,
+        isSelected = selected == true || tools?.selection?.contains(file.id) == true,
         isSpoilerBlurred = blurred,
         isHighlighted = false,
         onClick = onClick,
         onLongClick = onLongClick,
-        onSelectToggle = { onClick() },
+        onSelectToggle = {
+            if (tools?.select == null) onClick() else {
+                val ids = selectMovies(tools.order, tools.selection, null, file.id, false)
+                tools.select.invoke(ids.takeIf { it.isNotEmpty() })
+            }
+        },
         onMoreClick = {},
         moreButton = false,
-        modifier = if (onLongClick != null && selected == null) {
-            modifier.onSecondaryPress(enabled = true) { onLongClick() }
-        } else modifier,
+        modifier = when {
+            tools != null -> interaction.onSecondaryPress(true) { menu = true }
+            onLongClick != null && selected == null -> interaction.onSecondaryPress(true) { onLongClick() }
+            else -> interaction
+        },
         watchProgress = progress?.takeIf { it > 0f },
-        coverOverlay = if (starred || badge != null) {
+        coverOverlay = if (starred || badge != null || hover || menu) {
             {
-                if (starred) {
+                if (tools != null && menu) MovieMenu(source, tools, onClick, onLongClick) { menu = false }
+                if (hover && person != null) {
+                    Text(person.name + "\n" + person.videoIds.size + " 部 · " + person.latest.take(10),
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = .74f)).padding(4.dp),
+                        color = Color.White, style = MaterialTheme.typography.labelSmall)
+                }
+                if (hover && tools != null) {
+                    IconButton(onClick, Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .5f), MaterialTheme.shapes.large)) {
+                        Text("▶", color = Color.White)
+                    }
+                    IconButton({ tools.data.toggleMovie(source.id) }, Modifier.align(Alignment.TopEnd)) {
+                        Text(if (source.id in tools.saved) "★" else "☆", color = Color.Yellow)
+                    }
+                    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = .75f)),
+                        horizontalArrangement = Arrangement.SpaceEvenly) {
+                        @Composable fun action(label: String, click: () -> Unit) {
+                            Text(label, Modifier.clickable(onClick = click).padding(vertical = 8.dp), color = Color.White,
+                                style = MaterialTheme.typography.labelSmall)
+                        }
+                        action("详情") { tools.details(source) }
+                        action("下载") { tools.download(listOf(source)) }
+                        action("⋯") { menu = true }
+                    }
+                }
+                if (starred && !(hover && tools != null)) {
                     Icon(
                         Icons.Filled.Star,
                         contentDescription = tr("已收藏", "Favourite", "お気に入り", "즐겨찾기", "已收藏"),

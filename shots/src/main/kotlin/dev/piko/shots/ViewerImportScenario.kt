@@ -30,7 +30,7 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
         val people = addFolder("按人物")
         val a = addFolder("Person A", parentId = people.id)
         val old = addFile("Old clip.mp4", 900_000_000L, parentId = a.id, modified = "2026-11-01T10:00:00.000+08:00")
-        addFile("Same.mp4", 800_000_000L, parentId = a.id, modified = "2026-11-02T10:00:00.000+08:00").hash = "S".repeat(40)
+        val second = addFile("Same.mp4", 800_000_000L, parentId = a.id, modified = "2026-11-02T10:00:00.000+08:00").apply { hash = "S".repeat(40) }
         val jav = addFolder("日本番号")
         codes = addFolder("QXZA", parentId = jav.id)
         addFile("QXZA-557.mp4", 2_000_000_000L, parentId = codes.id, modified = "2026-11-01T10:00:00.000+08:00").hash = "O".repeat(40)
@@ -47,7 +47,7 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
         addFile("Pack clip.mp4", 500_000_000L, parentId = pack.id, modified = yesterday.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX")))
         addFolder("封面", parentId = library.id)
         val text = """{"version":1,"updated":"20261201-100000","people":[{"id":"pa","name":"Person A","avatar":"","kinds":["person"],"latest":"2026-11-01","videos":["${old.id}"]}],"posters":{},"recent":[],"subtitled":[],"edits":[]}"""
-        val fixture = if (unifiedPreview) text.dropLast(1) + ""","files":{"${old.id}":["Old clip.mp4",900000000,"2026-11-01",""]}}""" else text
+        val fixture = if (unifiedPreview) text.dropLast(1) + ""","files":{"${old.id}":["Old clip.mp4",900000000,"2026-11-01",""],"${second.id}":["Same.mp4",800000000,"2026-10-31",""]}}""" else text
         addBlob("people-20261201-100000.json", fixture.encodeToByteArray(), parentId = library.id)
         addBlob("规则-20261201-100000.json", VIEWER_RULES.encodeToByteArray(), parentId = library.id)
     }
@@ -93,11 +93,54 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
                             scene.save(File(preview, "$width-$name.png"))
                         }
                         capture("home", "续播")
+                        if (width >= 600 && env.platform.windowsInput) {
+                            check(scene.pumpUntil { scene.hasText("Ⅱ  1/3") }) { scene.texts() }
+                            val bounds = scene.nodeBounds("Ⅱ  1/3")
+                            val point = bounds.center + androidx.compose.ui.geometry.Offset(-180f, 120f)
+                            scene.moveTo(point)
+                            val before = scene.nodeBounds("Ⅱ  1/3").top
+                            scene.wheel(point, 1f)
+                            check(scene.hasText("Ⅱ  2/3")) { scene.texts() }
+                            check(scene.nodeBounds("Ⅱ  2/3").top == before)
+                            scene.wheel(point, 1f)
+                            check(scene.hasText("Ⅱ  3/3")) { scene.texts() }
+                            scene.wheel(point, 1f)
+                            check(scene.hasText("Ⅱ  1/3")) { scene.texts() }
+                            val end = point + androidx.compose.ui.geometry.Offset(100f, 0f)
+                            scene.key("Right")
+                            check(scene.hasText("Ⅱ  2/3")) { "Focused carousel: ${scene.texts()}" }
+                            scene.key("Left")
+                            check(scene.hasText("Ⅱ  1/3"))
+                            scene.drag(point, end)
+                            scene.release(end)
+                            check(scene.pumpUntil { scene.hasText("Ⅱ  3/3") }) { scene.texts() }
+                            scene.pump(400)
+                            scene.semanticsClick("○")
+                            check(scene.pumpUntil { scene.hasText("Ⅱ  1/3") }) { scene.texts() }
+                            scene.pump(5300)
+                            check(scene.hasText("Ⅱ  1/3")) { "Hover pause: ${scene.texts()}" }
+                            scene.moveTo(androidx.compose.ui.geometry.Offset(100f, 55f))
+                            check(scene.pumpUntil(6500) { scene.hasText("Ⅱ  2/3") }) { "Resume: ${scene.texts()}" }
+                            scene.key("Ctrl+F")
+                            scene.type("old")
+                            check(scene.pumpUntil { data.libraryQuery.value == "old" }) { "Search: ${scene.texts()}" }
+                            scene.key("Home")
+                            scene.type("a")
+                            check(data.libraryQuery.value == "aold") { data.libraryQuery.value }
+                            scene.semanticsClick("清除")
+                        }
                         scene.click("人物")
                         capture("people", "Person A")
                         scene.click("片库")
                         capture("library", "全部影片")
                         capture("videos", "Old clip.mp4")
+                        if (width >= 600 && env.platform.windowsInput) {
+                            scene.selectMovie(scene.nodeBounds("Old clip.mp4").center, shift = false)
+                            check(scene.hasText("已选 1 部")) { scene.texts() }
+                            scene.selectMovie(scene.nodeBounds("Same.mp4").center, shift = true)
+                            check(scene.hasText("已选 2 部")) { scene.texts() }
+                            scene.semanticsClick("取消选择")
+                        }
                         scene.click("网盘管理")
                         capture("files", "按人物")
                         scene.click("任务")
@@ -107,6 +150,16 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
                         check(scene.hasText("导入视频"))
                         scene.click("我的")
                         capture("management", "片库管理")
+                        if (width >= 600 && env.platform.windowsInput) {
+                            scene.click("外观与交互")
+                            capture("carousel-settings", "鼠标悬停暂停")
+                            scene.semanticsClick("8 秒")
+                            check(scene.pumpUntil { data.settings.flow.value.details.carousel.seconds == 8 })
+                            scene.semanticsClick("5 秒")
+                            check(scene.pumpUntil { data.settings.flow.value.details.carousel.seconds == 5 })
+                            scene.semanticsClick("关闭")
+                            check(scene.pumpUntil { !scene.hasText("鼠标悬停暂停") })
+                        }
                         scene.click("索引管理")
                         capture("index", "人物索引")
                         scene.semanticsClick("关闭")
@@ -125,6 +178,10 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
                             capture("person", "改名、归类")
                             check(scene.hasText("Old clip.mp4")) { scene.texts() }
                             scene.click("Old clip.mp4", androidx.compose.ui.input.pointer.PointerButton.Secondary)
+                            if (env.platform.windowsInput) {
+                                check(scene.pumpUntil { scene.hasText("影片详情") && scene.hasText("更多操作") }) { scene.texts() }
+                                scene.semanticsClick("更多操作")
+                            }
                             capture("assignment", "归到另一个人")
                             check(!scene.hasText("移到待删除…")) { "只看模式不能移动原始文件" }
                         }

@@ -21,6 +21,10 @@ def check(archive, *, resigned=False):
         return info
 
     app, widget = read_info(APP), read_info(EXT)
+    modes = app.get("UIBackgroundModes", [])
+    require("audio" in modes, "Background audio disabled")
+    require("location" not in modes and not any(key.startswith("NSLocation") for key in app),
+            "Unexpected location capability")
     require(app.get("NSSupportsLiveActivities") is True, "Live Activities disabled in app")
     schemes = {s for entry in app["CFBundleURLTypes"] for s in entry.get("CFBundleURLSchemes", [])}
     require({"magnet", "ed2k", "piko-live"} <= schemes, "Missing URL scheme")

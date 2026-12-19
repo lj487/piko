@@ -33,7 +33,6 @@ import dev.piko.shared.media.player.isTextSubtitleName
 import dev.piko.shared.notice.PikoErrorMapper
 import dev.piko.shared.state.launchOnAccountLeave
 import dev.piko.shared.data.ThumbnailClarity
-import dev.piko.shared.viewer.ParkingLock
 import dev.piko.shared.viewer.QUALITIES
 import dev.piko.shared.viewer.ViewerMode
 import dev.piko.shared.media.player.PlayerGestureConfig
@@ -211,9 +210,9 @@ private class PlayerSession(
     private var activeSubtitleDelayMs = 0
     private var subtitleJob: Job? = null
 
-    // 车载与锁屏的“正在播放”、方向盘上一个下一个、投屏换地址
-    private var carDelegate: IosCarPlaybackDelegate? = null
-    private var carQueue: List<FileStat> = emptyList()
+    // 锁屏播放控制、播放队列与 AirPlay 路由
+    private var sessionDelegate: IosPlaybackSessionDelegate? = null
+    private var mediaQueue: List<FileStat> = emptyList()
     private var activePlaylist: List<FileStat> = emptyList()
     private var externalJob: Job? = null
     private var proxiedUrl: NSURL? = null
@@ -421,9 +420,9 @@ private class PlayerSession(
         subtitleJob = null
         externalJob?.cancel()
         externalJob = null
-        carDelegate?.detach()
-        carDelegate = null
-        carQueue = emptyList()
+        sessionDelegate?.detach()
+        sessionDelegate = null
+        mediaQueue = emptyList()
         activePlaylist = emptyList()
         proxiedUrl = null
         directUrl = null
@@ -749,7 +748,7 @@ private class PlayerSession(
                 val asset = if (straight != null) directAsset(straight, request.fileName) else AVURLAsset.URLAssetWithURL(url, options = null)
                 val item = AVPlayerItem.playerItemWithAsset(asset)
                 val avPlayer = AVPlayer.playerWithPlayerItem(item)
-                val car = IosCarPlaybackBridge.current()
+                val sessionBridge = IosPlaybackSessionBridge.current()
                 val reused = waiting?.takeIf { own }
                 waiting = null
                 val screen = if (own) reused?.own ?: IosPlayerBridge.current()?.make() else null
@@ -759,7 +758,7 @@ private class PlayerSession(
                 next.system?.let { vc ->
                     vc.player = avPlayer
                     vc.allowsPictureInPicturePlayback = true
-                    vc.updatesNowPlayingInfoCenter = car == null
+                    vc.updatesNowPlayingInfoCenter = sessionBridge == null
                 }
                 next.controller.modalPresentationStyle = UIModalPresentationFullScreen
                 showing = next
@@ -806,18 +805,18 @@ private class PlayerSession(
                 usingDirect = straight != null
                 startHintMs = resumeStartMs
                 activePlaylist = request.playlist
-                carQueue = request.playlist.filter { it.isPlayableVideo() }.takeIf { list -> list.any { it.id == request.fileId } }.orEmpty()
+                mediaQueue = request.playlist.filter { it.isPlayableVideo() }.takeIf { list -> list.any { it.id == request.fileId } }.orEmpty()
 
                 attachSessionObservers(next, item, ticket)
-                carDelegate = car
+                sessionDelegate = sessionBridge
                 if (screen != null) {
                     OwnPlayer.guard?.begin(aboutPlayback(request.fileName, straight != null))
                     screen.attach(avPlayer, OwnHost(next, screen, ticket, fastRate))
                 }
-                car?.attach(
-                    view = next.controller.view,
+                sessionBridge?.attach(
                     player = avPlayer,
-                    host = CarHost(next, ticket),
+                    systemPlayer = systemPlayer != null,
+                    host = PlaybackSessionHost(next, ticket),
                     title = request.fileName.substringBeforeLast('.').ifBlank { request.fileName },
                     artworkUrl = artworkUrl(request.fileId),
                 )
@@ -1085,9 +1084,9 @@ private class PlayerSession(
             try {
                 val siblings = services.driveRepository.siblingMedia(fileId)
                 if (showing === current && ticket == generation) {
-                    if (carQueue.isEmpty()) carQueue = siblings.videos
+                    if (mediaQueue.isEmpty()) mediaQueue = siblings.videos
                     current.own?.refresh()
-                    carDelegate?.queueChanged(artworkUrl(fileId))
+                    sessionDelegate?.queueChanged(artworkUrl(fileId))
                 }
                 val mine = siblings.subtitles
                     .filter { isTextSubtitleName(it.name) }
@@ -1520,8 +1519,8 @@ private class PlayerSession(
         playback = stream
         if (subtitleOverlay?.hasExternal == true) screen.disableCompatibilitySubtitles()
         screen.applyCompatibilitySubtitleDelay(activeSubtitleDelayMs)
-        carDelegate?.detach()
-        carDelegate = null
+        sessionDelegate?.detach()
+        sessionDelegate = null
         pendingInitialSeekMs = 0L
         screen.tell(tr("切换到兼容播放", "Using compatibility playback", "互換再生に切り替えます", "호환 재생으로 전환합니다", "切換到相容播放"))
 
@@ -1829,11 +1828,11 @@ private class PlayerSession(
 
     private fun originalName(): String = tr("原画", "Original", "オリジナル", "원본", "原畫")
 
-    // --- 车载：上一个下一个 ---
+    // --- 播放队列：上一个下一个 ---
 
     private fun adjacent(step: Int): FileStat? {
-        val index = carQueue.indexOfFirst { it.id == activeFileId }
-        return if (index < 0) null else carQueue.getOrNull(index + step)
+        val index = mediaQueue.indexOfFirst { it.id == activeFileId }
+        return if (index < 0) null else mediaQueue.getOrNull(index + step)
     }
 
     private fun playAdjacent(step: Int) {
@@ -1849,7 +1848,7 @@ private class PlayerSession(
     }
 
     private fun play(target: FileStat) {
-        val queue = activePlaylist.ifEmpty { carQueue }
+        val queue = activePlaylist.ifEmpty { mediaQueue }
         keepAwakeBriefly()
         open(VideoPlayerRequest(target.id, target.name, localPath = null, playlist = queue))
     }
@@ -1872,12 +1871,12 @@ private class PlayerSession(
     }
 
     private fun artworkUrl(fileId: String): String? =
-        (services.driveRepository.knownFile(fileId) ?: carQueue.firstOrNull { it.id == fileId })?.thumbnailLink?.takeIf { it.isNotBlank() }
+        (services.driveRepository.knownFile(fileId) ?: mediaQueue.firstOrNull { it.id == fileId })?.thumbnailLink?.takeIf { it.isNotBlank() }
             ?.let { resolveThumbnailModelForClarity(it, ThumbnailClarity.HIGH) as? String }
 
     // --- 投屏 ---
 
-    /** 平时走本机地址，电视和车取不到；投出去时换成网盘直链。转码流和它放不了的格式没有直链可换。 */
+    /** 平时走本机地址，接收端取不到；投出去时换成网盘直链。转码流和它放不了的格式没有直链可换。 */
     private fun airPlayUrl(info: PlayableMediaInfo): NSURL? {
         if (!info.isOrigin || !info.currentUrl.startsWith("https://")) return null
         if (info.name.substringAfterLast('.', "").lowercase() !in AIRPLAY_EXTENSIONS) return null
@@ -1897,7 +1896,7 @@ private class PlayerSession(
     }
 
     private suspend fun prepareAirPlaySource(current: Showing, ticket: Long): AirPlaySource? {
-        val network = carDelegate?.airPlayNetwork() ?: return null
+        val network = sessionDelegate?.airPlayNetwork() ?: return null
         val fileId = activeFileId.takeIf { it.isNotBlank() } ?: return null
         val name = playback?.info?.transcodeName
             ?: withTimeoutOrNull(QUALITY_TIMEOUT_MS) { knownQualities(fileId)?.firstOrNull()?.name }
@@ -1999,11 +1998,10 @@ private class PlayerSession(
         if (resume.position <= 0L) resumeAtRate(avPlayer, resume.playing, resume.rate)
     }
 
-    private inner class CarHost(
+    private inner class PlaybackSessionHost(
         private val mine: Showing,
         private val ticket: Long,
-    ) : IosCarPlaybackHost {
-        private val lock = ParkingLock()
+    ) : IosPlaybackSessionHost {
         private val current: Boolean get() = showing === mine && ticket == generation
 
         override val hasNext: Boolean get() = current && adjacent(1) != null
@@ -2016,20 +2014,6 @@ private class PlayerSession(
         override fun playPrevious() {
             if (current) playAdjacent(-1)
         }
-
-        override fun subtitleText(): String? = if (current) subtitleOverlay?.currentText else null
-
-        override fun location(now: Double, precise: Boolean, ageSeconds: Double, speed: Double, speedAccuracy: Double) {
-            lock.update(now, precise, ageSeconds, speed, speedAccuracy)
-        }
-
-        override fun shake(now: Double, amount: Double, allowed: Boolean) {
-            lock.shake(now, amount, allowed)
-        }
-
-        override fun parked(now: Double): Boolean = current && lock.isParked(now)
-
-        override fun secondsUntilParked(now: Double): Int = lock.secondsLeft(now) ?: -1
 
         override fun externalPlayback(active: Boolean) {
             if (current) onExternalPlayback(active, mine, ticket)
@@ -2071,17 +2055,17 @@ private class PlayerSession(
                     activeSessionClient === services.clientManager.currentClient.value &&
                     it.matches(Regex("[A-Za-z0-9_-]{1,128}"))
             }
-        override val queueCount: Int get() = if (current) carQueue.size else 0
-        override val queueIndex: Int get() = if (current) carQueue.indexOfFirst { it.id == activeFileId } else -1
-        override fun queueName(index: Int): String = carQueue.getOrNull(index)?.name?.let { it.substringBeforeLast('.').ifBlank { it } }.orEmpty()
-        override fun queuePicture(index: Int): String? = carQueue.getOrNull(index)?.let { artworkUrl(it.id) }
+        override val queueCount: Int get() = if (current) mediaQueue.size else 0
+        override val queueIndex: Int get() = if (current) mediaQueue.indexOfFirst { it.id == activeFileId } else -1
+        override fun queueName(index: Int): String = mediaQueue.getOrNull(index)?.name?.let { it.substringBeforeLast('.').ifBlank { it } }.orEmpty()
+        override fun queuePicture(index: Int): String? = mediaQueue.getOrNull(index)?.let { artworkUrl(it.id) }
 
         override fun playAt(index: Int) {
-            if (current && index != queueIndex) carQueue.getOrNull(index)?.let { play(it) }
+            if (current && index != queueIndex) mediaQueue.getOrNull(index)?.let { play(it) }
         }
 
         override fun dlnaSources(index: Int, reply: IosDlnaReply) {
-            val file = if (current) carQueue.getOrNull(index) else null
+            val file = if (current) mediaQueue.getOrNull(index) else null
             if (file == null) return reply.done(emptyList())
             val account = services.clientManager.currentClient.value ?: return reply.done(emptyList())
             scope.launch(Dispatchers.Main.immediate) {

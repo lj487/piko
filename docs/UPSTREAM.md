@@ -8,7 +8,6 @@
 - `viewer`：看片版。每次发布前在 `viewer-<版本>` 上做，测过、发布以后快进并回 `viewer`，再删掉 `viewer-<版本>`；发过的版本都有标签。
 - `viewer-selftest`：模拟器自测，由 `scripts/viewer/selftest_branch.py` 每次从当前提交重做，不并回。
 - `viewer-desktop-tv`：Windows 桌面版和安卓电视版，另外做，没有并回。
-- 车屏测试图案包只剩标签 `viewer-0.4.0-pattern`，不跟着更新。
 
 ## 挑提交的办法
 
@@ -27,10 +26,10 @@
 
 | 目录 | 内容 |
 |---|---|
-| `shared/.../viewer/` | 闸门、待删除、人物索引、观看记录、诊断、停车锁、手动改人物、目录、查重、海报（都有测试）；手机自己做的几样活在 `*Work.kt`，共用的在 `WorkContext.kt` |
+| `shared/.../viewer/` | 闸门、待删除、人物索引、观看记录、诊断、手动改人物、目录、查重、海报（都有测试）；手机自己做的几样活在 `*Work.kt`，共用的在 `WorkContext.kt` |
 | `shared/.../viewer/imports/` | 导入整理，照电脑的 `cloudimport.py` 搬的；对照答案由 pikpak-hub 的 `tools/phone_fixture.py` 生成 |
 | `ui/.../ui/viewer/` | 人物、人物页、最近、“我的”里的几行、改人物和导入的面板 |
-| `ui/src/iosMain/.../ios/Ios*.kt`、`SkiaPicture.kt`、`iosApp/Piko/*.swift` | 系统播放器、字幕叠层、车载、开屏锁、取画面找脸、打开磁力和种子 |
+| `ui/src/iosMain/.../ios/Ios*.kt`、`SkiaPicture.kt`、`iosApp/Piko/*.swift` | 系统播放器、字幕叠层、锁屏控制、开屏锁、取画面找脸、打开磁力和种子 |
 | `selftest/`、`scripts/viewer/` | 模拟器自测、发布前的检查（[RELEASING.md](RELEASING.md)） |
 | `shots/.../Viewer*Scenario.kt` | `:shots:run --args=verify-viewer-edit`、`verify-viewer-import`：用假网盘把界面点一遍 |
 

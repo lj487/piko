@@ -30,6 +30,21 @@ class LivePackageTests(unittest.TestCase):
         with zipfile.ZipFile(data) as archive:
             check(archive, resigned=resigned)
 
+    def test_background_audio_required(self):
+        self.info[APP]["UIBackgroundModes"].remove("audio")
+        with self.assertRaisesRegex(ValueError, "Background audio disabled"):
+            self.verify()
+
+    def test_no_location_capability(self):
+        for change in ({"UIBackgroundModes": ["audio", "location"]},
+                       {"NSLocationWhenInUseUsageDescription": "test"}):
+            with self.subTest(change=change):
+                previous = self.info[APP]
+                self.info[APP] = {**previous, **change}
+                with self.assertRaisesRegex(ValueError, "Unexpected location capability"):
+                    self.verify()
+                self.info[APP] = previous
+
     def test_original(self):
         self.verify()
 

@@ -80,9 +80,6 @@ internal class IosSubtitleOverlay(
     val hasExternal: Boolean get() = selected != null
     val selectedCues: SubtitleCueTrack? get() = selected?.cues
 
-    /** 现在画着的那句。 */
-    val currentText: String? get() = shownText
-
     val titles: List<String> get() = tracks.map { it.title }
 
     /** 没画为 -1。 */

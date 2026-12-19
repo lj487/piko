@@ -24,7 +24,7 @@ final class PikoAppDelegate: NSObject, UIApplicationDelegate {
         return true
     }
 
-    /// 手机上只有盖在最上面的播放器能转，别的页面竖着；界面里明确要横屏的（原版的横屏锁）照旧。平板、车屏照旧。
+    /// 手机上只有盖在最上面的播放器能转，别的页面竖着；界面里明确要横屏的（原版的横屏锁）照旧。平板照旧。
     /// 用户 2026-12-02 定的：主界面跟着转，关掉横着的播放器以后会留在横屏，弹出的面板也照横屏摆。
     static func allowed(in window: UIWindow?) -> UIInterfaceOrientationMask {
         guard UIDevice.current.userInterfaceIdiom == .phone, window?.windowScene?.session.role == .windowApplication else { return orientationMask }
@@ -77,7 +77,7 @@ struct PikoApp: App {
     @ObservedObject private var probe = LiveProbe.shared
 
     init() {
-        IosCarPlaybackBridge.shared.register(delegate: CarPlayback())
+        IosPlaybackSessionBridge.shared.register(delegate: PlaybackSessionBridge())
         IosPlayerBridge.shared.register(maker: PlayerMaker())
         if #available(iOS 17.0, *) { IosAssetBridge.shared.mimeKey = AVURLAssetOverrideMIMETypeKey }
         IosPrivacyLockBridge.shared.register(delegate: PrivacyLock.shared)

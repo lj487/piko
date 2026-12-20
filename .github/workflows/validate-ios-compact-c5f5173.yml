@@ -1,0 +1,12 @@
+name: Piko iOS Compact 2.0.5 Preview 3 validation
+on:
+  push:
+    branches: ['codex/publish-ios-compact-c5f5173']
+    paths: ['.github/workflows/validate-ios-compact-c5f5173.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    uses: ./.github/workflows/ios-native.yml
+    with:
+      sdk-main: false

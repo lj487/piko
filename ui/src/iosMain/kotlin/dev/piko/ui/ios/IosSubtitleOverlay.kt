@@ -63,6 +63,8 @@ internal class IosSubtitleOverlay(
     private val compatibilityPositionMs: () -> Long? = { null },
     /** 开始画外挂字幕时叫一次，让系统别再画内封的。 */
     private val onExternalShown: () -> Unit,
+    private val openSearch: () -> Unit,
+    private val manual: () -> Unit,
 ) {
     private class Track(val title: String, val cues: SubtitleCueTrack)
 
@@ -72,6 +74,18 @@ internal class IosSubtitleOverlay(
     private val tracks = ArrayList<Track>()
     private var selected: Track? = null
     private var chosen = false
+    private var online: Track? = null
+
+    fun showOnline(title: String, cues: SubtitleCueTrack) {
+        if (disposed) return
+        online?.let { tracks.remove(it) }
+        val track = Track(title, cues)
+        tracks += track
+        online = track
+        chosen = true
+        buttonSince = TimeSource.Monotonic.markNow()
+        select(track)
+    }
     private var shownText: String? = null
     private var buttonSince = TimeSource.Monotonic.markNow()
     private var timeObserver: Any? = null
@@ -108,6 +122,7 @@ internal class IosSubtitleOverlay(
             button.showsMenuAsPrimaryAction = true
             button.hidden = true
             panel.addSubview(button)
+            rebuildMenu()
         }
         timeObserver = player.addPeriodicTimeObserverForInterval(
             interval = CMTimeMakeWithSeconds(TICK_SECONDS, 600),
@@ -183,6 +198,7 @@ internal class IosSubtitleOverlay(
         label.removeFromSuperview()
         button.removeFromSuperview()
         tracks.clear()
+        online = null
         selected = null
     }
 
@@ -197,14 +213,17 @@ internal class IosSubtitleOverlay(
         val items = ArrayList<UIMenuElement>()
         for (track in tracks) {
             items += menuItem(track.title, track === selected) {
+                manual()
                 chosen = true
                 select(track)
             }
         }
         items += menuItem(tr("关闭字幕", "Off", "オフ", "끄기", "關閉字幕"), selected == null) {
+            manual()
             chosen = true
             select(null)
         }
+        items += menuItem("在线字幕", false, openSearch)
         button.menu = UIMenu.menuWithTitle("", children = items)
     }
 
@@ -250,7 +269,7 @@ internal class IosSubtitleOverlay(
         val panel = surface.buttonPanel ?: return
         val paused = player.rate == 0f
         val recent = buttonSince.elapsedNow().inWholeMilliseconds < BUTTON_VISIBLE_MS
-        val visible = tracks.isNotEmpty() && (paused || recent)
+        val visible = paused || recent
         if (button.hidden == visible) button.hidden = !visible
         if (!visible) return
         val (width, height) = panel.bounds.useContents { size.width to size.height }

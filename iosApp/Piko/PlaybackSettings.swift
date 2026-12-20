@@ -46,6 +46,7 @@ struct PlaybackOptions: View {
         .onChange(of: mode) { _ in PlayerScreen.current?.preferencesChanged(resetChoice: true) }
         .onChange(of: reveal) { _ in PlayerScreen.current?.preferencesChanged() }
         .onChange(of: seconds) { _ in PlayerScreen.current?.preferencesChanged() }
+        OnlineSubtitleOptions()
     }
 }
 

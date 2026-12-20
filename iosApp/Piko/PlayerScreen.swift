@@ -7,6 +7,10 @@ import UIKit
 /// 做自绘的播放界面，在 `PikoApp.swift` 里注册。
 final class PlayerMaker: NSObject, IosPlayerMaker {
     func make() -> any IosPlayerScreen { PlayerScreen() }
+    func showOnlineSubtitles(controller: UIViewController, subtitles: any IosOnlineSubtitles) {
+        guard controller.presentedViewController == nil else { return }
+        controller.present(UIHostingController(rootView: OnlineSubtitleSheet(model: subtitles)), animated: true)
+    }
 }
 
 /// 自绘的播放界面：AVPlayerLayer 放画面，按钮、进度条、面板都用 UIKit 画，播放时不经过 Compose。
@@ -444,6 +448,14 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
     func clearPlaybackFailure() {
         stuck = false
         showState()
+    }
+
+    var compatibilitySubtitleKind: Int32 {
+        guard let tracks = compatibility?.subtitleTracks, !tracks.isEmpty else { return 0 }
+        return tracks.contains { track in
+            track.title.range(of: #"中文|简体|繁体|簡體|繁體|chinese|\b(zh|zho|chi|chs|cht)\b"#,
+                              options: [.regularExpression, .caseInsensitive]) != nil
+        } ? 2 : 1
     }
 
     func disableCompatibilitySubtitles() { compatibility?.selectSubtitleTrack(-1) }
@@ -1538,6 +1550,13 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         return item.asset.mediaSelectionGroup(forMediaCharacteristic: characteristic)
     }
 
+    private func onlineSubtitleAction() -> UIAction {
+        UIAction(title: "在线字幕", image: UIImage(systemName: "magnifyingglass")) { [weak self] _ in
+            guard let self, let model = self.host?.onlineSubtitles else { return }
+            PlayerMaker().showOnlineSubtitles(controller: self, subtitles: model)
+        }
+    }
+
     private func subtitleMenu() -> [UIMenuElement] {
         if let compatibility { return compatibilitySubtitleMenu(compatibility) }
         guard let host, let item = player?.currentItem else { return [] }
@@ -1560,6 +1579,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 if let inner { item.select(option, in: inner) }
             })
         }
+        lines.append(onlineSubtitleAction())
         var menu: [UIMenuElement] = [UIMenu(title: "字幕", options: .displayInline, children: lines)]
         if let voices = group(.audible), voices.options.count > 1 {
             let chosen = item.currentMediaSelection.selectedMediaOption(in: voices)
@@ -1595,6 +1615,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
                 engine.selectSubtitleTrack(track.id)
             })
         }
+        rows.append(onlineSubtitleAction())
         rows.append(UIAction(title: "字幕样式与时间偏移", image: UIImage(systemName: "textformat.size")) { [weak self] _ in
             self?.openStyle()
         })

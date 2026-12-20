@@ -208,6 +208,8 @@ private class PlayerSession(
     private var triedPreferredCompatibility = false
     private var activeSubtitleDelayMs = 0
     private var subtitleJob: Job? = null
+    private var online: IosOnlineSubtitleCoordinator? = null
+    private var folderSubtitleKind = 0
 
     // 锁屏播放控制、播放队列与 AirPlay 路由
     private var sessionDelegate: IosPlaybackSessionDelegate? = null
@@ -402,6 +404,9 @@ private class PlayerSession(
         monitorJob = null
         subtitleJob?.cancel()
         subtitleJob = null
+        online?.dispose()
+        online = null
+        folderSubtitleKind = 0
         externalJob?.cancel()
         externalJob = null
         sessionDelegate?.detach()
@@ -804,7 +809,9 @@ private class PlayerSession(
                     title = request.fileName.substringBeforeLast('.').ifBlank { request.fileName },
                     artworkUrl = artworkUrl(request.fileId),
                 )
+                prepareSubtitles(next, request, ticket)
                 attachSubtitles(next, request.fileId, ticket)
+                online?.start(subtitleJob)
                 fun startNative() {
                     monitorJob = scope.launch { monitorPlaybackLoop(next, item, ticket, targetLog) }
                     if (!deferInitialSeek) {
@@ -1057,6 +1064,57 @@ private class PlayerSession(
      * 找同文件夹与“字幕”子文件夹里属于这个视频的字幕，中文在前，读出来画在叠层上。
      * 只按“视频名.”开头配，不跑整个文件夹的命名解析；哪一步出错都只是没有字幕，不影响播放。
      */
+    private fun prepareSubtitles(current: Showing, request: VideoPlayerRequest, ticket: Long) {
+        val surface = current.own?.let(::OwnSubtitleSurface) ?: SystemSubtitleSurface(current.system ?: return)
+        val overlay = IosSubtitleOverlay(
+            surface = surface,
+            player = current.player,
+            stylePrefs = services.preferences.currentSnapshot.subtitleStyle,
+            compatibilityPositionMs = {
+                current.own?.takeIf { it.compatibilityState != IosCompatibilityState.INACTIVE }?.positionMs
+            },
+            onExternalShown = {
+                current.own?.disableCompatibilitySubtitles()
+                if (airPlaySource == null) current.player.currentItem?.let(::hideEmbeddedSubtitle)
+            },
+            openSearch = {
+                if (stillShowing(current, ticket)) online?.let {
+                    IosPlayerBridge.current()?.showOnlineSubtitles(current.controller, it)
+                }
+            },
+            manual = { if (stillShowing(current, ticket)) online?.userChoice() },
+        )
+        subtitleOverlay = overlay
+        overlay.delayMs = activeSubtitleDelayMs
+        online = IosOnlineSubtitleCoordinator(
+            services, activeSessionClient, request.fileId, request.fileName, scope,
+            current = { stillShowing(current, ticket) },
+            duration = { current.own?.durationMs?.takeIf { it > 0L } ?: activeDurationMs },
+            available = { availableSubtitleKind(current) },
+            mount = { title, cues ->
+                overlay.showOnline(title, cues)
+                current.own?.refresh()
+            },
+            selected = { overlay.selectedCues },
+            tell = { current.own?.tell(it) },
+        )
+    }
+
+    private fun availableSubtitleKind(current: Showing): Int {
+        if (airPlaySource != null || checkingQuality) return -1
+        val screen = current.own
+        if (screen != null && screen.compatibilityState != IosCompatibilityState.INACTIVE) {
+            if (screen.compatibilityState !in setOf(IosCompatibilityState.PLAYING, IosCompatibilityState.PAUSED)) return -1
+            return maxOf(folderSubtitleKind, screen.compatibilitySubtitleKind)
+        }
+        val item = current.player.currentItem ?: return -1
+        if (item.status != AVPlayerItemStatusReadyToPlay) return -1
+        val options = item.asset.mediaSelectionGroupForMediaCharacteristic(AVMediaCharacteristicLegible)
+            ?.options?.filterIsInstance<AVMediaSelectionOption>().orEmpty()
+        if (options.any { isChineseSubtitle(it.extendedLanguageTag, it.displayName) }) return 2
+        return maxOf(folderSubtitleKind, if (options.isEmpty()) 0 else 1)
+    }
+
     private fun attachSubtitles(
         current: Showing,
         fileId: String,
@@ -1087,21 +1145,11 @@ private class PlayerSession(
                         prepared.stream.close()
                     } ?: continue
                     if (showing !== current || ticket != generation) return@launch
-                    val overlay = subtitleOverlay ?: IosSubtitleOverlay(
-                        surface = current.own?.let(::OwnSubtitleSurface) ?: SystemSubtitleSurface(current.system ?: return@launch),
-                        player = current.player,
-                        stylePrefs = services.preferences.currentSnapshot.subtitleStyle,
-                        compatibilityPositionMs = {
-                            current.own?.takeIf { it.compatibilityState != IosCompatibilityState.INACTIVE }?.positionMs
-                        },
-                        onExternalShown = {
-                            current.own?.disableCompatibilitySubtitles()
-                            if (subtitlesAutoSelected && airPlaySource == null) current.player.currentItem?.let(::hideEmbeddedSubtitle)
-                        },
-                    ).also {
-                        subtitleOverlay = it
-                        it.delayMs = activeSubtitleDelayMs
-                    }
+                    val hasChinese = isChineseSubtitle(label, null) ||
+                        isChineseSubtitle(dev.piko.shared.media.player.detectSubtitleLanguageFromText(
+                            cues.cues.take(60).joinToString("\n") { it.text }, null), null)
+                    folderSubtitleKind = maxOf(folderSubtitleKind, if (hasChinese) 2 else 1)
+                    val overlay = subtitleOverlay ?: return@launch
                     overlay.add(if (isChineseSubtitle(label, null)) tr("中文", "Chinese", "中国語", "중국어", "中文") + " · $label" else label.ifBlank { tr("字幕", "Subtitles", "字幕", "자막", "字幕") }, cues)
                     current.own?.refresh()
                 }
@@ -1254,7 +1302,7 @@ private class PlayerSession(
                             val option = group?.options?.filterIsInstance<AVMediaSelectionOption>()?.firstOrNull()
                             if (group != null && option != null) item.selectMediaOption(option, inMediaSelectionGroup = group)
                         } else if (subtitleOverlay?.hasExternal == true) hideEmbeddedSubtitle(item)
-                        else selectPreferredEmbeddedSubtitle(item)
+                        else if (online?.userSelected != true) selectPreferredEmbeddedSubtitle(item)
                     }
                     val deferredSeek = pendingInitialSeekMs
                     if (deferredSeek > 0L) {
@@ -2134,11 +2182,13 @@ private class PlayerSession(
 
         private val subtitles: IosSubtitleOverlay? get() = if (current) subtitleOverlay else null
         private val subtitleStyle get() = services.preferences.currentSnapshot.subtitleStyle
+        override val onlineSubtitles: IosOnlineSubtitles? get() = if (current) online else null
         override val subtitleCount: Int get() = subtitles?.titles?.size ?: 0
         override val subtitleIndex: Int get() = subtitles?.selectedIndex ?: -1
         override fun subtitleName(index: Int): String = subtitles?.titles?.getOrNull(index).orEmpty()
 
         override fun chooseSubtitle(index: Int) {
+            if (current) online?.userChoice()
             subtitles?.choose(index)
         }
 

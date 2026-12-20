@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ios-subtitles-${{ github.ref }}
+  group: ios-subtitles-release-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   subtitles:
@@ -27,9 +27,9 @@ jobs:
       sdk-main: false
   package:
     if: contains(github.event.head_commit.message, '[ipa]') || github.event_name == 'workflow_dispatch'
-    needs: [subtitles, simulator]
+    needs: [subtitles]
     uses: ./.github/workflows/ios-ipa.yml
     with:
       version: '2.0.5'
       version-code: '2000006'
-      artifact-name: piko-ios-online-subtitles-arm64
+      artifact-name: piko-ios-online-subtitles-arm64.ipa

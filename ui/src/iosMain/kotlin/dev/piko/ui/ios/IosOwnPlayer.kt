@@ -51,6 +51,7 @@ interface IosPlayerHost {
     fun playAt(index: Int)
     fun dlnaSources(index: Int, reply: IosDlnaReply)
 
+    val onlineSubtitles: IosOnlineSubtitles?
     val subtitleCount: Int
 
     /** 画着的是第几条外挂字幕；没有为 -1。 */
@@ -151,6 +152,8 @@ interface IosPlayerScreen {
     fun playLocalCompatibility(path: String, startMs: Long, playing: Boolean, rate: Float): Boolean
     fun playCloudCompatibility(proxyUrl: String, startMs: Long, playing: Boolean, rate: Float): Boolean
     fun cancelCompatibility()
+    /** Empty, non-Chinese or Chinese tracks, using the active VLC instance. */
+    val compatibilitySubtitleKind: Int
     fun disableCompatibilitySubtitles()
     fun applyCompatibilitySubtitleDelay(delayMs: Int)
     fun setNativeProbe(visible: Boolean)
@@ -214,6 +217,7 @@ interface IosPlayerScreen {
 /** 做一个自绘的播放界面，由 `PlayerScreen.swift` 实现。 */
 interface IosPlayerMaker {
     fun make(): IosPlayerScreen
+    fun showOnlineSubtitles(controller: UIViewController, subtitles: IosOnlineSubtitles)
 }
 
 /** 在 `PikoApp.swift` 启动时注册；没注册时只有系统播放器。 */

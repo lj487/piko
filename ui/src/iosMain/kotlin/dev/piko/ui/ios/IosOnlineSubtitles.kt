@@ -58,8 +58,8 @@ internal class IosOnlineSubtitleCoordinator(
     private val service = lazy {
         OnlineSubtitleService(transcode = ::iosSubtitleUtf8) { createIosAuxiliaryHttpClient() }
     }
-    private val initial = OnlineSubtitleMatch.keyword(name)
-    override val keyword = initial.keyword
+    private val suggestedQuery: ExtractedSubtitleKeyword = OnlineSubtitleMatch.keyword(name)
+    override val keyword: String get() = suggestedQuery.keyword
     override var statusText = ""
         private set
     private var rows: List<OnlineSubtitleCandidate> = emptyList()
@@ -145,7 +145,7 @@ internal class IosOnlineSubtitleCoordinator(
         }
         if (!valid() || ticket != revision || !flag("enabled")) return null
         val q = OnlineSubtitleQuery(name, terms.trim().take(160),
-            if (original) initial.extractedCode else OnlineSubtitleKeywordExtractor.extract(terms).extractedCode,
+            if (original) suggestedQuery.extractedCode else OnlineSubtitleKeywordExtractor.extract(terms).extractedCode,
             gcid = hash.takeIf { original }, durationMillis = duration())
         val update = withContext(Dispatchers.Default) {
             service.value.search(q, ticket, prefs).first { it.isComplete }

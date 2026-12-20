@@ -1,0 +1,35 @@
+name: iOS online subtitles
+on:
+  push:
+    branches: [codex/ios-online-subtitles]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-subtitles-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  subtitles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Subtitle tests
+        run: bash gradlew :shared:desktopTest --tests '*Subtitle*' --stacktrace
+  simulator:
+    if: contains(github.event.head_commit.message, '[ipa]') || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ios-native.yml
+    with:
+      sdk-main: false
+  package:
+    if: contains(github.event.head_commit.message, '[ipa]') || github.event_name == 'workflow_dispatch'
+    needs: [subtitles, simulator]
+    uses: ./.github/workflows/ios-ipa.yml
+    with:
+      version: '2.0.5'
+      version-code: '2000006'
+      artifact-name: piko-ios-online-subtitles-arm64

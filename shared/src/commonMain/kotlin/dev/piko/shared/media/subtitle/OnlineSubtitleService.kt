@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class OnlineSubtitleService(
     providers: List<OnlineSubtitleProvider>? = null,
+    private val transcode: (ByteArray, String?) -> ByteArray = { bytes, _ -> bytes },
     newHttpClient: () -> HttpClient,
 ) {
     private val transport = lazy(newHttpClient)
@@ -241,7 +242,7 @@ class OnlineSubtitleService(
             )
         }
 
-        val validated = OnlineSubtitleValidator.validateAndNormalize(rawBytes, candidate.title)
+        val validated = OnlineSubtitleValidator.validateAndNormalize(transcode(rawBytes, candidate.languageTag), candidate.title)
         if (validated is OnlineSubtitleDownloadResult.Success) {
             putCache(
                 cacheKey,
@@ -252,6 +253,11 @@ class OnlineSubtitleService(
             )
         }
         return validated
+    }
+
+    suspend fun clearCache() = cacheLock.withLock {
+        byteCache.clear()
+        totalCachedBytes = 0
     }
 
     private suspend fun putCache(key: String, entry: CachedSubtitleEntry) {

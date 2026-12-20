@@ -40,7 +40,7 @@ object OnlineSubtitleValidator {
 
         val sampleLower = text.take(2048).lowercase()
         val hasSubtitleStructure = hasSubtitleMarkers(text)
-        if (!hasSubtitleStructure && ("<!doctype html" in sampleLower || "<html" in sampleLower || "<head" in sampleLower || "<body" in sampleLower)) {
+        if (("<!doctype html" in sampleLower || "<html" in sampleLower || "<head" in sampleLower || "<body" in sampleLower)) {
             return OnlineSubtitleDownloadResult.RejectedBadSubtitle(
                 tr("返回内容为网页而非字幕，请尝试下一条", "Response is an HTML page instead of subtitles", "字幕ではなくHTMLページが返されました", "자막이 아닌 웹 페이지가 반환되었습니다", "傳回內容為網頁而非字幕，請嘗試下一條"),
             )

@@ -71,6 +71,7 @@ internal suspend fun fetchBoundedBytes(
     maxBytes: Int = MAX_ONLINE_SUBTITLE_BYTES,
     configure: HttpRequestBuilder.() -> Unit = {},
 ): Result<ByteArray> = runSuspendCatching {
+    require(url.startsWith("https://", ignoreCase = true)) { "HTTPS required" }
     val result = withTimeoutOrNull(timeoutMillis) {
         http.prepareGet(url, configure).execute { response ->
             if (!response.status.isSuccess()) {

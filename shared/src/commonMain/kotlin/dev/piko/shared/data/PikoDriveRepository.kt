@@ -4,6 +4,11 @@
 package dev.piko.shared.data
 
 import androidx.compose.runtime.Stable
+import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.ViewerWrites
+import dev.piko.shared.viewer.gcidOf
+import io.github.nihildigit.pikpak.getFile as fetchSubtitleVideo
+import io.github.nihildigit.pikpak.listFiles as listSubtitleFolder
 import dev.piko.data.auth.PikoUserPreferences
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.space.SpaceFolderSnapshot
@@ -440,6 +445,41 @@ open class PikoDriveRepository(
     override suspend fun isFreeAccount(): Boolean? = mutationExecutor.isFreeAccount()
     override suspend fun getTransferQuota(maxAge: Duration): Result<TransferQuota> = mutationExecutor.getTransferQuota(maxAge)
     override suspend fun originalImageUrl(fileId: String): String? = mutationExecutor.originalImageUrl(fileId)
+    /** Pin the upload to the original client. No delete, replacement, or view-only exemption. */
+    suspend fun saveOnlineSubtitle(
+        expected: io.github.nihildigit.pikpak.PikPakClient, videoId: String, language: String,
+        format: String, bytes: ByteArray, saveCopy: Boolean,
+    ): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        fun guard() {
+            check(clientManager.currentClient.value === expected && ViewerMode.gate?.writes == ViewerWrites.ALL)
+        }
+        guard()
+        require(videoId.isNotBlank() && !LocalLocation.isLocal(videoId))
+        require(bytes.size in 1..8_388_608 && format in setOf("srt", "ass", "ssa", "vtt"))
+        require(language in setOf("zh", "zh-Hant", "en", "ja", "ko", "und"))
+        val video = expected.fetchSubtitleVideo(videoId)
+        val parent = video.parentId
+        val stem = video.name.substringBeforeLast('.')
+        require(stem.isNotBlank() && '/' !in stem && '\\' !in stem)
+        val hash = gcidOf(bytes)
+        guard()
+        val files = expected.listSubtitleFolder(parent).filterNot { it.trashed }
+        val names = (1..99).map { n ->
+            if (n == 1) "$stem.$language.$format" else "$stem.$language.$n.$format"
+        }
+        val taken = files.associateBy { it.name.lowercase() }
+        names.firstOrNull { taken[it.lowercase()]?.hash?.equals(hash, ignoreCase = true) == true }
+            ?.let { return@withContext it }
+        val name = names.first { it.lowercase() !in taken }
+        if (!saveCopy && name != names.first()) return@withContext null
+        guard()
+        val id = mutationExecutor.uploadBytes(expected, parent, name, bytes)
+        guard()
+        val saved = expected.fetchSubtitleVideo(id)
+        check(saved.parentId == parent && saved.name == name && saved.hash.equals(hash, ignoreCase = true))
+        name
+    }
+
     override suspend fun uploadBytes(parentId: String, name: String, bytes: ByteArray): Result<String> = mutationExecutor.uploadBytes(parentId, name, bytes)
     override suspend fun readBytes(fileId: String): Result<ByteArray> = mutationExecutor.readBytes(fileId)
     override suspend fun folderNamed(parentId: String, name: String): Result<String> = mutationExecutor.folderNamed(parentId, name)

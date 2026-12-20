@@ -355,9 +355,7 @@ class InstantSheetState private constructor(
     val isBlank: Boolean
         get() = input.isBlank() && resolution == null && batch == null && !isResolving && !isSaving
 
-    val selectedItems: List<InstantFileItem> by derivedStateOf {
-        selectionState.selectedIndicesSorted().mapNotNull(items::getOrNull)
-    }
+    val selectedItems: List<InstantFileItem> get() = itemsToSave
 
     private var saveAttachedSubtitles by mutableStateOf(true)
     private var sourceSelectionEdited by mutableStateOf(false)
@@ -404,7 +402,7 @@ class InstantSheetState private constructor(
         if (isLazyShareMode) {
             !isSaving && shareTree?.hasSelection == true && target != null && saveBlockReason == null
         } else {
-            !isSaving && selectionState.isNotEmpty() && (!effectiveSaveAsReference || referenceItemsToSave.isNotEmpty()) && target != null && saveBlockReason == null &&
+            !isSaving && itemsToSave.isNotEmpty() && (!effectiveSaveAsReference || referenceItemsToSave.isNotEmpty()) && target != null && saveBlockReason == null &&
                 !(willCreateFolder && folderNameToSave.isBlank())
         }
     }
@@ -419,13 +417,13 @@ class InstantSheetState private constructor(
     val savePlan: SavePlan? by derivedStateOf {
         if (isLazyShareMode) {
             if (shareTree?.hasSelection == true) SavePlan(SaveRoute.INSTANT, fileCount = 1) else null
-        } else if (effectiveSaveAsReference && selectionState.isNotEmpty()) {
+        } else if (effectiveSaveAsReference && itemsToSave.isNotEmpty()) {
             SavePlan(SaveRoute.INSTANT, referenceItemsToSave.size, skippedCount = missingReferenceCount)
         } else if (findShareLink(input) != null && itemsToSave.isNotEmpty() && itemsToSave.all { it.file.gcid != null }) {
-            planSave(items, selectionState, selectedEntryCount, remainingBytes, shared.account.value.copy(free = true))
+            planSave(items, sourceSelection, selectedEntryCount, remainingBytes, shared.account.value.copy(free = true))
         } else {
             planSave(
-                items, selectionState, selectedEntryCount, remainingBytes, shared.account.value,
+                items, sourceSelection, selectedEntryCount, remainingBytes, shared.account.value,
                 catalogComplete = resolution?.resource?.truncated == false,
             )
         }
@@ -442,9 +440,9 @@ class InstantSheetState private constructor(
     val selectedEntryCount: Int by derivedStateOf {
         val currentTree = tree ?: return@derivedStateOf 0
         when {
-            selectionState.isAllSelected -> currentTree.rows.size
-            selectionState.isEmpty() -> 0
-            else -> currentTree.rows.count { it.index in selectionState }
+            sourceSelection.isAllSelected -> currentTree.rows.size
+            sourceSelection.isEmpty() -> 0
+            else -> currentTree.rows.count { it.index in sourceSelection }
         }
     }
     private val expandedGroups = mutableStateMapOf<String, Boolean>()
@@ -822,14 +820,15 @@ class InstantSheetState private constructor(
             return
         }
         val plan = savePlan ?: return
-        if (isSaving || plan.blocked) return
+        if (!canSaveSelection || plan.blocked) return
+        val createFolder = willCreateFolder
         val toSave = if (effectiveSaveAsReference) referenceItemsToSave else itemsToSave
         isSaving = true
         saveScope.launch {
             try {
                 val targetBread = target ?: resolveTarget()
                 when (plan.route) {
-                    SaveRoute.INSTANT -> if (willCreateFolder) {
+                    SaveRoute.INSTANT -> if (createFolder) {
                         saveIntoNewFolder(targetBread, toSave).onSuccess { _outcomes.emit(it) }
                     } else {
                         val ref = effectiveSaveAsReference
@@ -842,10 +841,12 @@ class InstantSheetState private constructor(
                     SaveRoute.OFFLINE_PACK -> {
                         val remaining = refreshRemainingBytes()
                         if (remaining != null && plan.packBytes > remaining) {
+                            errorMessage = tr("网盘空间不足，无法保存所选文件", "Not enough cloud storage", "空き容量不足です", "저장 공간이 부족합니다", "網盤空間不足")
                             PikoLog.i(TAG, "Skipped offline pack submission due to insufficient storage (neededBytes=${plan.packBytes}, remainingBytes=$remaining, target=${logFolder(targetBread.id)})")
                             return@launch
                         }
                         if (shared.account.value.offlineLeft == 0) {
+                            errorMessage = tr("今日离线次数已用完", "Daily cloud download limit reached", "本日の上限に達しました", "일일 한도에 도달했습니다", "今日離線次數已用完")
                             PikoLog.i(TAG, "Skipped offline pack submission: daily cloud download quota exhausted (target=${logFolder(targetBread.id)})")
                             return@launch
                         }
@@ -1112,6 +1113,7 @@ class InstantSheetState private constructor(
         if (instantRetry != null) { saveSelection(); return }
         if (isSaving || savePlan?.fallback == null) return
         val toSave = itemsToSave.filter { it.isInstantReady }
+        if (toSave.isEmpty()) return
         isSaving = true
         saveScope.launch {
             try {
@@ -1162,15 +1164,23 @@ class InstantSheetState private constructor(
             }
             val virtualContainerId = outcome.containerFolderId ?: target.id
             val folder = PikoPathBreadcrumb(virtualContainerId, name)
-            val ids = toSave.filter { it.file.gcid != null }.mapNotNull { outcome.confirmedByPath[it.file.path] }
+            val confirmed = outcome.confirmedByPath.filterValues { it.isNotBlank() }
+            val paths = toSave.map { it.file.path }
             val receipt = InstantSaveReceipt(
                 account = account,
                 targetId = target.id,
-                confirmed = outcome.confirmedByPath,
+                confirmed = confirmed,
+                failed = paths.toSet() - confirmed.keys,
                 folders = mapOf("" to virtualContainerId),
             )
             attemptId?.let { saveRecords.observeContainer(it, account, virtualContainerId) }
             attemptId?.let { saveRecords.finishAttempt(it, receipt) }
+            if (!receipt.covers(paths)) {
+                saveIssue = receipt
+                errorMessage = receipt.message
+                return Result.failure(InstantSaveIncomplete(receipt, IllegalStateException("Missing reference receipts")))
+            }
+            val ids = paths.map(confirmed::getValue)
             saveRecords.add(name, ids.size, toSave.sumOf { it.file.size }, target.name, locateId = virtualContainerId,
                 id = attemptId, expectedAccount = saveAccount)
             val ledgerSource = normalizedMagnet ?: findShareLink(input)
@@ -1247,7 +1257,20 @@ class InstantSheetState private constructor(
         }
     }
 
-    internal suspend fun submitForBatch(target: PikoPathBreadcrumb): Result<List<String>?> {
+    // 批量提交会先刷新配额，再分批并发执行。各行必须使用点确认时的文件和路线。
+    internal data class BatchSelection(
+        val plan: SavePlan?,
+        val files: List<InstantFileItem>,
+        val createFolder: Boolean,
+    )
+
+    internal fun batchSelection() = BatchSelection(
+        savePlan, if (effectiveSaveAsReference) referenceItemsToSave else itemsToSave, willCreateFolder,
+    )
+
+    internal suspend fun submitForBatch(
+        target: PikoPathBreadcrumb, selection: BatchSelection = batchSelection(),
+    ): Result<List<String>?> {
         val browser = shareTree
         if (browser != null && browser.isLazyMode) {
             isSaving = true
@@ -1264,8 +1287,7 @@ class InstantSheetState private constructor(
                 isSaving = false
             }
         }
-        val plan = savePlan
-        val toSave = if (effectiveSaveAsReference) referenceItemsToSave else itemsToSave
+        val (plan, toSave, createFolder) = selection
         isSaving = true
         try {
             return when {
@@ -1283,7 +1305,7 @@ class InstantSheetState private constructor(
                     PikoLog.d(TAG, "Rejected batch row before submission: no files selected (target=${logFolder(target.id)})")
                     Result.failure(IllegalStateException(tr("未勾选文件", "No files selected", "ファイルが選択されていません", "선택한 파일이 없습니다", "未勾選檔案")))
                 }
-                plan.route == SaveRoute.INSTANT && willCreateFolder -> saveIntoNewFolder(target, toSave).map { it.createdIds }
+                plan.route == SaveRoute.INSTANT && createFolder -> saveIntoNewFolder(target, toSave).map { it.createdIds }
                 plan.route == SaveRoute.INSTANT -> saveInstantOrOffline(target, toSave)
                 else -> packSave(target, toSave).map { null }
             }
@@ -1463,6 +1485,10 @@ class InstantSheetState private constructor(
 
     private fun startInstantAttempt(target: PikoPathBreadcrumb, files: List<InstantFileItem>, title: String,
         containerName: String? = savedContainer?.name, names: Map<String, String> = emptyMap(), keepStructure: Boolean = false): Boolean {
+        if (files.isEmpty() || files.any { it.file.gcid.isNullOrBlank() }) {
+            errorMessage = tr("没有可保存的文件，请检查选择", "Check your file selection", "選択内容を確認してください", "선택한 파일을 확인하세요", "沒有可儲存的檔案，請檢查選擇")
+            return false
+        }
         if (!canReceiveAt(target)) return false
         val account = saveAccount?.takeIf { it == driveRepo.currentAccount } ?: return false
         if (saveRecords.pendingConflict(account, saveParent?.id ?: target.id, files.map { it.file }, excluding = instantAttemptId,
@@ -1520,11 +1546,11 @@ class InstantSheetState private constructor(
         if (!effectiveSaveAsReference) submitted.filter { it.file.path in execution.confirmedPaths }
             .forEach { item -> item.file.gcid?.let(previewedIds::remove) }
         instantAttemptId?.let { saveRecords.finishAttempt(it, receipt) }
-        val complete = receipt.confirmed.keys.containsAll(plan.files.filter { it.file.gcid != null }.map { it.file.path })
+        val complete = result.isSuccess && receipt.covers(plan.files.map { it.file.path })
         return if (complete) {
             saveIssue = null
             instantRetry = null
-            Result.success(plan.files.filter { it.file.gcid != null }.map { receipt.confirmed.getValue(it.file.path) })
+            Result.success(plan.files.map { receipt.confirmed.getValue(it.file.path) })
         } else {
             saveIssue = receipt
             val missing = result.exceptionOrNull() is InstantContentUnavailableException && plan.files.size == 1

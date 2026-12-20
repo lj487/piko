@@ -29,8 +29,7 @@ data class InstantSaveAttempt(
 ) {
     val isRunning: Boolean get() = finishedAtMs == null
     val isComplete: Boolean get() = !isRunning && errorMessage == null && receipt?.let {
-        it.failed.isEmpty() && it.notAttempted.isEmpty() &&
-            it.confirmed.keys.containsAll(files.filter { file -> file.gcid != null }.map { file -> file.path })
+        it.covers(files.map { file -> file.path })
     } == true
     val locateId: String? get() = locateOverrideId?.takeIf { it.isNotEmpty() }
         ?: receipt?.folders?.get("")?.takeIf { it.isNotEmpty() }

@@ -251,6 +251,85 @@ class InstantFlowSmokeTest {
         assertNull(server.node(first))
     }
 
+    @Test
+    fun pickedTorrentSavesOnlyTheConfirmedFile() = smoke { scope ->
+        val file = java.nio.file.Files.createTempFile("picked", ".torrent").toFile().apply { deleteOnExit() }
+        file.writeText("d4:infod6:lengthi1e4:name5:a.mp412:piece lengthi16384e6:pieces20:${"a".repeat(20)}ee")
+        val link = dev.piko.shared.viewer.imports.readPickedLinks(listOf(file.path)).links.single()
+        val server = FakePikPakServer()
+        server.indexMagnet(assertNotNull(InstantSheetState.normalizeMagnet(link)), resourceListBody("Show", season))
+        val state = Rig(server, MemoryPreferences(), scope).sheet(scope, link)
+        awaitUntil("种子清单已解析") { state.resolution != null && state.target != null && state.remainingBytes != null }
+        state.setSourceSelected(state.items.indices.toSet(), false)
+        assertTrue(!state.canSaveSelection && state.savePlan == null)
+        state.saveSelection()
+        assertEquals(0, server.instantCreates.get())
+        assertTrue(server.tasksSnapshot().isEmpty())
+        val selected = state.items.indexOfFirst { it.file.name == "E02.mkv" }
+        state.setSourceSelected(setOf(selected), true)
+        assertEquals(1, state.primaryAction?.fileCount)
+        val result = scope.async(start = CoroutineStart.UNDISPATCHED) { state.outcomes.first() }
+        state.performPrimaryAction()
+        val saved = assertIs<InstantSaveOutcome.InstantSaved>(result.await())
+        assertEquals(listOf("E02.mkv"), server.tree(saved.target.id))
+        assertEquals(server.children(saved.target.id).single().id, saved.createdIds.single())
+    }
+
+    @Test
+    fun effectiveSelectionMatchesPlanAndSavedFiles() = smoke { scope ->
+        val server = FakePikPakServer()
+        server.indexMagnet(magnet, resourceListBody("Show", listOf(
+            Triple("E01.mkv", 100L, "VIDEO"), Triple("E01.zh.ass", 10L, "SUBTITLE"),
+        )))
+        val state = Rig(server, MemoryPreferences(), scope).sheet(scope, magnet)
+        awaitUntil("默认不保存附带字幕") { state.resolution != null && state.target != null && state.projectedSaveFiles.size == 1 }
+        assertEquals(1, state.savePlan?.fileCount)
+        assertEquals(1, state.primaryAction?.fileCount)
+        val outcome = scope.async(start = CoroutineStart.UNDISPATCHED) { state.outcomes.first() }
+        state.saveSelection()
+        val saved = assertIs<InstantSaveOutcome.InstantSaved>(outcome.await())
+        assertEquals(1, saved.itemCount)
+        assertEquals(listOf("E01.mkv"), server.tree(saved.target.id))
+    }
+
+    @Test
+    fun emptyInstantRequestCannotReportSuccess() = smoke { scope ->
+        val server = FakePikPakServer()
+        val rig = Rig(server, MemoryPreferences(), scope)
+        assertTrue(rig.instantRepo.instantSave(emptyList()).isFailure)
+        val missing = InstantFileItem(ResolvedFile("missing.mkv", 10L, null), false)
+        assertTrue(rig.instantRepo.instantSave(listOf(missing)).isFailure)
+        assertEquals(0, server.instantCreates.get())
+    }
+
+    @Test
+    fun missingChosenFilesDoNotCompleteAnOfflinePack() = smoke { scope ->
+        val server = FakePikPakServer()
+        server.indexMagnet(magnet, resourceListBody("Show", season))
+        val rig = Rig(server, MemoryPreferences(), scope)
+        scope.launch { rig.tracker.run("smoke@piko.dev") }
+        val state = rig.sheet(scope, magnet)
+        awaitUntil("解析完成") { state.resolution != null && state.target != null && state.remainingBytes != null }
+        val outcome = scope.async(start = CoroutineStart.UNDISPATCHED) { state.outcomes.first() }
+        state.saveSelection()
+        assertIs<InstantSaveOutcome.OfflineTaskCreated>(outcome.await())
+        server.completeTask(server.tasksSnapshot().single().id, "Show", listOf("E01.mkv", "info.nfo"))
+        awaitUntil("核对离线产出", timeoutMs = 15_000) {
+            rig.tracker.jobs.value.singleOrNull()?.stage in setOf(OfflinePackStage.DONE, OfflinePackStage.FAILED)
+        }
+        val job = rig.tracker.jobs.value.single()
+        assertEquals(OfflinePackStage.FAILED, job.stage)
+        assertTrue(job.cleanupFailed)
+        assertEquals(setOf("E01.mkv", "info.nfo"), server.tree(job.outputId).toSet())
+        server.addFile("E02.mkv", job.outputId, hash = "GCID02")
+        rig.tracker.retry(job.taskId).getOrThrow()
+        awaitUntil("缺失文件出现后重试，无需重新下载", timeoutMs = 15_000) {
+            rig.tracker.jobs.value.single().stage == OfflinePackStage.DONE
+        }
+        assertEquals(1, server.tasksSnapshot().size)
+        assertEquals(setOf("E01.mkv", "E02.mkv"), server.tree(job.outputId).toSet())
+    }
+
     private val magnet = "magnet:?xt=urn:btih:" + "a".repeat(40)
     private val season = listOf(
         Triple("E01.mkv", 700L shl 20, "GCID01"),
@@ -473,7 +552,9 @@ class InstantFlowSmokeTest {
         val task = server.tasksSnapshot().single()
         server.completeTask(task.id, "[site.net] ABC-123 某片名", files.map { it.first.substringAfter('/') })
         awaitUntil("清理与改名完成", timeoutMs = 15_000) { rig.tracker.jobs.value.singleOrNull()?.stage == OfflinePackStage.DONE }
-        assertEquals("ABC-123 某片名", server.node(rig.tracker.jobs.value.single().outputId)?.name)
+        val output = rig.tracker.jobs.value.single().outputId
+        assertEquals("ABC-123 某片名", server.node(output)?.name)
+        assertEquals(setOf("abc00123hhb1.mp4", "abc00123hhb2.mp4"), server.tree(output).toSet())
     }
 
     @Test

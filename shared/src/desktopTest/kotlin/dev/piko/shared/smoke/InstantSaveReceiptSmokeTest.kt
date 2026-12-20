@@ -76,6 +76,26 @@ class InstantSaveReceiptSmokeTest {
     }
 
     @Test
+    fun anUnverifiedFileIdNeverCountsAsASavedFile() = smoke { _ ->
+        val server = FakePikPakServer()
+        val http = server.httpClient()
+        http.plugin(HttpSend).intercept { request ->
+            if (request.method == HttpMethod.Get && "/drive/v1/files/" in request.url.encodedPath) {
+                throw IOException("file not yet readable")
+            }
+            execute(request)
+        }
+        val repo = InstantMagnetRepository(provider(server, http))
+        val files = listOf(item("verify.mkv"))
+        val missing = assertIs<InstantSaveIncomplete>(repo.instantSave(files).exceptionOrNull()).receipt
+        assertTrue(missing.confirmed.isEmpty())
+        assertEquals(setOf("verify.mkv"), missing.failed)
+        val retried = repo.instantSave(files, checkExistingInTarget = true).getOrThrow()
+        assertEquals(server.children("").single().id, retried.single())
+        assertEquals(1, server.instantCreates.get())
+    }
+
+    @Test
     fun `one definite refusal does not cancel successful sibling saves or discard their ids`() = smoke { _ ->
         val server = FakePikPakServer()
         val http = server.httpClient()

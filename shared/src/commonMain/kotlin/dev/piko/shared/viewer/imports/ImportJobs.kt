@@ -152,7 +152,11 @@ class ImportJobs(
         val folder = ImportFolders(drive).ensure(IMPORT_ROOT)
         val outcomes = links.map { link ->
             val made = try {
-                drive.add(link, folder)
+                drive.add(link, folder).also {
+                    if (it.taskId.isBlank() && it.fileId.isBlank()) {
+                        throw ImportProblem("网盘未返回任务或文件，请核对后重试")
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

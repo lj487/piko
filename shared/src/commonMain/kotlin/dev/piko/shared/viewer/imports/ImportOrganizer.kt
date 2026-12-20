@@ -96,6 +96,10 @@ class ImportOrganizer(
         val entry = entryOf(folders, job)
             ?: if (job.report.placed.isEmpty() && job.seen.isEmpty()) throw ImportProblem("在 $IMPORT_ROOT 里找不到下载好的内容，可能被移走了") else return
         val files = walk(folders, entry)
+        // 下载完成后目录内容可能仍在同步。空目录不能算作成功，也不能移入待删除。
+        if (files.isEmpty() && job.seen.isEmpty() && job.report.placed.isEmpty()) {
+            throw ImportProblem("暂未读取到下载文件，稍后重新核对")
+        }
         val persons = rules.personAliases(folders.subfolders(PERSON_ROOT))
         val studios = folders.subfolders(STUDIO_ROOT)
         val videos = files.filter { it.ext in VIDEO_EXT && rules.junkReason(it.item.name, it.item.size, it.folders) == null }

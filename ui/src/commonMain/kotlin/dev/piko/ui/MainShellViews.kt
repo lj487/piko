@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -234,7 +235,7 @@ internal fun MainHomeContent(
     var focusedTask by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf("") }
     val tabStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var fromProfile by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf(false) }
-    val mainContent: @Composable () -> Unit = {
+    val tabs: @Composable () -> Unit = {
         AnimatedContent(
             targetState = currentTab,
             transitionSpec = { motion.topLevel() },
@@ -369,6 +370,21 @@ internal fun MainHomeContent(
                 }
             }
             if (iosViewer != null) tabStates.SaveableStateProvider(tab.name, content) else content()
+        }
+    }
+
+    val mainContent: @Composable () -> Unit = {
+        // 文件工作区自带宿主，其他 iOS 页共享一个位于切换动画之外的宿主。
+        if (iosViewer == null || currentTab == MainTab.FILES) tabs() else {
+            val sheetVisible = remember { mutableStateOf(false) }
+            CompositionLocalProvider(LocalImportSheetVisible provides sheetVisible) {
+                Box(Modifier.fillMaxSize()) {
+                    tabs()
+                    if (!sheetVisible.value) androidx.compose.material3.SnackbarHost(
+                        LocalRootSnackbar.current, Modifier.align(Alignment.BottomCenter).imePadding(),
+                    )
+                }
+            }
         }
     }
 
@@ -946,3 +962,7 @@ private val LibraryEntries = listOf(
 )
 
 private fun LibraryEntry(library: DriveLibrary) = LibraryEntry({ library.title }, library.icon, library.selectedIcon, library = library)
+
+// 模态导入面板显示时将同一个提示队列移到面板内，避免被遮住或重复显示。
+internal val LocalImportSheetVisible =
+    androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.runtime.MutableState<Boolean>?> { null }

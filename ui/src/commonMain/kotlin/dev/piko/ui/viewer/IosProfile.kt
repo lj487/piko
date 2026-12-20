@@ -31,7 +31,6 @@ import dev.piko.shared.data.DriveLibrary
 import dev.piko.shared.viewer.*
 import dev.piko.shared.viewer.player.OwnPlayer
 import dev.piko.ui.LocalPikoServices
-import dev.piko.ui.LocalRootSnackbar
 import dev.piko.ui.adaptive.readableWidth
 import dev.piko.ui.components.*
 import dev.piko.ui.navigation.Screen
@@ -85,7 +84,6 @@ internal fun IosProfile(
     ResumeViewer(data)
     val account = rememberAccountSummary()
     val platform = LocalPikoPlatform.current
-    val messages = LocalRootSnackbar.current
     val states = rememberSaveableStateHolder()
     var path by rememberSaveable(account.saved?.account) { mutableStateOf(Home.name) }
     val page = ProfilePage.valueOf(path.substringAfterLast('/'))
@@ -124,7 +122,6 @@ internal fun IosProfile(
                 }
             }
         }),
-        snackbarHost = { SnackbarHost(messages) },
         topBar = {
             IosHeader(page.title, back = if (page == Home) null else back) {
                 if (page == Home) IconButton(onClick = { go(Search) },

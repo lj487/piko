@@ -162,7 +162,7 @@ internal fun MainOutcomeEffects(
                     is InstantSaveOutcome.OfflineTaskCreated -> tr("已提交云端保存", "Cloud save submitted", "クラウドへの保存を送信しました", "클라우드 저장 제출 완료", "已提交雲端儲存")
                 }
                 rootSnackbar.currentSnackbarData?.dismiss()
-                val result = rootSnackbar.showSnackbar(message, actionLabel = tr("查看", "View", "表示", "보기", "檢視"), withDismissAction = true)
+                val result = rootSnackbar.showSnackbar(message, duration = androidx.compose.material3.SnackbarDuration.Short, actionLabel = tr("查看", "View", "表示", "보기", "檢視"), withDismissAction = true)
                 if (session.pendingCompletions.value.none { it.id == completion.id }) return@collect
                 session.acknowledgeCompletion(completion.id)
                 if (result == SnackbarResult.ActionPerformed) {
@@ -182,6 +182,23 @@ internal fun MainOutcomeEffects(
         ).collect { (owner, message) ->
             lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
             if (owner == services.driveRepository.currentAccount) rootSnackbar.showSnackbar(message, withDismissAction = true)
+        }
+    }
+
+    if (clipboardPlatform.usesIosProfile) LaunchedEffect(services.offlinePacks, lifecycle, account) {
+        services.offlinePacks.outcomes.collect { job ->
+            if (job.account != account) return@collect
+            lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+            if (job.account != services.driveRepository.currentAccount) return@collect
+            val count = job.keep.size
+            val message = if (job.stage == dev.piko.shared.data.OfflinePackStage.DONE) {
+                tr("已保存 $count 个文件", "Saved $count files", "$count 件を保存しました", "파일 $count 개 저장됨", "已儲存 $count 個檔案")
+            } else job.message
+            val answer = rootSnackbar.showSnackbar(
+                message, actionLabel = tr("查看任务", "View tasks", "タスクを表示", "작업 보기", "檢視任務"),
+                duration = androidx.compose.material3.SnackbarDuration.Long, withDismissAction = true,
+            )
+            if (answer == SnackbarResult.ActionPerformed && job.account == services.driveRepository.currentAccount) latestOpenTransfers()
         }
     }
 

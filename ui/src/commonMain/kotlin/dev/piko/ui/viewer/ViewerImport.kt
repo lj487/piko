@@ -2,6 +2,7 @@ package dev.piko.ui.viewer
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,7 +86,22 @@ internal fun WorkHost(
     val wrong by ViewerInbox.problem.collectAsStateWithLifecycle()
     val choices by settings.flow.collectAsStateWithLifecycle()
     val workspaceClipboard by services.preferences.autoDetectClipboardLinksFlow.collectAsStateWithLifecycle(initialValue = false)
-    val canImport = !dev.piko.ui.theme.LocalAppearance.current.iosUnified || choices.writes != ViewerWrites.VIEW
+    val ios = dev.piko.ui.theme.LocalAppearance.current.iosUnified
+    val canImport = !ios || choices.writes != ViewerWrites.VIEW
+    // 仅通知前台会话中看到的状态变化，避免重开应用时重复提示历史记录。
+    if (ios) LaunchedEffect(work, account) {
+        var previous = work.imports.flow.value.associate { it.id to it.state }
+        work.imports.flow.collect { current ->
+            val finished = current.filter { job ->
+                job.id in previous && previous[job.id] != job.state &&
+                    (job.state == JobState.DONE || job.state == JobState.FAILED)
+            }
+            previous = current.associate { it.id to it.state }
+            if (finished.isNotEmpty() && services.clientManager.currentClient.value?.account == account) {
+                services.postAppNotice(finished.joinToString("\n", limit = 3) { it.status })
+            }
+        }
+    }
     val detectImports = choices.clipboard && canImport
     val detectShares = workspaceClipboard && choices.writes == ViewerWrites.ALL
     val isVideoPlaying by rememberUpdatedState(videoPlaying)
@@ -263,10 +280,18 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
     val links = remember(text) { findImportLinks(text) }
     val title = tr("导入视频", "Import videos", "動画を取り込む", "영상 가져오기", "匯入影片")
     LaunchedEffect(work) { work.detached { work.imports.tick() } }
+    val sheetVisible = dev.piko.ui.LocalImportSheetVisible.current
     PikoSheet(onDismissRequest = onDismiss, sideSheetTitle = title, maxHeightFraction = 0.9f) {
         val sheet = this
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!sheet.isSideSheet) Text(title, style = MaterialTheme.typography.titleMedium)
+            if (!sheet.isSideSheet) Row(
+                Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (sheetVisible != null) TextButton(onClick = onDismiss) {
+                    Text(tr("关闭", "Close", "閉じる", "닫기", "關閉"))
+                }
+            }
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
@@ -313,8 +338,19 @@ internal fun ImportPanel(work: ViewerWork, onDismiss: () -> Unit) {
             }
             Note(tr("可以粘贴多条链接，也可以选择 .torrent 或含链接的 .txt 文件。", "Paste multiple links, or choose .torrent or .txt files containing links.", "複数のリンクを貼り付けるか、.torrent やリンク入りの .txt を選べます。", "여러 링크를 붙여넣거나 .torrent 또는 링크가 담긴 .txt를 선택하세요.", "可以貼上多條連結，也可以選擇 .torrent 或含連結的 .txt 檔案。"))
         }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
-            items(jobs, key = { it.id }) { job -> JobRow(job) { opened = job.id } }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                items(jobs, key = { it.id }) { job -> JobRow(job) { opened = job.id } }
+            }
+            if (sheetVisible != null) {
+                DisposableEffect(sheetVisible) {
+                    sheetVisible.value = true
+                    onDispose { sheetVisible.value = false }
+                }
+                androidx.compose.material3.SnackbarHost(
+                    dev.piko.ui.LocalRootSnackbar.current, Modifier.align(androidx.compose.ui.Alignment.BottomCenter),
+                )
+            }
         }
     }
     jobs.firstOrNull { it.id == opened }?.let { job ->
@@ -363,7 +399,8 @@ private val ImportJob.status: String
     }
 
 private fun ImportJob.summary(): String = listOfNotNull(
-    tr("放好 ${report.placed.size}", "${report.placed.size} placed", "${report.placed.size} 件配置", "${report.placed.size}개 배치", "放好 ${report.placed.size}"),
+    if (report.placed.isEmpty()) tr("片库未新增文件", "No files added to library", "ライブラリへの追加はありません", "라이브러리에 추가된 파일이 없습니다", "片庫未新增檔案")
+    else tr("已整理 ${report.placed.size} 个", "${report.placed.size} placed", "${report.placed.size} 件配置", "${report.placed.size}개 배치", "放好 ${report.placed.size}"),
     report.replaced.size.takeIf { it > 0 }?.let { tr("换掉 $it", "$it replaced", "$it 件置換", "$it 교체", "換掉 $it") },
     report.dups.size.takeIf { it > 0 }?.let { tr("完全重复 $it", "$it exact duplicates", "完全重複 $it", "완전 중복 $it", "完全重複 $it") },
     report.kept.size.takeIf { it > 0 }?.let { tr("保留旧版 $it", "$it existing versions kept", "既存版保持 $it", "기존 버전 유지 $it", "保留舊版 $it") },
@@ -378,7 +415,7 @@ private fun JobRow(job: ImportJob, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val icon = when (job.state) {
-            JobState.DONE -> Icons.Outlined.CheckCircle
+            JobState.DONE -> if (job.report.placed.isEmpty()) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle
             JobState.FAILED -> Icons.Outlined.ErrorOutline
             JobState.ASKING -> Icons.AutoMirrored.Outlined.HelpOutline
             else -> Icons.Outlined.CloudDownload
@@ -401,7 +438,9 @@ private fun JobDialog(job: ImportJob, onDismiss: () -> Unit, onRetry: () -> Unit
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(job.title, style = MaterialTheme.typography.bodySmall)
                 val r = job.report
-                Text(job.summary(), style = MaterialTheme.typography.titleSmall)
+                if (job.state != JobState.DONE && job.report.placed.isNotEmpty()) {
+                    Text(job.summary(), style = MaterialTheme.typography.titleSmall)
+                }
                 if (job.state == JobState.ORGANIZING || job.state == JobState.ASKING) {
                     Note(tr("待执行步骤 ${job.pending.size}，已记录的步骤可在重启后续做。", "${job.pending.size} pending steps; recorded steps can resume after restart.", "未実行 ${job.pending.size} 件。再起動後に再開できます。", "대기 단계 ${job.pending.size}개. 재시작 후 이어서 진행합니다.", "待執行步驟 ${job.pending.size}，已記錄的步驟可在重啟後續做。"))
                 }

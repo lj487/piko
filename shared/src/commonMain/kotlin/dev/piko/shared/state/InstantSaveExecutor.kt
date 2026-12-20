@@ -343,14 +343,16 @@ internal class InstantSaveExecutor(
             )
         }
         val attempted = submitted.mapTo(HashSet()) { it.file.path }
-        val confirmed = plan.receipt.confirmed + current.confirmed
+        val confirmed = (plan.receipt.confirmed + current.confirmed).filterValues { it.isNotBlank() }
+        val expected = plan.files.map { it.file.path }
+        val unreported = expected - confirmed.keys - current.notAttempted - plan.receipt.notAttempted
         val receipt = current.copy(
             confirmed = confirmed,
-            failed = ((plan.receipt.failed - attempted) + current.failed) - confirmed.keys,
+            failed = ((plan.receipt.failed - attempted) + current.failed + unreported) - confirmed.keys,
             notAttempted = ((plan.receipt.notAttempted - attempted) + current.notAttempted) - confirmed.keys,
             folders = plan.receipt.folders + current.folders,
         )
-        val allDone = receipt.failed.isEmpty() && receipt.notAttempted.isEmpty() && result.isSuccess
+        val allDone = result.isSuccess && receipt.covers(expected)
         val terminalStatus = when {
             allDone -> WorkJobStatus.COMPLETED
             stoppedByTransientOutage -> WorkJobStatus.IN_PROGRESS
@@ -368,7 +370,10 @@ internal class InstantSaveExecutor(
             driveRepo.sourceLedger.record(source, submitted.filter { it.file.path in current.confirmed }.map { it.file })
         }
 
-        return InstantExecutionResult(result, receipt, current.confirmed.keys)
+        val checked = if (result.isSuccess && !allDone) {
+            Result.failure(InstantSaveIncomplete(receipt, IllegalStateException("Missing file receipts")))
+        } else result
+        return InstantExecutionResult(checked, receipt, current.confirmed.keys)
     }
 
     private fun isTransientSaveFailure(error: Throwable): Boolean = when (error) {
@@ -472,6 +477,10 @@ object InstantSaveRecovery {
                         isSelected = true,
                     )
                 }
+                if (allItems.isEmpty() || allItems.any { !it.isInstantReady }) {
+                    journal.saveInstantSaveJob(payload, status = WorkJobStatus.FAILED)
+                    continue
+                }
                 val namesByPath = payload.names.mapNotNull { (idx, name) ->
                     itemByIndex[idx]?.path?.let { path -> path to name }
                 }.toMap()
@@ -498,7 +507,7 @@ object InstantSaveRecovery {
                     }
                 }
                 val confirmedByPath = mergedConfirmedByIndex.mapNotNull { (idx, fileId) ->
-                    itemByIndex[idx]?.path?.let { path -> path to fileId }
+                    itemByIndex[idx]?.path?.takeIf { fileId.isNotBlank() }?.let { path -> path to fileId }
                 }.toMap()
 
                 var resolvedContainerId = payload.containerFolderId?.takeIf { it.isNotBlank() }

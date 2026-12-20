@@ -12,8 +12,16 @@ data class InstantSaveReceipt(
     val notAttempted: Set<String> = emptySet(),
     val folders: Map<String, String> = emptyMap(),
 ) {
+    /** 空请求、缺少文件回执或空 ID 均不能证明保存成功。 */
+    internal fun covers(paths: List<String>): Boolean =
+        paths.isNotEmpty() && failed.isEmpty() && notAttempted.isEmpty() &&
+            paths.all { !confirmed[it].isNullOrBlank() }
+
     val message: String get() = buildList {
-        if (confirmed.isNotEmpty() || (failed.isEmpty() && notAttempted.isEmpty())) {
+        if (confirmed.isEmpty() && failed.isEmpty() && notAttempted.isEmpty()) {
+            add(tr("未确认保存任何文件", "No files confirmed", "保存を確認できません", "저장이 확인된 파일이 없습니다", "未確認儲存任何檔案"))
+        }
+        if (confirmed.isNotEmpty()) {
             add(tr("已保存 ${confirmed.size} 个文件", "Saved ${enCount(confirmed.size, "file")}", "${confirmed.size} ファイルを保存しました", "파일 ${confirmed.size}개 저장됨", "已儲存 ${confirmed.size} 個檔案"))
         }
         if (failed.isNotEmpty()) add(tr("${failed.size} 个失败", "${enCount(failed.size, "file")} failed", "${failed.size} 件失敗", "${failed.size}개 실패", "${failed.size} 個失敗"))

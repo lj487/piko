@@ -29,6 +29,7 @@ import io.github.nihildigit.pikpak.PikPakException
 import io.github.nihildigit.pikpak.InstantContentUnavailableException
 import io.github.nihildigit.pikpak.getFile
 import io.github.nihildigit.pikpak.resolveMagnet
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -126,7 +127,7 @@ class InstantMagnetRepository(
                 PikoLog.i(TAG, "Magnet resolve: not indexed in cloud (elapsedMs=${started.elapsedNow().inWholeMilliseconds})")
                 return@withContext Result.success(null)
             }
-            val items = resource.files.map { InstantFileItem(it, it.gcid != null) }
+            val items = resource.files.map { InstantFileItem(it, !it.gcid.isNullOrBlank()) }
             MagnetResolutionResult(resource, items, items.count { it.isInstantReady }, items.size).also {
                 PikoLog.i(
                     TAG,
@@ -278,7 +279,10 @@ class InstantMagnetRepository(
         onProgress: (done: Int, total: Int, status: String?, detail: String?) -> Unit = { _, _, _, _ -> },
     ): Result<List<String>> {
         val started = TimeSource.Monotonic.markNow()
-        val readyItems = items.filter { it.file.gcid != null }
+        val readyItems = items.filter { !it.file.gcid.isNullOrBlank() }
+        if (readyItems.isEmpty()) return Result.failure(IllegalArgumentException(
+            tr("没有可秒传的文件，请使用离线下载", "No indexed files. Use cloud download", "オフライン保存をお試しください", "오프라인 다운로드를 이용하세요", "沒有可秒傳的檔案，請使用離線下載"),
+        ))
         val files = readyItems.map { it.file }
         val reused = files.count { it.gcid in reuse }
         val renamed = files.count { names[it.path].let { name -> name != null && name != it.name } }
@@ -512,7 +516,17 @@ class InstantMagnetRepository(
                                 if (claimed != null) {
                                     InstantFileOutcome(file.path, claimed.id, null)
                                 } else {
-                                    val created = runSuspendCatching { owner.instantCreate(file = file, parentId = parentId, name = name) }
+                                    val created = runSuspendCatching {
+                                        val id = owner.instantCreate(file = file, parentId = parentId, name = name)
+                                        check(id.isNotBlank()) { "Empty file ID" }
+                                        // 创建回执可能指向尚未完成的占位文件，核对后才能写入成功记录。
+                                        val saved = owner.getFile(id)
+                                        check(saved.id == id && !saved.trashed && saved.kind == "drive#file" &&
+                                            saved.parentId == parentId && saved.phase == TaskPhase.COMPLETE) {
+                                            "File not confirmed in destination"
+                                        }
+                                        id
+                                    }
                                     InstantFileOutcome(file.path, created.getOrNull(), created.exceptionOrNull())
                                 }
                             } else {
@@ -565,7 +579,7 @@ class InstantMagnetRepository(
                                     InstantFileOutcome(file.path, finalId, null)
                                 }
                             }
-                            out.id?.let { savedId -> onFileSaved(file.path, savedId) }
+                            out.id?.takeIf { it.isNotBlank() }?.let { savedId -> onFileSaved(file.path, savedId) }
                             val doneNow = dev.piko.shared.util.withPikoLock(fileProgressLock) { ++savedFilesProgress }
                             onProgress(doneNow, files.size, tr("正在保存", "Saving", "保存中", "저장 중", "正在儲存"), name)
                             out
@@ -577,13 +591,13 @@ class InstantMagnetRepository(
         val saved = outcomes.getOrElse { return Result.failure(it) }
         val errors = saved.mapNotNull { it.error }
         val receipt = InstantSaveReceipt(owner.account, targetParentId,
-            confirmed = saved.mapNotNull { outcome -> outcome.id?.let { outcome.path to it } }.toMap(),
-            failed = saved.filter { it.id == null }.mapTo(HashSet()) { it.path },
+            confirmed = saved.mapNotNull { outcome -> outcome.id?.takeIf { it.isNotBlank() }?.let { outcome.path to it } }.toMap(),
+            failed = saved.filter { it.id.isNullOrBlank() }.mapTo(HashSet()) { it.path },
             folders = folderIds.toMap())
         val result = when {
-            errors.isEmpty() -> Result.success(saved.mapNotNull { it.id })
-            saved.size == 1 && receipt.confirmed.isEmpty() && receipt.failed.size == 1 && errors.single() is InstantContentUnavailableException -> Result.failure(errors.single())
-            else -> Result.failure(InstantSaveIncomplete(receipt, errors.first()))
+            errors.isEmpty() && receipt.covers(files.map { it.path }) -> Result.success(saved.map { requireNotNull(it.id) })
+            saved.size == 1 && receipt.confirmed.isEmpty() && receipt.failed.size == 1 && errors.singleOrNull() is InstantContentUnavailableException -> Result.failure(errors.single())
+            else -> Result.failure(InstantSaveIncomplete(receipt, errors.firstOrNull() ?: IllegalStateException("Missing file receipt")))
         }
         return result
             .onSuccess {
@@ -631,18 +645,75 @@ class InstantMagnetRepository(
         runSuspendCatching { client.getTask(taskId) }
     }
 
+    internal suspend fun verifyPackOutput(job: OfflinePackJob): Result<Unit> = withContext(Dispatchers.Default) {
+        runSuspendCatching {
+            val owner = clientForAccount(job.account) ?: throw CancellationException("Account changed")
+            verifiedOutputPaths(owner, job.outputId, job.targetId, job.keep, job.totalFiles)
+            Unit
+        }
+    }
+
+    /** SDK 按任务产出目录的相对路径裁剪。清单有时多一层同名根目录，必须先查实再去掉。 */
+    private suspend fun verifiedOutputPaths(
+        owner: PikPakClient, outputId: String, targetId: String?, keep: Set<String>, totalFiles: Int,
+    ): Set<String> {
+        val root = owner.getFile(outputId)
+        val count = keep.size
+        fun incomplete(found: Int): Nothing = throw OfflinePruneBlocked(tr(
+            "仅确认 $found/$count 个所选文件，请核对下载内容后重试",
+            "Verified $found/$count selected files. Check the download and retry.",
+            "選択したファイルのうち $found/$count 件を確認。内容を確認して再試行してください",
+            "선택한 파일 $found/${count}개 확인됨. 확인 후 다시 시도하세요",
+            "僅確認 $found/$count 個所選檔案，請核對下載內容後重試",
+        ))
+        if (count == 0 || root.trashed || root.id != outputId || (targetId != null && root.parentId != targetId)) incomplete(0)
+        if (root.kind != "drive#folder") {
+            if (root.kind != "drive#file" || totalFiles != 1 || count != 1 || root.phase != TaskPhase.COMPLETE) incomplete(0)
+            return keep
+        }
+        var found = 0
+        var relative = keep
+        val pending = ArrayDeque<Pair<String, List<String>>>()
+        pending.add(root.id to keep.toList())
+        while (pending.isNotEmpty()) {
+            val (id, paths) = pending.removeFirst()
+            val children = owner.listFiles(id).filter { !it.trashed }.groupBy { it.name }
+            val prefix = root.name + "/"
+            val local = if (id == root.id && root.name !in children && paths.all { it.startsWith(prefix) }) {
+                paths.map { it.removePrefix(prefix) }.also { relative = it.toSet() }
+            } else paths
+            for ((name, group) in local.groupBy { it.substringBefore('/') }) {
+                val child = children[name]?.singleOrNull() ?: continue
+                if (child.isFolder) {
+                    val inside = group.filter { '/' in it }.map { it.substringAfter('/') }
+                    if (inside.isNotEmpty()) pending.add(child.id to inside)
+                } else if (name in group && child.phase == TaskPhase.COMPLETE && child.id.isNotBlank()) found++
+            }
+        }
+        if (found != count || relative.size != count) incomplete(found)
+        return relative
+    }
+
     /** 永久删除已完成任务产出里 [keep] 以外的文件，见 SDK 的 pruneOfflineOutput。 */
-    suspend fun pruneOfflineOutput(task: DriveTask, keep: Set<String>, sourceUrl: String): Result<PruneResult> =
+    suspend fun pruneOfflineOutput(
+        task: DriveTask, keep: Set<String>, sourceUrl: String,
+        expectedAccount: String? = null, targetId: String? = null,
+    ): Result<PruneResult> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
                 val owner = client
+                if (expectedAccount != null && owner.account != expectedAccount) throw CancellationException("Account changed")
                 // Persisted jobs may predate the completeness guard. Revalidate before any deletion.
                 val resource = owner.resolveMagnet(sourceUrl)
                 if (resource == null || resource.truncated) throw OfflinePruneBlocked(tr("文件清单不完整，已保留全部离线下载文件", "Incomplete file list; all downloaded cloud files were kept", "ファイル一覧が不完全なため、ダウンロードされたすべてのファイルを保持しました", "파일 목록이 불완전하여 다운로드된 모든 파일을 유지했습니다", "檔案清單不完整，已保留全部離線下載檔案"))
                 val paths = resource.files.mapTo(HashSet()) { it.path }
-                if (keep.any { it !in paths }) throw OfflinePruneBlocked(tr("保留路径与来源清单不一致，已保留全部离线下载文件", "Retained paths do not match source list; all downloaded cloud files were kept", "保持対象パスがソース一覧と一致しないため、すべてのファイルを保持しました", "유지할 경로가 원본 목록과 일치하지 않아 모든 파일을 유지했습니다", "保留路徑與來源清單不一致，已保留全部離線下載檔案"))
+                if (keep.isEmpty() || keep.any { it !in paths }) throw OfflinePruneBlocked(tr("保留路径与来源清单不一致，已保留全部离线下载文件", "Retained paths do not match source list; all downloaded cloud files were kept", "保持対象パスがソース一覧と一致しないため、すべてのファイルを保持しました", "유지할 경로가 원본 목록과 일치하지 않아 모든 파일을 유지했습니다", "保留路徑與來源清單不一致，已保留全部離線下載檔案"))
+                val verified = verifiedOutputPaths(owner, task.fileId, targetId, keep, resource.files.size)
                 check(clientManager.currentClient.value === owner) { "账号已改变，未裁剪离线产出" }
-                owner.pruneOfflineOutput(task, keep)
+                owner.pruneOfflineOutput(task, verified).also {
+                    // 清理后的目录才是用户最终能看到的结果。
+                    verifiedOutputPaths(owner, task.fileId, targetId, verified, resource.files.size)
+                }
             }
                 // 结果里是种子内的路径，只记条数
                 .onSuccess {

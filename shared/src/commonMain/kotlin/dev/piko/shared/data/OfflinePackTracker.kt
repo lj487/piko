@@ -11,6 +11,8 @@ import io.github.nihildigit.pikpak.PikPakException
 import io.github.nihildigit.pikpak.TaskPhase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,6 +102,8 @@ class OfflinePackTracker(
 
     /** 当前账号的记录，新提交的在前。 */
     val jobs: StateFlow<List<OfflinePackJob>> = _jobs.asStateFlow()
+    private val _outcomes = MutableSharedFlow<OfflinePackJob>(extraBufferCapacity = 32)
+    val outcomes = _outcomes.asSharedFlow()
     private val _busy = MutableStateFlow<Set<OfflinePackRef>>(emptySet())
     val busy = _busy.asStateFlow()
 
@@ -148,6 +152,9 @@ class OfflinePackTracker(
         totalBytes: Long,
         keptBytes: Long,
     ): Result<OfflinePackJob?> {
+        if (keep.isEmpty() || keep.size > totalFiles || keep.any { it.isBlank() }) {
+            return Result.failure(IllegalArgumentException("Invalid offline file selection"))
+        }
         val owner = lock.withLock { account } ?: return Result.failure(IllegalStateException("未登录"))
         val created = instantRepo.enqueueOfflineTask(url, targetId, title = folderName, expectedAccount = owner, requiresTask = totalFiles > 1).getOrElse { return Result.failure(it) }
         val task = (created as? CreateUrlResult.Queued)?.task ?: run {
@@ -315,13 +322,16 @@ class OfflinePackTracker(
             fail(pruningJob, tr("云端任务未生成文件", "Cloud task produced no files", "クラウドタスクからファイルが生成されませんでした", "클라우드 작업에서 생성된 파일이 없습니다", "雲端任務未產生檔案"), cleanup = false)
             return
         }
-        // 全选时没有要删的，省掉逐层列目录
-        val pruneResult = if (pruningJob.prunedCount > 0) {
-            instantRepo.pruneOfflineOutput(task, pruningJob.keep, pruningJob.url).getOrElse { err ->
-                recordFailure(pruningJob, err)
-                return
-            }
-        } else null
+        // 全选只核对，不启动裁剪。部分选择由仓库在裁剪前后核对产出。
+        val checked = if (pruningJob.prunedCount > 0) {
+            instantRepo.pruneOfflineOutput(task, pruningJob.keep, pruningJob.url, pruningJob.account, pruningJob.targetId)
+        } else {
+            instantRepo.verifyPackOutput(pruningJob).map { null }
+        }
+        val pruneResult = checked.getOrElse { err ->
+            recordFailure(pruningJob, err)
+            return
+        }
         // 单文件的种子产出就是文件本身，不改名。走到整包离线的至少两个文件
         val renameNote = if (pruningJob.totalFiles > 1 && pruningJob.folderName.isNotBlank() && task.fileName != pruningJob.folderName) {
             driveRepo.rename(task.fileId, pruningJob.folderName)
@@ -417,8 +427,14 @@ class OfflinePackTracker(
     /** 只改已有的记录：轮询途中被移除的任务不会被这里写回来。进度变化不落盘，重启后重查即可。 */
     private suspend fun update(taskId: String, persist: Boolean = false, transform: (OfflinePackJob) -> OfflinePackJob) {
         lock.withLock {
-            all = all.orEmpty().map { if (it.taskId == taskId) transform(it) else it }
+            var terminal: OfflinePackJob? = null
+            all = all.orEmpty().map { old ->
+                if (old.account != account || old.taskId != taskId) old else transform(old).also { updated ->
+                    if (old.isActive && !updated.isActive) terminal = updated
+                }
+            }
             if (persist) persist() else publish()
+            terminal?.let { _outcomes.tryEmit(it) }
         }
     }
 

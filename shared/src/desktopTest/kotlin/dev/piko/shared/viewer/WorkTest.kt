@@ -63,6 +63,36 @@ class WorkTest {
     }
 
     @Test
+    fun missingCloudReceiptRemainsRetryable() = runBlocking {
+        val w = World(table)
+        val cloud = object : ImportCloud by w.cloud {
+            override suspend fun add(magnet: String, folderId: String) = AddedTask("", "", "empty")
+        }
+        val jobs = ImportJobs(w.memory, { w.now }, { cloud }, { table }, verifiedCode = { true })
+        jobs.open("me")
+        val result = jobs.submit(listOf(magnet(1)))
+        assertEquals(0, result.added)
+        assertEquals(magnet(1), result.failed.single().link)
+        assertTrue(jobs.flow.value.isEmpty())
+    }
+
+    @Test
+    fun emptyDownloadWaitsForFilesBeforeOrganizing() = runBlocking {
+        val w = World(table)
+        w.restart()
+        w.jobs.submit(listOf(magnet(1)))
+        w.finish("t1", "Zhang San show")
+        w.jobs.tick()
+        assertEquals(listOf(JobState.ORGANIZING), w.states)
+        assertEquals(0, w.placed)
+        w.now += 120_000
+        w.finish("t1", "Zhang San show", "Zhang San show.mp4")
+        w.jobs.tick()
+        assertEquals(listOf(JobState.DONE), w.states)
+        assertEquals(1, w.jobs.flow.value.single().report.placed.size)
+    }
+
+    @Test
     fun `every confirmation submits the magnet and saved downloads are sorted`() = runBlocking {
         val w = World(table)
         w.restart()

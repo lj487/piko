@@ -208,6 +208,7 @@ class InstantBatchState internal constructor(
         if (!canSaveAll) return
         val target = shared.target.value ?: return
         val toSubmit = submittableRows
+        val selections = toSubmit.associateWith { it.state.batchSelection() }
         val needed = neededBytes
         isSaving = true
         stopRequested = false
@@ -217,10 +218,12 @@ class InstantBatchState internal constructor(
                 // 解析时查到的余量与次数可能已经过时，而离线一旦提交就是整包落盘
                 val remaining = refreshRemainingBytes()
                 if (remaining != null && needed > remaining) {
+                    emitMessage(tr("网盘空间不足，未提交", "Not enough storage", "空き容量不足です", "저장 공간이 부족합니다", "網盤空間不足，未提交"))
                     PikoLog.i(TAG, "Skipped batch save due to insufficient storage (neededBytes=$needed, remainingBytes=$remaining, items=${toSubmit.size}, target=${logFolder(target.id)})")
                     return@launch
                 }
                 if (lacksOfflineCount) {
+                    emitMessage(tr("今日离线次数不足，未提交", "Insufficient cloud download quota", "本日の上限を超えます", "일일 한도가 부족합니다", "今日離線次數不足，未提交"))
                     PikoLog.i(TAG, "Skipped batch save: insufficient daily cloud download quota (needed=$offlineCount, remaining=$offlineLeft, target=${logFolder(target.id)})")
                     return@launch
                 }
@@ -232,7 +235,7 @@ class InstantBatchState internal constructor(
                     toSubmit.map { row ->
                         async {
                             permits.withPermit {
-                                if (stopRequested) null else row.state.submitForBatch(target)
+                                if (stopRequested) null else row.state.submitForBatch(target, selections.getValue(row))
                             }
                         }
                     }.awaitAll()

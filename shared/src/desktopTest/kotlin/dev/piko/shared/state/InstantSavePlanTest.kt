@@ -13,6 +13,18 @@ class InstantSavePlanTest {
     private fun item(path: String, size: Long, gcid: String? = "G-$path") =
         InstantFileItem(ResolvedFile(path, size, gcid), isInstantReady = gcid != null)
 
+    @Test
+    fun completedAttemptRequiresNonemptyMatchingFileReceipts() {
+        val receipt = dev.piko.shared.data.InstantSaveReceipt("user", "folder")
+        val attempt = InstantSaveAttempt("1", "user", "title", dev.piko.shared.data.PikoPathBreadcrumb("folder", "test"),
+            emptyList(), 1L, receipt = receipt, finishedAtMs = 2L)
+        assertFalse(attempt.isComplete)
+        assertFalse(attempt.copy(files = listOf(item("x", 1L, null).file)).isComplete)
+        val one = attempt.copy(files = listOf(item("x", 1L).file))
+        assertFalse(one.copy(receipt = receipt.copy(confirmed = mapOf("x" to ""))).isComplete)
+        assertTrue(one.copy(receipt = receipt.copy(confirmed = mapOf("x" to "id"))).isComplete)
+    }
+
     private val gb = 1L shl 30
     private val pack = listOf(
         item("E01.mkv", 2 * gb),

@@ -69,6 +69,12 @@ internal fun verifyIosProfile() {
                     app.settle(600)
                     app.save(File(out, "$name.png"))
                 }
+                fun checkNotice(message: String) {
+                    env.services.postAppNotice(message)
+                    expect(message)
+                    app.settle(250)
+                    check(app.exactTextCount(message) == 1) { app.texts() }
+                }
                 visit("我的", "播放与字幕")
                 for (item in listOf("星标", "历史", "下载", "回收站", "网盘管理", "片库管理", "安全与隐私", "应用设置")) expect(item)
                 check(!app.hasText("清除日志") && !app.hasText("添加账号"))
@@ -85,6 +91,7 @@ internal fun verifyIosProfile() {
                 save("home-xs")
                 checkManagementRows()
                 app.resize(390, 844)
+                checkNotice("已选择 2 个文件")
                 visit("Piko 演示账号", "添加账号")
                 expect("退出登录")
                 visit("返回", "播放与字幕")
@@ -99,6 +106,14 @@ internal fun verifyIosProfile() {
                 check(!app.hasText("导入视频") && !app.hasText("自动识别下载链接"))
                 check(!app.hasText("唤醒视频"))
                 save("drive")
+                ViewerMode.data!!.settings.change { it.copy(writes = dev.piko.shared.viewer.ViewerWrites.LIBRARY) }
+                expect("导入视频")
+                visit("导入视频", "提交")
+                checkNotice("正在核对导入文件")
+                save("notice-import")
+                app.semanticsClick("关闭")
+                check(app.pumpUntil(4000) { app.exactTextCount("提交") == 0 }) { app.texts() }
+                ViewerMode.data!!.settings.change { it.copy(writes = dev.piko.shared.viewer.ViewerWrites.VIEW) }
                 visit("返回", "播放与字幕")
                 visit("片库管理", "人物索引")
                 check(!app.hasText("主动生成人物索引"))
@@ -184,6 +199,7 @@ internal fun verifyIosProfile() {
                 visit("返回", "搜索")
                 visit("返回", "下载")
                 visit("下载", "片库任务")
+                checkNotice("正在等待云端下载")
                 check(!app.hasText("查看进度、审核与暂停状态") && !app.hasText("电脑任务"))
                 // 通过索引的本机展示层构造无封面、无头像的本地测试数据。
                 val sample = PeopleIndex(
@@ -197,11 +213,19 @@ internal fun verifyIosProfile() {
                 visit("人物", "示例人物")
                 expect("1 部作品")
                 save("people")
+                checkNotice("文件已核对")
+                check(app.pumpUntil(7000) { !app.hasText("文件已核对") })
                 visit("常看", "没有匹配的人物")
                 visit("全部", "示例人物")
                 visit("片库", "1 部影片")
                 save("movies")
+                checkNotice("已保存 2 个文件")
+                save("notice-library")
                 visit("首页", "更多影片操作")
+                check(app.exactTextCount("已保存 2 个文件") == 1)
+                checkNotice("已提交云端保存")
+                save("notice-home")
+                check(app.pumpUntil(7000) { !app.hasText("已提交云端保存") })
                 save("start")
                 visit("更多影片操作", "影片详情")
                 visit("影片详情", "相关人物")

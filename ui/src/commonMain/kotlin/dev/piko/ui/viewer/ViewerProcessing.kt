@@ -60,10 +60,10 @@ private fun ProcessingOverview.label(): String = when {
 }
 
 @Composable
-internal fun ProcessingRow(work: ViewerWork) {
+internal fun ProcessingRow(work: ViewerWork, compact: Boolean = false) {
     val state by work.processingStatus.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
-    val title = tr("数据同步", "Data sync", "データ同期", "데이터 동기화", "資料同步")
+    val title = if (compact) "同步记录与重试" else tr("数据同步", "Data sync", "データ同期", "데이터 동기화", "資料同步")
     SettingsNavigationRow(icon = Icons.Outlined.CloudDownload, title = title, supporting = state.label(), onClick = { open = true }, trailingIcon = null)
     if (!open) return
     PikoDialog(

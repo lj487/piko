@@ -1,0 +1,13 @@
+name: Piko iOS Compact 2.0.5
+on:
+  push:
+    branches: [codex/ios-compact-2.0.5]
+permissions:
+  contents: read
+jobs:
+  build:
+    uses: ./.github/workflows/ios-ipa.yml
+    with:
+      version: '2.0.5'
+      version-code: '2000005'
+      artifact-name: piko-ios-arm64-2.0.5.ipa

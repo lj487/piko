@@ -69,6 +69,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.material3.ToggleButtonDefaults
 import kotlin.math.roundToInt
 import dev.piko.ui.adaptive.WidthClass
@@ -115,6 +116,14 @@ fun settingsStyle(): SettingsStyle {
     // 密度按宽度：平板上分段按钮铺满一整行有 800dp 宽，与手机同放在行尾
     val compact = currentWidthClass() == WidthClass.Compact
     val typography = MaterialTheme.typography
+    if (LocalAppearance.current.iosUnified) return remember(compact, typography) {
+        SettingsStyle(
+            horizontalPadding = 16.dp, verticalPadding = 10.dp, minHeight = 56.dp,
+            iconSize = 22.dp, iconGap = 14.dp, outerCorner = 20.dp, innerCorner = 0.dp, itemGap = 0.dp,
+            titleStyle = typography.bodyLarge, supportingStyle = typography.bodyMedium,
+            trailingChoices = !compact, swatchTarget = 44.dp, swatchSize = 36.dp,
+        )
+    }
     return remember(desktop, compact, typography) {
         if (desktop) {
             SettingsStyle(
@@ -211,7 +220,14 @@ private fun rememberSettingsItemShape(style: SettingsStyle): Pair<Shape, Modifie
             bottomPx = top + coords.size.height
         }
     }
-    return shape to trackModifier
+    val divider = MaterialTheme.colorScheme.outlineVariant
+    val inset = style.horizontalPadding + style.textInset
+    return shape to if (LocalAppearance.current.iosUnified && topPx > 1) {
+        trackModifier.drawWithContent {
+            drawContent()
+            drawLine(divider, Offset(inset.toPx(), 0f), Offset(size.width, 0f), strokeWidth = 1.dp.toPx())
+        }
+    } else trackModifier
 }
 
 /**
@@ -224,16 +240,17 @@ private fun rememberSettingsItemShape(style: SettingsStyle): Pair<Shape, Modifie
 fun SettingsGroup(title: String?, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val style = settingsStyle()
     val eInk = LocalAppearance.current.isEInk
+    val ios = LocalAppearance.current.iosUnified
     val groupBounds = remember { SettingsGroupBounds() }
     Column(modifier = modifier.fillMaxWidth()) {
         if (title != null) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = style.horizontalPadding, top = 16.dp, bottom = 8.dp),
+                color = if (ios) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = style.horizontalPadding, top = if (ios) 6.dp else 16.dp, bottom = 8.dp),
             )
-        } else {
+        } else if (!ios) {
             Spacer(Modifier.height(12.dp))
         }
         CompositionLocalProvider(LocalSettingsGroupBounds provides groupBounds) {
@@ -344,6 +361,7 @@ fun SettingsRow(
                                 when {
                                     selected && eInk -> Color.White
                                     selected -> colors.onSecondaryContainer
+                                    LocalAppearance.current.iosUnified -> colors.onSurface
                                     else -> colors.onSurfaceVariant
                                 }
                             ).copy(alpha = dimmed),

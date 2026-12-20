@@ -5,11 +5,7 @@ package dev.piko.ui.ios
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.window.ComposeUIViewController
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.piko.shared.i18n.PikoLocale
 import dev.piko.shared.log.LogLevel
 import dev.piko.shared.log.PikoLog
@@ -24,9 +20,6 @@ import dev.piko.ui.PikoServices
 import dev.piko.ui.VideoPlayerHost
 import dev.piko.ui.image.installIosImageLoader
 import dev.piko.ui.platform.IosPikoPlatform
-import dev.piko.ui.theme.ThemeMode
-import dev.piko.ui.theme.appearanceFlow
-import dev.piko.ui.theme.isEInk
 import kotlin.native.Platform
 import kotlin.native.ReportUnhandledExceptionHook
 import kotlin.native.setUnhandledExceptionHook
@@ -127,11 +120,6 @@ private fun IosRoot(
     services: PikoServices,
     platform: IosPikoPlatform,
 ) {
-    LaunchedEffect(services.clientManager) {
-        services.clientManager.currentClient.collect { client ->
-            IosActivityBridge.changed(client?.account.orEmpty())
-        }
-    }
     DisposableEffect(platform, services) {
         platform.refreshSystemMotion()
         val center = NSNotificationCenter.defaultCenter
@@ -168,25 +156,13 @@ private fun IosRoot(
         }
     }
     val videoPlayer = IosProcess.videoPlayer
-    // 首帧之前同步读出外观，否则先按默认配色画一帧再跳成用户选的主题，与另外两端一样
-    val initialAppearance = remember { runBlocking { services.preferences.appearanceFlow(dynamicColorAvailable = false).first() } }
-    val appearance by services.preferences.appearanceFlow(dynamicColorAvailable = false)
-        .collectAsStateWithLifecycle(initialValue = initialAppearance)
-    val interfaceStyle = when {
-        appearance.isEInk || appearance.mode == ThemeMode.LIGHT -> 1
-        appearance.mode == ThemeMode.DARK -> 2
-        else -> 0
-    }
-    LaunchedEffect(interfaceStyle) {
-        IosHostBridge.setUserInterfaceStyle(interfaceStyle)
-    }
     androidx.compose.runtime.CompositionLocalProvider(
         dev.piko.ui.LocalViewerInsets provides androidx.compose.ui.Modifier.safeDrawingPadding(),
     ) {
         PikoApp(
             services = services,
             platform = platform,
-            appearance = appearance,
+            appearance = dev.piko.ui.theme.Appearance(),
             videoPlayer = videoPlayer,
         )
     }

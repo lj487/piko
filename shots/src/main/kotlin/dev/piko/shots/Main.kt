@@ -767,6 +767,13 @@ fun main(args: Array<String>) {
                 1
             }
             "verify-viewer-import" -> { verifyViewerImport(); 0 }
+            "verify-ios-profile" -> try {
+                verifyIosProfile()
+                0
+            } catch (failure: Throwable) {
+                failure.printStackTrace()
+                1
+            }
             "verify-viewer-plugins" -> { verifyViewerPlugins(); 0 }
             "verify-viewer-faces" -> { verifyViewerFaces(); 0 }
             "verify-viewer-portrait" -> { verifyViewerPortrait(); 0 }

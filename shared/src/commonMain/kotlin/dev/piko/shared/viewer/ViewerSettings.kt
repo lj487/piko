@@ -62,7 +62,7 @@ val QUALITIES = listOf(0, 1080, 720, 480)
 val LIBRARY_SCAN_HOURS = listOf(0, 1, 6, 12, 24, 48)
 
 /** 存在应用私有目录的一个文件里，不上传、不同步。按账号分开。 */
-class ViewerSettings(private val store: PikoCacheStore, private val scope: CoroutineScope) {
+class ViewerSettings(private val store: PikoCacheStore, private val scope: CoroutineScope, private val unifiedOnly: Boolean = false) {
     private val choices = MutableStateFlow(ViewerChoices())
     private val saving = Mutex()
     private val layout = androidx.compose.runtime.mutableStateOf(true)
@@ -75,12 +75,15 @@ class ViewerSettings(private val store: PikoCacheStore, private val scope: Corou
         if (account == this.account) return
         val loaded = store.read(key(account))?.let(::parseChoices) ?: ViewerChoices()
         this.account = account
-        choices.value = loaded
-        layout.value = loaded.unifiedUi
+        choices.value = if (unifiedOnly) loaded.copy(unifiedUi = true) else loaded
+        layout.value = choices.value.unifiedUi
     }
 
     fun change(block: (ViewerChoices) -> ViewerChoices) {
-        choices.update(block)
+        choices.update { old ->
+            val next = block(old)
+            if (unifiedOnly && !next.unifiedUi) next.copy(unifiedUi = true) else next
+        }
         layout.value = choices.value.unifiedUi
         val target = account
         if (target.isEmpty()) return

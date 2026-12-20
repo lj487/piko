@@ -71,7 +71,6 @@ import dev.piko.ui.screens.clips.ClipFeedScreen
 import dev.piko.ui.screens.player.LocalPlayerLayoutPrefs
 import dev.piko.ui.screens.player.siblingMedia
 import dev.piko.ui.theme.PikoTheme
-import dev.piko.ui.theme.appearanceFlow
 import io.github.nihildigit.pikpak.ApiRequestPriority
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.PikPakClient
@@ -274,21 +273,6 @@ private class PlayerSession(
         val host = IosHostBridge.topViewController() ?: return
         if (clipFeedController != null) return
         val modal = ComposeUIViewController {
-            val initialAppearance = remember {
-                val snap = services.preferences.currentSnapshot
-                val legacyEink = snap.themeSeed.equals(dev.piko.ui.theme.SeedTheme.EINK.name, ignoreCase = true)
-                dev.piko.ui.theme.Appearance(
-                    mode = dev.piko.ui.theme.ThemeMode.entries.find { m -> m.name.equals(snap.themeMode, ignoreCase = true) }
-                        ?: dev.piko.ui.theme.ThemeMode.SYSTEM,
-                    seed = dev.piko.ui.theme.SeedTheme.colorEntries.find { s -> s.name == snap.themeSeed },
-                    dynamicColorAvailable = false,
-                    pureBlack = snap.pureBlack,
-                    einkMode = snap.einkMode || legacyEink,
-                    motionPreference = snap.motionPreference,
-                )
-            }
-            val appearance by services.preferences.appearanceFlow(dynamicColorAvailable = false)
-                .collectAsStateWithLifecycle(initialValue = initialAppearance)
             val effectiveLanguage by PikoLocale.effectiveLanguageState
             val layoutPrefs by services.preferences.playerLayoutPrefsFlow.collectAsStateWithLifecycle(
                 initialValue = services.preferences.currentSnapshot.playerLayout,
@@ -301,7 +285,7 @@ private class PlayerSession(
                 LocalPointerSource provides pointerSource,
                 LocalPlayerLayoutPrefs provides layoutPrefs,
             ) {
-                PikoTheme(appearance = appearance) {
+                PikoTheme(appearance = dev.piko.ui.theme.Appearance(mode = dev.piko.ui.theme.ThemeMode.DARK, iosUnified = true)) {
                     ClipFeedScreen(
                         onBackClick = {
                             closeClipFeed()
@@ -2034,6 +2018,8 @@ private class PlayerSession(
 
         override val hasNext: Boolean get() = current && adjacent(1) != null
         override val hasPrevious: Boolean get() = current && adjacent(-1) != null
+        override val unifiedControls: Boolean
+            get() = platform?.usesIosProfile == true && ViewerMode.active && ViewerMode.data?.settings?.unifiedUi == true
         override val skipSeconds: Int get() = services.preferences.currentSnapshot.playerLayout.effectiveDoubleTapSeekSeconds
 
         // 本机转出来的分段流取不了单张画面

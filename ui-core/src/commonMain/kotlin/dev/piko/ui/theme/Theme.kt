@@ -56,7 +56,7 @@ fun PikoTheme(
         MotionStyle.Standard -> MotionScheme.standard()
     }
     val targetScheme = appearance.colorScheme(darkTheme)
-    val colorScheme = if (isEInk) targetScheme else animateColorScheme(targetScheme, motionScheme)
+    val colorScheme = if (isEInk || appearance.iosUnified) targetScheme else animateColorScheme(targetScheme, motionScheme)
     val effectiveLanguage = PikoLocale.effectiveLanguageState.value
     val systemLanguage = PikoLocale.systemLanguage
     val localeList = remember(effectiveLanguage, systemLanguage) {

@@ -14,6 +14,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -54,22 +55,23 @@ internal fun ViewerData.toggleMovie(id: String) = settings.change {
 @Composable
 internal fun FeaturedCarousel(
     files: List<FileStat>, index: PeopleIndex?, choices: ViewerChoices, data: ViewerData,
-    history: List<Watched>, play: (FileStat) -> Unit,
+    history: List<Watched>, details: ((FileStat) -> Unit)? = null, play: (FileStat) -> Unit,
 ) {
     if (files.isEmpty()) return
     var paused by rememberSaveable { mutableStateOf(false) }
     // Keep the page count, key lookup and in-flight scrolls on one snapshot of the IDs.
     key(files.map { it.id }) {
-        FeaturedPages(files, index, choices, data, history, play, paused) { paused = !paused }
+        FeaturedPages(files, index, choices, data, history, details, play, paused) { paused = !paused }
     }
 }
 
 @Composable
 private fun FeaturedPages(
     files: List<FileStat>, index: PeopleIndex?, choices: ViewerChoices, data: ViewerData,
-    history: List<Watched>, play: (FileStat) -> Unit, paused: Boolean, togglePause: () -> Unit,
+    history: List<Watched>, details: ((FileStat) -> Unit)?, play: (FileStat) -> Unit, paused: Boolean, togglePause: () -> Unit,
 ) {
     val windows = LocalPikoPlatform.current.windowsInput
+    val ios = dev.piko.ui.theme.LocalAppearance.current.iosUnified
     val pager = rememberPagerState { files.size }
     val scope = rememberCoroutineScope()
     val prefs = LocalPikoServices.current.preferences
@@ -86,7 +88,7 @@ private fun FeaturedPages(
     val colors = MaterialTheme.colorScheme
     val target = when (choices.details.featuredTheme) {
         FeaturedTheme.SYSTEM -> colors.surfaceContainer
-        FeaturedTheme.TONAL -> colors.secondaryContainer
+        FeaturedTheme.TONAL -> if (ios) colors.surfaceVariant else colors.secondaryContainer
         FeaturedTheme.CINEMA -> Color(0xff17191f)
     }
     val background = if (reduced) target else animateColorAsState(target, label = "featured theme").value
@@ -96,7 +98,7 @@ private fun FeaturedPages(
             BoxWithConstraints {
                 val scale = LocalDensity.current.fontScale
                 val large = scale > 1.25f
-                val frame = (maxWidth * (9f / 16f)).coerceIn(if (large) 224.dp else 176.dp, 380.dp)
+                val frame = (maxWidth * (if (ios) .72f else 9f / 16f)).coerceIn(if (large) 224.dp else 176.dp, 380.dp)
                 val allowPair = allowPortraitPair(choices.details.pairedPortraits, concealed, maxWidth.value, scale)
                 val content: @Composable (Int) -> Unit = { page ->
                     val file = files[page]
@@ -146,8 +148,11 @@ private fun FeaturedPages(
                                         val caption = if (portrait && !paired && !large) "精选推荐"
                                             else listOfNotNull(marks, movie.name).joinToString(" · ")
                                         Text(caption, Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        FeaturedActions(movie, paired, movie.id in choices.videoFavourites,
+                                            style = if (ios) MaterialTheme.typography.titleLarge else LocalTextStyle.current,
+                                            maxLines = if (ios) 2 else 1, overflow = TextOverflow.Ellipsis)
+                                        if (ios) IosFeaturedActions(movie, data, movie.id in choices.videoFavourites,
+                                            history.any { it.fileId == movie.id && it.resumable }, details, play)
+                                        else FeaturedActions(movie, paired, movie.id in choices.videoFavourites,
                                             history.any { it.fileId == movie.id && it.resumable }, data, play)
                                     }
                                 }
@@ -161,7 +166,22 @@ private fun FeaturedPages(
                 } else HorizontalPager(pager, Modifier.fillMaxWidth(), key = { files[it].id }) { page -> content(page) }
             }
         }
-        if (!windows && files.size > 1) ChipRow {
+        if (ios && files.size > 1) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center) {
+                val current = pager.currentPage.coerceIn(files.indices)
+                val count = minOf(files.size, 7)
+                val start = (current - count / 2).coerceIn(0, files.size - count)
+                repeat(count) { dot ->
+                    val active = dot + start == current
+                    Surface(Modifier.padding(3.dp).size(if (active) 9.dp else 6.dp),
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        color = if (active) colors.onSurface else colors.outlineVariant) {}
+                }
+                Text("${current + 1} / ${files.size}", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall)
+                if (!reduced) TextButton(onClick = togglePause) { Text(if (paused) "自动轮播" else "暂停轮播") }
+            }
+        } else if (!windows && files.size > 1) ChipRow {
             fun move(delta: Int) {
                 scope.launch {
                     val target = (pager.currentPage + files.size + delta) % files.size
@@ -291,6 +311,34 @@ private fun WindowSlides(count: Int, prefs: CarouselPreferences, paused: Boolean
                         Text(if (i == page) "●" else "○", color = Color.White)
                     }
                 } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IosFeaturedActions(file: FileStat, data: ViewerData, saved: Boolean, resume: Boolean,
+                               details: ((FileStat) -> Unit)?, play: (FileStat) -> Unit) {
+    var open by remember(file.id) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Button(onClick = { play(file) }, modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = LocalContentColor.current,
+                contentColor = if (LocalContentColor.current == Color.White) Color.Black else MaterialTheme.colorScheme.surfaceContainer)) {
+            Icon(Icons.Filled.PlayArrow, null)
+            Text(if (resume) "续播" else "播放")
+        }
+        Box {
+            IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreHoriz, "更多影片操作") }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                if (details != null) DropdownMenuItem(text = { Text("影片详情") }, onClick = { open = false; details(file) })
+                DropdownMenuItem(text = { Text(if (saved) "取消收藏" else "收藏") },
+                    onClick = { open = false; data.toggleMovie(file.id) })
+                DropdownMenuItem(text = { Text("隐藏这部精选") }, onClick = {
+                    open = false
+                    data.preferences { it.copy(hiddenPicks = it.hiddenPicks + file.id) }
+                })
             }
         }
     }

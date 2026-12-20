@@ -1,5 +1,7 @@
 package dev.piko.ui.viewer
 
+import androidx.compose.material.icons.outlined.Search
+
 import dev.piko.shared.viewer.*
 import dev.piko.ui.navigation.MainTab
 import androidx.compose.foundation.layout.Row
@@ -93,6 +95,9 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     val loose = remember(unsorted) { unsorted.associate { it.id to it.toFile() } }
     var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("all") }
     val unified = dev.piko.ui.navigation.MainTab.unified
+    val ios = dev.piko.ui.theme.LocalAppearance.current.iosUnified
+    var searching by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var filtering by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val choices by data.settings.flow.collectAsStateWithLifecycle()
     val prefs = choices.details
     val filter = prefs.homeFilter
@@ -189,7 +194,18 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     val actions = movieActions(data, choices.videoFavourites, results.first, selection, { selection = it.orEmpty() }) {
         if (index != null) details = it else editing = Editing.Video(it, null)
     }
-    PikoScaffold(topBar = { PikoTopBar(title = if (unified) "Piko" else MainTab.RECENT.title) }) { padding ->
+    PikoScaffold(topBar = {
+        if (ios) IosHeader("Piko") {
+            Row {
+                androidx.compose.material3.IconButton(onClick = { filtering = !filtering; scope.launch { grid.scrollToItem(0) } }) {
+                    androidx.compose.material3.Icon(IosLines.settings, "筛选首页")
+                }
+                androidx.compose.material3.IconButton(onClick = { searching = !searching; scope.launch { grid.scrollToItem(0) } }) {
+                    androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.Search, "搜索影片与人物")
+                }
+            }
+        } else PikoTopBar(title = if (unified) "Piko" else MainTab.RECENT.title)
+    }) { padding ->
         val failed = problem
         if (!unified && resume.isEmpty() && seen.isEmpty() && added.isEmpty() && loose.isEmpty()) {
             PikoEmptyState(
@@ -206,18 +222,18 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
             if (selection.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 SelectionBar(selection, actions, { loose[it] ?: files[it] ?: index?.file(it) }) { selection = emptySet() }
             }
-            if (unified) item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+            if (unified && (!ios || searching || filtering || mode != "all")) item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    if (!ios || searching || query.isNotBlank()) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         OutlinedTextField(query, { data.libraryQuery.value = it }, Modifier.weight(1f).focusRequester(search).onFocusChanged { typing = it.isFocused },
                             label = { Text("搜索人物、别名、番号、文件名或分类") }, singleLine = true,
                             trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { data.libraryQuery.value = "" }) { Text("清除") } })
                         val account = client?.account?.let { accounts.find(it) }
-                        androidx.compose.foundation.layout.Box(Modifier.clickable(onClickLabel = "我的") { onSelectTab(MainTab.SETTINGS) }.padding(8.dp)) {
+                        if (!ios) androidx.compose.foundation.layout.Box(Modifier.clickable(onClickLabel = "我的") { onSelectTab(MainTab.SETTINGS) }.padding(8.dp)) {
                             dev.piko.ui.screens.settings.Avatar(account?.account, account?.avatarUrl, 36.dp)
                         }
                     }
-                    if (mode != "search") ChipRow {
+                    if (mode != "search" && (!ios || filtering || mode != "all")) ChipRow {
                         Chip(tr("全部", "All", "すべて", "", "全部"), mode == "all") { section = "all" }
                         Chip(tr("续播", "Continue", "続き", "", "續播"), mode == "resume") { section = "resume" }
                         Chip(tr("最近添加", "Added", "最近追加", "", "最近新增"), mode == "added") { section = "added" }
@@ -264,6 +280,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                     .filter { index.marks(it.id, it.name).matches(filter) }
                 val continuing = resume.mapNotNull { card(it) }
                 fun quickFilters() {
+                    if (ios && !filtering && filter == VideoFilter.ALL) return
                     item(key = "quick", span = { GridItemSpan(maxLineSpan) }) {
                         Column {
                             FilterMarks(filter, true) { next ->
@@ -284,7 +301,10 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                 modules.forEach { title ->
                     if (title == "精选") {
                         if (featured.isNotEmpty()) item(key = "featured", span = { GridItemSpan(maxLineSpan) }) {
-                            FeaturedCarousel(featured, index, choices, data, history) { play(it, history.firstOrNull { h -> h.fileId == it.id }?.person.orEmpty()) }
+                            FeaturedCarousel(featured, index, choices, data, history,
+                                details = if (ios && index != null) ({ details = it }) else null) {
+                                play(it, history.firstOrNull { h -> h.fileId == it.id }?.person.orEmpty())
+                            }
                         }
                         quickFilters()
                     }
@@ -313,13 +333,25 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                             MovieRow(adaptive = title == "最近入库") {
                                 items(row, key = { it.id }) { file ->
                                     val entry = history.firstOrNull { it.fileId == file.id }
-                                    Poster(file.withPoster(index), Modifier.width(LocalMovieWidth.current), source = file, order = rowOrder,
+                                    val left = if (ios && title == "继续观看") entry?.remainingLabel() else null
+                                    if (ios && title == "继续观看" && entry != null) {
+                                        Column(Modifier.width(192.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            ViewerBanner(file.withPoster(index), Modifier.fillMaxWidth(), title = file.name,
+                                                onLongClick = { forgetting = entry }) { play(file, entry.person) }
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                progress = { entry.progress }, modifier = Modifier.fillMaxWidth())
+                                            if (left != null) Note(left)
+                                        }
+                                    } else Poster(file.withPoster(index), Modifier.width(LocalMovieWidth.current), source = file, order = rowOrder,
                                         badge = if (prefs.badges) index.marks(file.id, file.name).badge else null,
                                         progress = history.progressOf(file.id), starred = file.id in choices.videoFavourites,
                                         onLongClick = {
                                             if (title == "继续观看") forgetting = entry
                                             else data.toggleMovie(file.id)
-                                        }) { play(file, entry?.person.orEmpty()) }
+                                        }) {
+                                            if (ios && index != null && file.id in index.files) details = file
+                                            else play(file, entry?.person.orEmpty())
+                                        }
                                 }
                             }
                         }

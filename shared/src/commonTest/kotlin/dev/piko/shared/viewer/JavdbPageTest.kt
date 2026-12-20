@@ -14,6 +14,27 @@ class JavdbPageTest {
         assertEquals(listOf("A"), JavdbPage.detail(clipboard, "ABC-1")?.actors)
         assertNull(JavdbPage.detail(clipboard, "ABC-2"))
     }
+    @Test fun verifiedActorAndRestrictedPhotoSource() {
+        val detail = """<strong>ID:</strong><span class="value">ABC-001</span><strong>Actor:</strong><span class="value"><a href="/actors/a">A</a><a href="/actors/b">B</a></span>"""
+        assertEquals("/actors/b", JavdbPage.actorPath(detail, "ABC-1", "B"))
+        assertNull(JavdbPage.actorPath(detail, "ABC-2", "B"))
+        assertNull(JavdbPage.actorPath(detail, "ABC-1", "C"))
+        assertNull(JavdbPage.actorPath(detail.replace(">A<", ">B<"), "ABC-1", "B"))
+        val image = """<span class="actor-avatar" style="background-image:url('//c0.javedge.example/actors/b.jpg')"></span>"""
+        assertNull(JavdbPage.portrait(image))
+        assertEquals("https://cdn.javdb.com/actors/b.jpg", JavdbPage.portrait(image.replace("c0.javedge.example", "cdn.javdb.com")))
+        assertEquals("https://javdb.com/actors/b.jpg", JavdbPage.portrait("""<img src="/actors/b.jpg">"""))
+        assertNull(JavdbPage.portrait("""<img src="/actors/default.jpg">"""))
+        assertNull(JavdbPage.portrait("""<img src="https://javdb.com.example/actors/b.jpg">"""))
+        assertNull(JavdbPage.portrait("""<img src="/actors/a.jpg"><img src="/actors/b.jpg">"""))
+    }
+    @Test fun portraitUsesOnlySoloPostersEvenWhenTheLatestVideoHasNone() {
+        val a = Person("a", "A", videoIds = listOf("missing", "shared", "solo", "another"))
+        val b = Person("b", "B", videoIds = listOf("shared"))
+        val index = PeopleIndex(people = listOf(a, b), posters = mapOf("shared" to "bad", "solo" to "good", "another" to "good"))
+        assertEquals(listOf("good"), index.portraitPosters(a))
+        assertEquals(emptyList(), index.portraitPosters(b))
+    }
     @Test fun conflictFallsBack() {
         val a = MetadataEvidence("javdb","abc1",listOf("A"))
         val b = MetadataEvidence("javdb","abc1",listOf("B"))

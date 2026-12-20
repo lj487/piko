@@ -77,6 +77,7 @@ class ViewerData(
     val canKeepAlive: Boolean = false,
     /** Restore cached people before opening the task book and viewer workers. */
     private val preloadPeople: Boolean = false,
+    private val iosUnified: Boolean = false,
 ) {
     /** 现在连着 Wi‑Fi。 */
     val onWifi: Boolean get() = tools?.onWifi == true
@@ -88,7 +89,7 @@ class ViewerData(
     val libraryScan = scan.flow
     val problems = ViewerProblems(now)
     val history = WatchHistory(kept, scope, now)
-    val settings = ViewerSettings(kept, scope)
+    val settings = ViewerSettings(kept, scope, unifiedOnly = iosUnified)
     val people = PeopleStore(
         cache = cache,
         now = now,
@@ -99,7 +100,7 @@ class ViewerData(
     )
 
     /** 电脑不在时手机自己做的事。 */
-    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, files, scripts = scripts, onMoved = ::movedAway, onProblem = { problem -> problems.note(problem.code) }, tell = { title, body -> if (settings.flow.value.notify) notices?.say(title, body) }) }
+    val work: ViewerWork? = web?.let { ViewerWork(cache, kept, scope, client, repository, people, now, it, tools, secrets, faces, { settings.flow.value.faces }, files, scripts = scripts, iosPortraits = iosUnified, onMoved = ::movedAway, onProblem = { problem -> problems.note(problem.code) }, tell = { title, body -> if (settings.flow.value.notify) notices?.say(title, body) }) }
 
     /** 在这台手机上移走、索引还没更新的视频。 */
     val gone = GoneVideos(kept, now)
@@ -332,7 +333,7 @@ class ViewerData(
         work.faces.recognise()
         people.loadCovers()
         // 一周查一遍整个片库，冷的提前唤醒；没查完的下次接着
-        work.warm.periodic { onWifi }
+        if (!iosUnified) work.warm.periodic { onWifi }
         true
     }
 

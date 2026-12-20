@@ -152,8 +152,21 @@ class IosPikoPlatform(
     /** 文件夹导入的总额上限按单文件上限乘这个数；20 个文件 8 GiB 的单文件额度，再大的选择直接失败。 */
     private val folderImportFiles: Int = 20,
 ) : PikoPlatform {
+    override val usesIosProfile: Boolean = true
+    private val modeKey = "piko.ios.unified.mode.v1"
+    override fun readIosMode() = NSUserDefaults.standardUserDefaults.stringForKey(modeKey)
+    override fun saveIosMode(mode: String) {
+        NSUserDefaults.standardUserDefaults.setObject(mode, forKey = modeKey)
+    }
+    override fun applyInterfaceStyle(style: Int) {
+        IosHostBridge.setUserInterfaceStyle(style)
+    }
+    override var increasedContrast by mutableStateOf(false)
+        private set
+    override var reducedTransparency by mutableStateOf(false)
+        private set
     override val formFactor: FormFactor = FormFactor.Mobile
-    override val liveActivitySettings: () -> Unit = { dev.piko.ui.ios.IosActivityBridge.show() }
+    override val playbackSettings: () -> Unit = { dev.piko.ui.ios.IosActivityBridge.showPlayback() }
 
     // 桌面用 Standard（原文 "utilitarian products"）。iOS 的界面转场同样短，不跟着 Android 的 expressive 回弹
     override val motionStyle: MotionStyle = MotionStyle.Standard
@@ -194,6 +207,8 @@ class IosPikoPlatform(
 
     /** 在初始化及宿主应用回到前台（UIApplicationDidBecomeActiveNotification）时同步系统「减少动态效果」开关。 */
     fun refreshSystemMotion() {
+        increasedContrast = platform.UIKit.UIAccessibilityDarkerSystemColorsEnabled()
+        reducedTransparency = platform.UIKit.UIAccessibilityIsReduceTransparencyEnabled()
         motionScale.systemScale = if (UIAccessibilityIsReduceMotionEnabled()) 0f else 1f
     }
 

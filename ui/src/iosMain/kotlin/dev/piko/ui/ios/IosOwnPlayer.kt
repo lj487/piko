@@ -28,6 +28,8 @@ interface IosPlayerHost {
     val hasNext: Boolean
     val hasPrevious: Boolean
 
+    val unifiedControls: Boolean
+
     /** 双击、按钮一下跳多少秒。 */
     val skipSeconds: Int
 

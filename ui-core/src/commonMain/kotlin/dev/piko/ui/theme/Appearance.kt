@@ -34,6 +34,7 @@ data class Appearance(
     val einkMode: Boolean = false,
     /** 动画程度显式偏好（"Reduced" / "Standard" / "Expressive"），null 时跟随平台默认档。 */
     val motionPreference: String? = null,
+    val iosUnified: Boolean = false,
 )
 
 val LocalAppearance = staticCompositionLocalOf { Appearance() }
@@ -74,6 +75,7 @@ val Appearance.effectiveSeed: SeedTheme?
 
 @Composable
 fun Appearance.colorScheme(dark: Boolean): ColorScheme {
+    if (iosUnified) return iosColorScheme(dark, LocalPikoPlatform.current.increasedContrast)
     if (isEInk) return SeedTheme.EINK.light
     val theme = effectiveSeed
     val base = when {

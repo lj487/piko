@@ -1,6 +1,13 @@
 package dev.piko.ui
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.mutableStateOf
+import dev.piko.ui.theme.initialIosMode
+import dev.piko.ui.theme.LocalChooseIosMode
+import dev.piko.ui.theme.ThemeMode
+import dev.piko.ui.theme.isEInk
+import dev.piko.ui.navigation.MainTab
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -60,8 +67,42 @@ fun PikoApp(
     val driveAppearancePrefs by services.preferences.driveAppearancePrefsFlow.collectAsStateWithLifecycle(
         initialValue = services.preferences.currentSnapshot.driveAppearance,
     )
+    val unified = platform.usesIosProfile && MainTab.unified && dev.piko.shared.viewer.ViewerMode.data != null
+    val restoring = if (unified) services.clientManager.isInitializing.collectAsStateWithLifecycle().value else false
+    val chosenMode = remember(platform) { mutableStateOf<ThemeMode?>(null) }
+    val effective = if (unified) {
+        val systemDark = isSystemInDarkTheme()
+        // 首帧可能仍在恢复账号，先记录设备外观，等恢复结束后再判定是否全新安装。
+        val launchDark = remember(platform) { systemDark }
+        val initial = remember(platform, restoring) {
+            val manager = services.clientManager
+            initialIosMode(platform.readIosMode(), services.preferences.currentSnapshot, launchDark,
+                manager.currentClient.value != null || manager.accounts.value.accounts.isNotEmpty())
+        }
+        val mode = chosenMode.value ?: initial
+        if (!restoring) LaunchedEffect(platform, mode) {
+            if (platform.readIosMode() != mode.name) platform.saveIosMode(mode.name)
+        }
+        Appearance(mode = mode, iosUnified = true)
+    } else appearance
+    if (platform.usesIosProfile && !restoring) LaunchedEffect(platform, effective.mode, effective.isEInk) {
+        platform.applyInterfaceStyle(when {
+            effective.isEInk || effective.mode == ThemeMode.LIGHT -> 1
+            effective.mode == ThemeMode.DARK -> 2
+            else -> 0
+        })
+    }
+    val chooseMode: (ThemeMode) -> Unit = remember(platform) {
+        { next ->
+            if (next != ThemeMode.SYSTEM && chosenMode.value != next) {
+                platform.saveIosMode(next.name)
+                chosenMode.value = next
+            }
+        }
+    }
     platform.ProvideLocalizedEnvironment(effectiveLanguage) {
         CompositionLocalProvider(
+            LocalChooseIosMode provides chooseMode,
             LocalAppLanguage provides effectiveLanguage,
             LocalPikoServices provides services,
             LocalPikoPlatform provides platform,
@@ -109,7 +150,7 @@ fun PikoApp(
                 }
             }
             if (provideTheme) {
-                PikoTheme(appearance = appearance, content = appContent)
+                PikoTheme(appearance = effective, content = appContent)
             } else {
                 appContent()
             }

@@ -186,7 +186,9 @@ class PeopleStore(
         val owner = account ?: return
         if (coversFor === index || index.fromFolders) return
         // 索引里写着指纹的，封面地址直接拼得出来，不用问
-        val wanted = index.people.asSequence().filter { it.avatarHash.isBlank() }
+        val wanted = index.people.asSequence().filter { person ->
+            person.avatarHash.isBlank() && person.videoIds.none { !index.posters[it].isNullOrBlank() }
+        }
             .mapNotNull { it.videoIds.firstOrNull() }
             .filter { it !in index.posters && it !in index.files }.distinct().toList()
         val known = covers.value

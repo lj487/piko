@@ -84,17 +84,19 @@ internal fun WorkHost(
     val wrong by ViewerInbox.problem.collectAsStateWithLifecycle()
     val choices by settings.flow.collectAsStateWithLifecycle()
     val workspaceClipboard by services.preferences.autoDetectClipboardLinksFlow.collectAsStateWithLifecycle(initialValue = false)
+    val canImport = !dev.piko.ui.theme.LocalAppearance.current.iosUnified || choices.writes != ViewerWrites.VIEW
+    val detectImports = choices.clipboard && canImport
     val detectShares = workspaceClipboard && choices.writes == ViewerWrites.ALL
     val isVideoPlaying by rememberUpdatedState(videoPlaying)
     val offerShareLink by rememberUpdatedState(onShareLink)
     // 原生播放器盖住主界面时，仍按 App 是否在前台和视频是否播放来决定。
-    LaunchedEffect(platform, work, account, choices.clipboard, detectShares) {
-        if (!choices.clipboard && !detectShares) return@LaunchedEffect
-        if (choices.clipboard) work.imports.open(account)
+    LaunchedEffect(platform, work, account, detectImports, detectShares) {
+        if (!detectImports && !detectShares) return@LaunchedEffect
+        if (detectImports) work.imports.open(account)
         while (true) {
             if (!isVideoPlaying()) {
                 platform.changedClipboardText()?.let { text ->
-                    if (choices.clipboard) ViewerInbox.offerCopied(text)
+                    if (detectImports) ViewerInbox.offerCopied(text)
                     if (detectShares) {
                         ClipboardLinkDetection.session.detect(text, sharesOnly = true)?.let(offerShareLink)
                     }
@@ -117,7 +119,12 @@ internal fun WorkHost(
             }
         }
     }
-    if (incoming.isNotEmpty()) {
+    if (incoming.isNotEmpty() && !canImport) {
+        LaunchedEffect(incoming) {
+            ViewerInbox.clear()
+            services.postAppNotice("当前网盘权限不允许导入视频")
+        }
+    } else if (incoming.isNotEmpty()) {
         PikoDialog(
             onDismissRequest = { ViewerInbox.clear() },
             title = { Text(tr("导入 ${incoming.size} 个下载？", "Import ${incoming.size} downloads?", "${incoming.size} 件を取り込みますか？", "${incoming.size}개를 가져올까요?", "匯入 ${incoming.size} 個下載？")) },

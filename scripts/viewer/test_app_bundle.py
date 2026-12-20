@@ -4,21 +4,17 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from check_live_ipa import APP, EXT, check
+from check_app_bundle import APP, check
 
 
-class LivePackageTests(unittest.TestCase):
+class PackageTests(unittest.TestCase):
     def setUp(self):
         self.files = {}
         self.info = {}
-        for path, name, minimum, bundle in [(APP, "Piko", "15.0", "dev.test"),
-                                             (EXT, "PikoLive", "16.1", "dev.test.PikoLive")]:
-            source = Path(__file__).resolve().parents[2] / "iosApp" / name / "Info.plist"
-            info = plistlib.loads(source.read_bytes())
-            info.update(CFBundleIdentifier=bundle, MinimumOSVersion=minimum, CFBundleExecutable=name,
-                        CFBundleShortVersionString="2.0.2", CFBundleVersion="2000002")
-            self.info[path] = info
-            self.files[path + name] = b"binary"
+        info = plistlib.loads((Path(__file__).resolve().parents[2] / "iosApp/Piko/Info.plist").read_bytes())
+        info.update(CFBundleIdentifier="dev.test", MinimumOSVersion="15.0", CFBundleExecutable="Piko")
+        self.info[APP] = info
+        self.files[APP + "Piko"] = b"binary"
 
     def verify(self, resigned=False):
         data = io.BytesIO()
@@ -48,20 +44,18 @@ class LivePackageTests(unittest.TestCase):
     def test_original(self):
         self.verify()
 
-    def test_stripped_extension(self):
-        self.info.pop(EXT)
-        with self.assertRaises(KeyError):
+    def test_probe_rejected(self):
+        self.files[APP + "PlugIns/PikoLive.appex/PikoLive"] = b"test"
+        with self.assertRaises(ValueError):
             self.verify()
 
     def test_missing_binary(self):
-        self.files.pop(EXT + "PikoLive")
+        self.files.pop(APP + "Piko")
         with self.assertRaises(KeyError):
             self.verify()
 
     def test_bad_metadata(self):
-        for path, field, value in [(EXT, "CFBundleIdentifier", "other.live"), (EXT, "CFBundleVersion", "1"),
-                                   (APP, "NSSupportsLiveActivities", False), (APP, "CFBundleURLTypes", []),
-                                   (EXT, "MinimumOSVersion", "17.0"), (APP, "MinimumOSVersion", "16.1")]:
+        for path, field, value in [(APP, "CFBundleURLTypes", []), (APP, "MinimumOSVersion", "16.1")]:
             with self.subTest(field=field):
                 old = self.info[path][field]
                 self.info[path][field] = value
@@ -69,14 +63,11 @@ class LivePackageTests(unittest.TestCase):
                     self.verify()
                 self.info[path][field] = old
 
-    def test_resigned_requires_both_profiles(self):
-        self.info[EXT]["CFBundleIdentifier"] = "dev.test.renamed"
-        for path in (APP, EXT):
-            self.files[path + "_CodeSignature/CodeResources"] = b"signature"
-        self.files[APP + "embedded.mobileprovision"] = b"app"
+    def test_resigned_requires_profile(self):
+        self.files[APP + "_CodeSignature/CodeResources"] = b"signature"
         with self.assertRaises(KeyError):
             self.verify(True)
-        self.files[EXT + "embedded.mobileprovision"] = b"widget"
+        self.files[APP + "embedded.mobileprovision"] = b"app"
         self.verify(True)
 
 

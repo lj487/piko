@@ -61,6 +61,9 @@ import dev.piko.shared.viewer.DuplicateProgress
 import dev.piko.shared.viewer.DuplicateWork
 import dev.piko.shared.viewer.SameCode
 import dev.piko.shared.viewer.ViewerMode
+import dev.piko.shared.viewer.ViewerWrites
+import dev.piko.ui.theme.LocalAppearance
+import dev.piko.ui.components.PikoDialog
 import dev.piko.shared.viewer.imports.ImportOrganizer
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.PikoScaffold
@@ -104,7 +107,10 @@ private fun video(id: String, name: String, size: Long, hash: String) = FileStat
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist: List<FileStat>) -> Unit) {
-    val work = ViewerMode.data?.work?.copies ?: return
+    val data = ViewerMode.data ?: return
+    val work = data.work?.copies ?: return
+    val choices by data.settings.flow.collectAsStateWithLifecycle()
+    val writable = !LocalAppearance.current.iosUnified || choices.writes != ViewerWrites.VIEW
     val state by work.duplicates.collectAsStateWithLifecycle()
     val alike by work.alike.collectAsStateWithLifecycle()
     var shown by rememberSaveable { mutableStateOf("") }
@@ -118,7 +124,7 @@ fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist
         work.loadAlike()
     }
     // 多选：一次把好几组里多余的移走
-    var picking by rememberSaveable { mutableStateOf(false) }
+    var picking by rememberSaveable(writable) { mutableStateOf(false) }
     var picked by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val group = opened?.let { key -> alike.groups.firstOrNull { it.key == key } }
     val code = opened?.let { key -> state.report?.unclear?.firstOrNull { it.key == key } }
@@ -127,8 +133,8 @@ fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist
     val title = group?.kind?.label ?: code?.label ?: tr("重复文件", "Duplicates", "重複ファイル", "중복 파일", "重複檔案")
     PikoScaffold(topBar = { PikoTopBar(title = title, onBackClick = { if (group != null || code != null) close() else onBack() }) }) { padding ->
         when {
-            group != null -> AlikePage(work, group, padding, onPlay, close)
-            code != null -> CodePage(work, code, padding, onPlay, close)
+            group != null -> AlikePage(work, group, padding, onPlay, writable, close)
+            code != null -> CodePage(work, code, padding, onPlay, writable, close)
             else -> Column(Modifier.padding(padding).fillMaxSize()) {
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChipRow {
@@ -144,14 +150,14 @@ fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist
                             }
                         }
                     }
-                    if (kind == null) DuplicateHead(state, onAgain = { work.findDuplicates(again = true) }, onMove = { work.moveSame() }) else AlikeHead(alike, kind) { work.loadAlike() }
+                    if (kind == null) DuplicateHead(state, writable, onAgain = { work.findDuplicates(again = true) }, onMove = { work.moveSame() }) else AlikeHead(alike, kind) { work.loadAlike() }
                 }
                 if (kind == null) {
                     CodeList(state, codes, onPlay) { opened = it.key }
                 } else {
                     val groups = alike.groups.filter { it.kind == kind }
                     val movable = groups.filter { it.spare.isNotEmpty() }
-                    if (movable.isNotEmpty()) {
+                    if (writable && movable.isNotEmpty()) {
                         PickBar(
                             picking = picking,
                             count = movable.count { it.key in picked },
@@ -167,9 +173,10 @@ fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist
                     AlikeList(groups, lists.getValue(kind), onPlay, Modifier.weight(1f), if (picking) picked.toSet() else null) { each ->
                         if (!picking) opened = each.key else if (each.spare.isNotEmpty()) picked = if (each.key in picked) picked - each.key else picked + each.key
                     }
-                    if (picking) {
+                    if (writable && picking) {
                         val chosen = movable.filter { it.key in picked }
-                        Button(
+                        MoveButton(
+                            count = chosen.sumOf { it.spare.size },
                             enabled = chosen.isNotEmpty(),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                             onClick = {
@@ -188,7 +195,7 @@ fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist
 // ---- 列表 ----
 
 @Composable
-private fun DuplicateHead(state: DuplicateProgress, onAgain: () -> Unit, onMove: () -> Unit) {
+private fun DuplicateHead(state: DuplicateProgress, writable: Boolean, onAgain: () -> Unit, onMove: () -> Unit) {
     val report = state.report
     state.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     Moving(state.left, state.moved)
@@ -201,8 +208,8 @@ private fun DuplicateHead(state: DuplicateProgress, onAgain: () -> Unit, onMove:
             val metadata = report.same.size - exact
             Note(tr("完全重复 $exact 组，元数据匹配 $metadata 组，待人工确认 ${report.unclear.size} 组", "$exact exact groups, $metadata metadata matches, ${report.unclear.size} to review", "完全重複 $exact 組、メタデータ一致 $metadata 組、要確認 ${report.unclear.size} 組", "완전 중복 $exact 그룹, 메타데이터 일치 $metadata 그룹, 확인 ${report.unclear.size} 그룹", "完全重複 $exact 組，元資料匹配 $metadata 組，待人工確認 ${report.unclear.size} 組"))
             val extra = report.same.sumOf { it.extra.size }
-            if (extra > 0) {
-                Button(onClick = onMove, modifier = Modifier.fillMaxWidth()) {
+            if (writable && extra > 0) {
+                MoveButton(count = extra, onClick = onMove, modifier = Modifier.fillMaxWidth()) {
                     Text(tr("把判定重复的 $extra 个移到待删除（${ImportOrganizer.sizeText(report.extraBytes)}）", "Move $extra matched duplicates (${ImportOrganizer.sizeText(report.extraBytes)})", "重複と判定した $extra 件を移動（${ImportOrganizer.sizeText(report.extraBytes)}）", "중복으로 판정한 ${extra}개 이동(${ImportOrganizer.sizeText(report.extraBytes)})", "把判定重複的 $extra 個移到待刪除（${ImportOrganizer.sizeText(report.extraBytes)}）"))
                 }
                 Note(tr("指纹和大小一致，或不同指纹但大小、宽高一致且时长差不超过1秒。没有逐帧比较；确认后移到 /_待删除/重复。", "Same fingerprint and size, or same size and dimensions with duration within 1 second. No frame-by-frame comparison. Review before moving.", "指紋とサイズが一致、またはサイズと解像度が一致し長さの差が1秒以内。フレーム比較は未実施。移動前に確認してください。", "지문과 크기가 같거나 크기와 해상도가 같고 길이 차이가 1초 이내입니다. 프레임 비교는 하지 않았습니다. 이동 전 확인하세요.", "指紋和大小一致，或不同指紋但大小、寬高一致且時長差不超過1秒。沒有逐幀比較；確認後移到 /_待删除/重复。"))
@@ -359,7 +366,7 @@ private fun Shot(model: Any, modifier: Modifier, onPlay: (() -> Unit)? = null) {
 // ---- 一组里留哪些 ----
 
 @Composable
-private fun AlikePage(work: DuplicateWork, group: AlikeGroup, padding: PaddingValues, onPlay: (FileStat, List<FileStat>) -> Unit, onDone: () -> Unit) {
+private fun AlikePage(work: DuplicateWork, group: AlikeGroup, padding: PaddingValues, onPlay: (FileStat, List<FileStat>) -> Unit, writable: Boolean, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var kept by rememberSaveable(group.key) { mutableStateOf(group.kept.toList()) }
     val frames = remember(group.key) { mutableStateMapOf<String, List<ByteArray>>() }
@@ -370,11 +377,11 @@ private fun AlikePage(work: DuplicateWork, group: AlikeGroup, padding: PaddingVa
     Column(Modifier.padding(padding).fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (group.note.isNotEmpty()) Note(group.note)
-            Note(tr("点画面看。勾上的留着，没勾的移到 /_待删除/重复，字幕跟着走。", "Tap a picture to watch. Ticked ones stay, the rest go to /_待删除/重复 with their subtitles.", "画像をタップで再生。チェックした方を残します。", "그림을 누르면 재생. 선택한 것을 남깁니다.", "點畫面看。勾上的留著，沒勾的移到 /_待删除/重复，字幕跟著走。"))
+            if (writable) Note(tr("点画面看。勾上的留着，没勾的移到 /_待删除/重复，字幕跟着走。", "Tap a picture to watch. Ticked ones stay, the rest go to /_待删除/重复 with their subtitles.", "画像をタップで再生。チェックした方を残します。", "그림을 누르면 재생. 선택한 것을 남깁니다.", "點畫面看。勾上的留著，沒勾的移到 /_待删除/重复，字幕跟著走。"))
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
             items(group.files, key = { it.id }) { file ->
-                AlikeRow(file, file.locked || file.id in kept, frames[file.id].orEmpty(), onPlay = { onPlay(videos.first { it.id == file.id }, videos) }) { on -> kept = if (on) kept + file.id else kept - file.id }
+                AlikeRow(file, writable, file.locked || file.id in kept, frames[file.id].orEmpty(), onPlay = { onPlay(videos.first { it.id == file.id }, videos) }) { on -> kept = if (on) kept + file.id else kept - file.id }
             }
         }
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -399,13 +406,13 @@ private fun AlikePage(work: DuplicateWork, group: AlikeGroup, padding: PaddingVa
                         looking = false
                     }
                 }) { Text(tr("看画面", "Compare frames", "画面を見る", "화면 보기", "看畫面")) }
-                TextButton(onClick = {
+                if (writable) TextButton(onClick = {
                     work.apart(group)
                     onDone()
                 }) { Text(tr("不是重复", "Not duplicates", "重複ではない", "중복 아님", "不是重複")) }
             }
-            Button(
-                enabled = gone.isNotEmpty() && gone.size < group.files.size,
+            if (writable) MoveButton(
+                count = gone.size, enabled = gone.isNotEmpty() && gone.size < group.files.size,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     work.settle(group, gone)
@@ -421,10 +428,10 @@ private fun moveLabel(count: Int, bytes: Long): String =
     else tr("移走 $count 个（${ImportOrganizer.sizeText(bytes)}）", "Move $count away (${ImportOrganizer.sizeText(bytes)})", "$count 件を移動（${ImportOrganizer.sizeText(bytes)}）", "${count}개 옮기기(${ImportOrganizer.sizeText(bytes)})", "移走 $count 個（${ImportOrganizer.sizeText(bytes)}）")
 
 @Composable
-private fun AlikeRow(file: AlikeFile, on: Boolean, frames: List<ByteArray>, onPlay: () -> Unit, onChange: (Boolean) -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(enabled = !file.locked) { onChange(!on) }.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+private fun AlikeRow(file: AlikeFile, writable: Boolean, on: Boolean, frames: List<ByteArray>, onPlay: () -> Unit, onChange: (Boolean) -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(enabled = writable && !file.locked) { onChange(!on) }.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Checkbox(checked = on, enabled = !file.locked, onCheckedChange = onChange)
+            if (writable) Checkbox(checked = on, enabled = !file.locked, onCheckedChange = onChange)
             Shot(videoThumbnailUrlOf(file.hash, large = true), Modifier.width(120.dp), onPlay)
             Column(Modifier.weight(1f)) {
                 Text(file.name, style = MaterialTheme.typography.bodySmall)
@@ -446,20 +453,20 @@ private fun AlikeRow(file: AlikeFile, on: Boolean, frames: List<ByteArray>, onPl
 private fun subtitleText(count: Int): String = if (count > 0) tr(" · 字幕 $count", " · $count subtitles", " · 字幕 $count", " · 자막 $count", " · 字幕 $count") else ""
 
 @Composable
-private fun CodePage(work: DuplicateWork, group: SameCode, padding: PaddingValues, onPlay: (FileStat, List<FileStat>) -> Unit, onDone: () -> Unit) {
+private fun CodePage(work: DuplicateWork, group: SameCode, padding: PaddingValues, onPlay: (FileStat, List<FileStat>) -> Unit, writable: Boolean, onDone: () -> Unit) {
     var kept by rememberSaveable(group.key) { mutableStateOf(group.copies.map { it.row.id }) }
     val gone = group.copies.filter { it.row.id !in kept }
     val videos = remember(group) { group.copies.map { it.asVideo() } }
     Column(Modifier.padding(padding).fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp)) {
-            Note(tr("点画面看。勾上的留着，没勾的移到 /_待删除/重复。", "Tap a picture to watch. Ticked ones stay, the rest go to /_待删除/重复.", "画像をタップで再生。チェックした方を残します。", "그림을 누르면 재생. 선택한 것을 남깁니다.", "點畫面看。勾上的留著，沒勾的移到 /_待删除/重复。"))
+            if (writable) Note(tr("点画面看。勾上的留着，没勾的移到 /_待删除/重复。", "Tap a picture to watch. Ticked ones stay, the rest go to /_待删除/重复.", "画像をタップで再生。チェックした方を残します。", "그림을 누르면 재생. 선택한 것을 남깁니다.", "點畫面看。勾上的留著，沒勾的移到 /_待删除/重复。"))
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
             items(group.copies, key = { it.row.id }) { copy ->
                 val on = copy.row.id in kept
                 val change = { kept = if (on) kept - copy.row.id else kept + copy.row.id }
-                Row(Modifier.fillMaxWidth().clickable { change() }.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Checkbox(checked = on, onCheckedChange = { change() })
+                Row(Modifier.fillMaxWidth().clickable(enabled = writable) { change() }.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (writable) Checkbox(checked = on, onCheckedChange = { change() })
                     Shot(videos.first { it.id == copy.row.id }.thumbnailLink, Modifier.width(120.dp), onPlay = { onPlay(videos.first { it.id == copy.row.id }, videos) })
                     Column(Modifier.weight(1f)) {
                         Text(copy.where, style = MaterialTheme.typography.bodySmall)
@@ -468,9 +475,9 @@ private fun CodePage(work: DuplicateWork, group: SameCode, padding: PaddingValue
                 }
             }
         }
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Button(
-                enabled = kept.isNotEmpty(),
+        if (writable) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            MoveButton(
+                count = gone.size, enabled = kept.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     work.settle(group, gone)
@@ -479,6 +486,29 @@ private fun CodePage(work: DuplicateWork, group: SameCode, padding: PaddingValue
             ) { Text(moveLabel(gone.size, gone.sumOf { it.row.size })) }
         }
     }
+}
+
+@Composable
+private fun MoveButton(count: Int, onClick: () -> Unit, modifier: Modifier, enabled: Boolean = true,
+                       content: @Composable () -> Unit) {
+    val ios = LocalAppearance.current.iosUnified
+    var confirm by remember(count) { mutableStateOf(false) }
+    Button(enabled = enabled && (!ios || count > 0), modifier = modifier,
+        onClick = { if (ios) confirm = true else onClick() }) { content() }
+    if (ios && enabled && confirm) PikoDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("确认移动 $count 个重复文件？") },
+        text = { Text("所选文件将移至 /_待删除/重复。请核对保留的文件和移动范围。") },
+        confirmButton = {
+            TextButton(onClick = {
+                if (confirm && ViewerMode.gate?.writes in listOf(ViewerWrites.LIBRARY, ViewerWrites.ALL)) {
+                    confirm = false
+                    onClick()
+                }
+            }) { Text("确认移动") }
+        },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
+    )
 }
 
 private const val MOST_FRAMES = 6

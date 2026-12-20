@@ -264,7 +264,6 @@ final class PrivacyLock: NSObject, IosPrivacyLockDelegate {
         access.coverWindow?.rootViewController = nil
         access.coverWindow = nil
         if permitsLiveDetails { PlayerScreen.current?.privacyChanged(false) }
-        LiveProbe.shared.resumeLink()
     }
 }
 

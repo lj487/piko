@@ -388,6 +388,20 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         transport.following.isEnabled = host.hasNext
         listButton.isHidden = host.queueCount <= 1
         let skip = Int(host.skipSeconds)
+        if host.unifiedControls {
+            transport.back.accessibilityLabel = "后退\(skip)秒"
+            transport.forward.accessibilityLabel = "前进\(skip)秒"
+            route.activeTintColor = .systemBlue
+            pipButton.accessibilityLabel = "画中画"
+            for button in [transport.previous, transport.back, transport.forward, transport.following] {
+                button.layer.shadowOpacity = 0
+                button.backgroundColor = UIColor.black.withAlphaComponent(
+                    UIAccessibility.isReduceTransparencyEnabled ? 1 : 0.45
+                )
+                button.layer.cornerRadius = button.bounds.height / 2
+                button.layer.masksToBounds = true
+            }
+        }
         transport.back.setImage(Self.skipImage("gobackward", skip), for: .normal)
         transport.forward.setImage(Self.skipImage("goforward", skip), for: .normal)
         speedButton.setTitle(Self.speedText(speed), for: .normal)
@@ -637,6 +651,11 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
 
     /// 窄的时候进度条自己一行，在按钮上面；宽的时候放在两组按钮中间。
     private func placeLine() {
+        if host?.unifiedControls == true {
+            for button in [transport.previous, transport.back, transport.forward, transport.following] {
+                button.layer.cornerRadius = button.bounds.height / 2
+            }
+        }
         let insets = view.safeAreaInsets
         let usable = view.bounds.width - max(16, insets.left) - max(16, insets.right)
         turnButton.isHidden = usable < 288
@@ -921,7 +940,8 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         let full = shown && !locked
         chrome.isUserInteractionEnabled = full
         chrome.accessibilityElementsHidden = !full
-        UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+        let duration = host?.unifiedControls == true && UIAccessibility.isReduceMotionEnabled ? 0.0 : 0.25
+        UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
             for part in [self.topShade, self.bottomShade, self.titleLabel, self.line] as [UIView] { part.alpha = full ? 1 : 0 }
             for group in [self.outputs, self.leftGroup, self.rightGroup] { group.setVisible(full) }
             self.closeButton.setVisible(full)
@@ -943,6 +963,7 @@ final class PlayerScreen: UIViewController, IosPlayerScreen {
         hiding?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.chromeShown else { return }
+            if self.host?.unifiedControls == true && UIAccessibility.isVoiceOverRunning { return }
             // 停着、在拖、开着面板、还没放起来时留着
             let busy = !self.locked && (!self.playing || self.spinner.isAnimating || self.scrubbing || self.panel != nil || self.player == nil)
             if busy { self.keepChrome() } else { self.showChrome(false) }

@@ -16,29 +16,30 @@ import kotlinx.coroutines.*
 import kotlin.time.Clock
 import kotlin.time.Instant
 
-private fun ViewerData.preferences(change: (TaskPreferences) -> TaskPreferences) =
+internal fun ViewerData.preferences(change: (TaskPreferences) -> TaskPreferences) =
     settings.change { it.copy(details = change(it.details)) }
 
 @Composable
-internal fun TaskOptions(data: ViewerData) {
+internal fun TaskOptions(data: ViewerData, showLayout: Boolean = true) {
     val choices by data.settings.flow.collectAsState()
     val prefs = choices.details
-    SectionTitle("任务详情")
-    ChipRow {
-        listOf("精简显示", "完整显示", "记住上次选择").forEach { mode ->
-            Chip(mode, prefs.mode == mode) { data.preferences { it.copy(mode = mode) } }
-        }
-    }
     @Composable fun toggle(title: String, checked: Boolean, set: (TaskPreferences, Boolean) -> TaskPreferences) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f))
             Switch(checked, { value -> data.preferences { set(it, value) } })
         }
     }
+    SectionTitle("任务详情")
+    ChipRow {
+        listOf("精简显示", "完整显示", "记住上次选择").forEach { mode ->
+            Chip(mode, prefs.mode == mode) { data.preferences { it.copy(mode = mode) } }
+        }
+    }
     toggle("显示步骤耗时", prefs.duration) { p, b -> p.copy(duration = b) }
     toggle("显示完整文件路径", prefs.paths) { p, b -> p.copy(paths = b) }
     toggle("显示详细错误原因", prefs.errors) { p, b -> p.copy(errors = b) }
     toggle("新失败时自动展开一次", prefs.autoExpand) { p, b -> p.copy(autoExpand = b) }
+    if (!showLayout) return
     SectionTitle("人物和片库海报墙")
     toggle("显示无码和字幕角标", prefs.badges) { p, b -> p.copy(badges = b) }
     ChipRow {
@@ -65,7 +66,7 @@ internal fun TaskOptions(data: ViewerData) {
             }
             for (delta in listOf(-1, 1)) if (index + delta in prefs.modules.indices) {
                 TextButton(onClick = { data.preferences { p ->
-                    p.copy(modules = p.modules.toMutableList().apply { add(index + delta, removeAt(index)) })
+                    p.moveModule(name, delta)
                 } }) { Text(if (delta < 0) "上移" else "下移") }
             }
         }
@@ -109,7 +110,7 @@ internal fun TaskCenter(data: ViewerData, page: String) {
 }
 
 @Composable
-private fun TaskCard(data: ViewerData, op: Operation, run: TaskRun?, prefs: TaskPreferences) {
+internal fun TaskCard(data: ViewerData, op: Operation, run: TaskRun?, prefs: TaskPreferences) {
     val h = run?.header
     var expanded by remember(data, op, prefs.mode) {
         mutableStateOf(prefs.mode == "完整显示" || (prefs.mode == "记住上次选择" && op.name in prefs.expanded))
@@ -123,9 +124,21 @@ private fun TaskCard(data: ViewerData, op: Operation, run: TaskRun?, prefs: Task
         if (hasFailure && !failedBefore && prefs.autoExpand) expanded = true
         failedBefore = hasFailure
     }
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    val ios = dev.piko.ui.theme.LocalAppearance.current.iosUnified
+    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        shape = if (ios) androidx.compose.foundation.shape.RoundedCornerShape(20.dp) else CardDefaults.shape,
+        colors = if (ios) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            else CardDefaults.cardColors()) {
         Column(Modifier.padding(12.dp)) {
-            Text(op.title + " · " + (h?.summary?.state?.label ?: "操作说明"), style = MaterialTheme.typography.titleSmall)
+            val status = h?.summary?.state?.label ?: "操作说明"
+            if (ios) Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(op.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text(status, style = MaterialTheme.typography.labelLarge, color = when (h?.summary?.state) {
+                    StepState.FAILED, StepState.PARTIAL -> MaterialTheme.colorScheme.error
+                    StepState.ACTIVE -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                })
+            } else Text(op.title + " · " + status, style = MaterialTheme.typography.titleSmall)
             if (h != null) {
                 Note(h.summary.text)
                 if (h.stamp > 0) Note("最近更新 ${Instant.fromEpochMilliseconds(h.stamp)}")

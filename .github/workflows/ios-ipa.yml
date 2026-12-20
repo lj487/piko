@@ -53,8 +53,6 @@ on:
         required: false
       APPLE_PROVISION_PROFILE_BASE64:
         required: false
-      APPLE_LIVE_PROVISION_PROFILE_BASE64:
-        required: false
 
 permissions:
   contents: read
@@ -286,7 +284,6 @@ jobs:
           CERT_P12: ${{ secrets.APPLE_CERT_P12_BASE64 }}
           CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
           PROFILE: ${{ secrets.APPLE_PROVISION_PROFILE_BASE64 }}
-          LIVE_PROFILE: ${{ secrets.APPLE_LIVE_PROVISION_PROFILE_BASE64 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -310,13 +307,6 @@ jobs:
             cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID_VALUE.mobileprovision"
             echo "PIKO_PROFILE_UUID=$UUID_VALUE" >> "$GITHUB_ENV"
             rm -f "$RUNNER_TEMP/profile.mobileprovision"
-            : "${LIVE_PROFILE:?Manual signing requires APPLE_LIVE_PROVISION_PROFILE_BASE64 for PikoLive}"
-            printf '%s' "$LIVE_PROFILE" | openssl base64 -d -A -out "$RUNNER_TEMP/live.mobileprovision"
-            LIVE_UUID="$(security cms -D -i "$RUNNER_TEMP/live.mobileprovision" | plutil -extract UUID raw -)"
-            test -n "$LIVE_UUID"
-            cp "$RUNNER_TEMP/live.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$LIVE_UUID.mobileprovision"
-            echo "PIKO_LIVE_PROFILE_UUID=$LIVE_UUID" >> "$GITHUB_ENV"
-            rm -f "$RUNNER_TEMP/live.mobileprovision"
           fi
           rm -f "$RUNNER_TEMP/cert.p12"
 
@@ -339,7 +329,6 @@ jobs:
                 "DEVELOPMENT_TEAM=$PIKO_TEAM_ID" \
                 "CODE_SIGN_IDENTITY=$PIKO_SIGN_IDENTITY" \
                 "PIKO_APP_PROFILE=$PIKO_PROFILE_UUID" \
-                "PIKO_LIVE_PROFILE=$PIKO_LIVE_PROFILE_UUID" \
                 "MARKETING_VERSION=$VERSION" \
                 "CURRENT_PROJECT_VERSION=$VERSION_CODE" \
                 "PIKO_TEAM_ID=$PIKO_TEAM_ID" \
@@ -362,7 +351,6 @@ jobs:
             <key>provisioningProfiles</key>
             <dict>
               <key>$BUNDLE_ID</key><string>$PIKO_PROFILE_UUID</string>
-              <key>$BUNDLE_ID.PikoLive</key><string>$PIKO_LIVE_PROFILE_UUID</string>
             </dict>
           </dict>
           </plist>
@@ -472,18 +460,8 @@ jobs:
           esac
           test "$(plutil -extract MinimumOSVersion raw "$RUNNER_TEMP/ipa-Info.plist")" = "15.0"
           test "$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/ipa-Info.plist")" = "$VERSION"
-          python3 scripts/viewer/test_live_ipa.py
-          python3 scripts/viewer/check_live_ipa.py "$OUT"
-          unzip -p "$OUT" "Payload/Piko.app/PlugIns/PikoLive.appex/PikoLive" > "$RUNNER_TEMP/ipa-PikoLive"
-          lipo -verify_arch arm64 "$RUNNER_TEMP/ipa-PikoLive"
-          if otool -L "$RUNNER_TEMP/ipa-PikoLive" | grep -E 'MobileVLCKit|PikoKit'; then
-            echo "Unexpected application dependency in PikoLive" >&2
-            exit 1
-          fi
-          if [ "$HAS_SIGNING" = true ]; then
-            ditto -x -k "$OUT" "$RUNNER_TEMP/live-signature"
-            codesign --verify --strict "$RUNNER_TEMP/live-signature/Payload/Piko.app/PlugIns/PikoLive.appex"
-          fi
+          python3 scripts/viewer/test_app_bundle.py
+          python3 scripts/viewer/check_app_bundle.py "$OUT"
           ls -lh dist
 
       - name: Upload logs on failure

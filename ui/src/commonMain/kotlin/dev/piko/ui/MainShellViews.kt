@@ -229,6 +229,11 @@ internal fun MainHomeContent(
 ) {
     val motion = LocalPikoMotion.current
     var viewerTasks by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf(false) }
+    val iosViewer = if (MainTab.unified && LocalPikoPlatform.current.usesIosProfile) ViewerMode.data else null
+    var iosTasks by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf("transfers") }
+    var focusedTask by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf("") }
+    val tabStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    var fromProfile by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf(false) }
     val mainContent: @Composable () -> Unit = {
         AnimatedContent(
             targetState = currentTab,
@@ -240,92 +245,139 @@ internal fun MainHomeContent(
         ) { tab ->
             // 分类栏在子页面 Scaffold 外。由这一层消费安全区，子页面不会再重复留白。
             val viewerInsets = if (MainTab.unified) LocalViewerInsets.current else Modifier
-            when (tab) {
-                MainTab.FILES -> {
-                    WorkspaceContextHost(
-                        model = workspaceModel,
-                        onPlay = onPlayVideo,
-                        onOpenDocument = onOpenDocument,
-                        onReveal = { file -> onRevealById(file.id) },
-                        onTransfers = onOpenTransfers,
-                        onOpenSpaceMap = onOpenSpaceMap,
-                        onMinimize = { workspaceModel.minimizeContext(workspaceModel.contexts.activeContextId.value) },
-                        retainedStates = workspaceUiStates.takeIf { tab == currentTab },
-                    ) {
-                        key(fileBrowser) {
-                            FilesScreen(
-                                onNavigateToVideoPlayer = onPlayVideo,
-                                onOpenDocument = onOpenDocument,
-                                scrollToTopRequests = filesScrollToTop,
-                                onOpenTransfers = onOpenTransfers,
-                                onOpenDuplicateReport = onOpenDuplicateReport,
-                                feedShown = feedShown && !feedSuspended,
-                                onFeedShownChange = onFeedShownChange,
-                                onOpenSelectedFeed = onOpenSelectedFeed,
-                                feedStashed = feedSuspended,
-                                onResumeFeed = onResumeFeed,
-                                feedBlockedReason = feedBlockedReason,
-                                feedTabId = feedDetourTab,
-                                addLinkInSidePanel = panelFits,
-                                feedFrame = feedFrame,
-                                addressDestinations = addressDestinations,
-                                browserSession = fileBrowser,
-                                onLibraryLeft = onLeaveLibrary,
-                                canLeaveOrigin = canLeaveOrigin,
-                                onRevealInDrive = { file -> onRevealById(file.id) },
-                                onOpenSpaceMap = onOpenSpaceMap,
-                            )
-                        }
-                    }
-                }
-                MainTab.TRANSFERS -> {
-                    Column(Modifier.fillMaxSize().then(viewerInsets)) {
-                        if (MainTab.unified) {
-                            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                                dev.piko.ui.viewer.ChipRow {
-                                    dev.piko.ui.viewer.Chip(tr("传输与云端", "Transfers", "転送", "", "傳輸與雲端"), !viewerTasks) { viewerTasks = false }
-                                    dev.piko.ui.viewer.Chip(tr("片库与电脑任务", "Library & remote", "ライブラリとリモート", "", "片庫與電腦任務"), viewerTasks) { viewerTasks = true }
-                                }
+            val content: @Composable () -> Unit = {
+                when (tab) {
+                    MainTab.FILES -> {
+                        WorkspaceContextHost(
+                            model = workspaceModel,
+                            onPlay = onPlayVideo,
+                            onOpenDocument = onOpenDocument,
+                            onReveal = { file -> onRevealById(file.id) },
+                            onTransfers = onOpenTransfers,
+                            onOpenSpaceMap = onOpenSpaceMap,
+                            onMinimize = { workspaceModel.minimizeContext(workspaceModel.contexts.activeContextId.value) },
+                            retainedStates = workspaceUiStates.takeIf { tab == currentTab },
+                        ) {
+                            key(fileBrowser) {
+                                FilesScreen(
+                                    onNavigateToVideoPlayer = onPlayVideo,
+                                    onOpenDocument = onOpenDocument,
+                                    scrollToTopRequests = filesScrollToTop,
+                                    onOpenTransfers = onOpenTransfers,
+                                    onOpenDuplicateReport = onOpenDuplicateReport,
+                                    feedShown = feedShown && !feedSuspended,
+                                    onFeedShownChange = onFeedShownChange,
+                                    onOpenSelectedFeed = onOpenSelectedFeed,
+                                    feedStashed = feedSuspended,
+                                    onResumeFeed = onResumeFeed,
+                                    feedBlockedReason = feedBlockedReason,
+                                    feedTabId = feedDetourTab,
+                                    addLinkInSidePanel = panelFits,
+                                    feedFrame = feedFrame,
+                                    addressDestinations = addressDestinations,
+                                    browserSession = fileBrowser,
+                                    onLibraryLeft = onLeaveLibrary,
+                                    canLeaveOrigin = canLeaveOrigin,
+                                    onRevealInDrive = { file -> onRevealById(file.id) },
+                                    onOpenSpaceMap = onOpenSpaceMap,
+                                )
                             }
                         }
-                        Box(Modifier.weight(1f)) {
-                            if (MainTab.unified && viewerTasks) viewerTab(tab)
-                            else TransfersScreen(
-                                state = workspaceModel.transfers,
-                                onCreateImport = onCreateImportFromTransfers,
-                                scrollToTopRequests = transfersScrollToTop,
-                                onOpenCloudFile = onOpenCloudFile,
-                                onNavigateToVideoPlayer = onPlayLocal,
+                    }
+                    MainTab.TRANSFERS -> {
+                        Column(Modifier.fillMaxSize().then(viewerInsets)) {
+                            if (iosViewer != null) {
+                                dev.piko.ui.viewer.IosHeader(tab.title, back = if (!fromProfile) null else ({
+                                    fromProfile = false
+                                    onSelectMainTab(MainTab.SETTINGS)
+                                }))
+                            }
+                            if (MainTab.unified) {
+                                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                                    dev.piko.ui.viewer.ChipRow {
+                                        if (iosViewer != null) {
+                                            val runs by iosViewer.tasks.runs.collectAsStateWithLifecycle(initialValue = iosViewer.tasks.current())
+                                            val configured = (runs[dev.piko.shared.viewer.Operation.JASNA]?.header?.stamp ?: 0L) > 0L
+                                            val groups = buildList {
+                                                add("transfers" to "下载与传输")
+                                                add("library" to "片库任务")
+                                                if (configured || iosTasks == "computer") add("computer" to "电脑任务")
+                                            }
+                                            for ((id, label) in groups) {
+                                                dev.piko.ui.viewer.Chip(label, iosTasks == id) {
+                                                    focusedTask = ""
+                                                    iosTasks = id
+                                                }
+                                            }
+                                        } else {
+                                            dev.piko.ui.viewer.Chip(tr("传输与云端", "Transfers", "転送", "", "傳輸與雲端"), !viewerTasks) { viewerTasks = false }
+                                            dev.piko.ui.viewer.Chip(tr("片库与电脑任务", "Library & remote", "ライブラリとリモート", "", "片庫與電腦任務"), viewerTasks) { viewerTasks = true }
+                                        }
+                                    }
+                                }
+                            }
+                            Box(Modifier.weight(1f)) {
+                                if (iosViewer != null && iosTasks != "transfers") {
+                                    dev.piko.ui.viewer.IosTasks(iosViewer, iosTasks == "computer", focusedTask) { focusedTask = "" }
+                                } else if (iosViewer == null && MainTab.unified && viewerTasks) viewerTab(tab)
+                                else TransfersScreen(
+                                    state = workspaceModel.transfers,
+                                    onCreateImport = onCreateImportFromTransfers,
+                                    scrollToTopRequests = transfersScrollToTop,
+                                    onOpenCloudFile = onOpenCloudFile,
+                                    onNavigateToVideoPlayer = onPlayLocal,
+                                )
+                            }
+                        }
+                    }
+                    MainTab.LIBRARY -> Column(Modifier.fillMaxSize().then(viewerInsets)) {
+                        if (iosViewer == null) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                            dev.piko.ui.viewer.ChipRow {
+                                dev.piko.ui.viewer.Chip("影片与分类", true) { onTabClick(MainTab.LIBRARY) }
+                                dev.piko.ui.viewer.Chip("网盘管理", false) { onTabClick(MainTab.FILES) }
+                            }
+                        }
+                        Box(Modifier.weight(1f)) { viewerTab(tab) }
+                    }
+                    MainTab.PEOPLE, MainTab.RECENT -> Box(Modifier.fillMaxSize().then(viewerInsets)) { viewerTab(tab) }
+                    MainTab.SETTINGS -> Box(Modifier.fillMaxSize().then(viewerInsets)) {
+                        if (iosViewer != null) {
+                            dev.piko.ui.viewer.IosProfile(
+                                data = iosViewer,
+                                onLogout = onLogout,
+                                openPane = onOpenProfilePane,
+                                openLibrary = onOpenLibraryFromProfile,
+                                playCached = { id, name -> onPlayLocal(id, name, null) },
+                                openTasks = { target, operation ->
+                                    fromProfile = true
+                                    focusedTask = operation?.name.orEmpty()
+                                    iosTasks = target
+                                    if (target == "transfers") {
+                                        workspaceModel.transfers.changeFilter(dev.piko.shared.state.TransferKind.DOWNLOAD)
+                                    }
+                                    onOpenTransfers()
+                                },
                             )
-                        }
+                        } else ProfileScreen(
+                            viewerRows = if (ViewerMode.active) ({ viewerTab(tab) }) else null,
+                            onLogout = onLogout,
+                            onOpenPane = onOpenProfilePane,
+                            selectedPane = null,
+                            onOpenLibrary = onOpenLibraryFromProfile,
+                        )
                     }
-                }
-                MainTab.LIBRARY -> Column(Modifier.fillMaxSize().then(viewerInsets)) {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        dev.piko.ui.viewer.ChipRow {
-                            dev.piko.ui.viewer.Chip("影片与分类", true) { onTabClick(MainTab.LIBRARY) }
-                            dev.piko.ui.viewer.Chip("网盘管理", false) { onTabClick(MainTab.FILES) }
-                        }
-                    }
-                    Box(Modifier.weight(1f)) { viewerTab(tab) }
-                }
-                MainTab.PEOPLE, MainTab.RECENT -> Box(Modifier.fillMaxSize().then(viewerInsets)) { viewerTab(tab) }
-                MainTab.SETTINGS -> Box(Modifier.fillMaxSize().then(viewerInsets)) {
-                    ProfileScreen(
-                        viewerRows = if (ViewerMode.active) ({ viewerTab(tab) }) else null,
-                        onLogout = onLogout,
-                        onOpenPane = onOpenProfilePane,
-                        selectedPane = null,
-                        onOpenLibrary = onOpenLibraryFromProfile,
-                    )
                 }
             }
+            if (iosViewer != null) tabStates.SaveableStateProvider(tab.name, content) else content()
         }
     }
 
     Box(Modifier.fillMaxSize()) {
         BackHandler(enabled = currentTab != MainTab.home && !feedFullScreen) {
-            onSelectMainTab(if (currentTab.inBar != currentTab) currentTab.inBar else MainTab.home)
+            if (iosViewer != null && currentTab == MainTab.TRANSFERS && fromProfile) {
+                fromProfile = false
+                onSelectMainTab(MainTab.SETTINGS)
+            } else onSelectMainTab(if (currentTab.inBar != currentTab) currentTab.inBar else MainTab.home)
         }
 
         val activeContextId by workspaceModel.contexts.activeContextId.collectAsStateWithLifecycle()
@@ -347,7 +399,15 @@ internal fun MainHomeContent(
         CompositionLocalProvider(
             LocalWindowCaption provides if (feedFullScreen) null else LocalWindowCaption.current,
         ) {
-            NavigationSuiteScaffold(
+            if (iosViewer != null && !sidebarMode && !selectingFiles) {
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f)) { mainContent() }
+                    dev.piko.ui.viewer.IosNavigation(currentTab, rememberActiveTransferCount()) {
+                        fromProfile = false
+                        onTabClick(it)
+                    }
+                }
+            } else NavigationSuiteScaffold(
                 containerColor = if (sidebarMode) MaterialTheme.colorScheme.frame else MaterialTheme.colorScheme.background,
                 navigationItems = {
                     val activeTransferCount = if (sidebarMode) 0 else rememberActiveTransferCount()

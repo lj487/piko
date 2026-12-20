@@ -72,6 +72,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun hasAppearanceSectionMatches(searchQuery: String): Boolean {
+    if (LocalAppearance.current.iosUnified) return false
     if (searchQuery.isBlank()) return true
     val sessionManager = LocalPikoServices.current.preferences
     val platform = LocalPikoPlatform.current
@@ -129,6 +130,7 @@ internal fun AppearanceSettingsSection(
     val platform = LocalPikoPlatform.current
     val appearance = LocalAppearance.current
     val motionScale = platform.motionScale
+    if (appearance.iosUnified) return
     val scope = rememberCoroutineScope()
 
     val appLanguage by sessionManager.appLanguageFlow.collectAsStateWithLifecycle(initialValue = AppLanguage.SYSTEM)
@@ -138,24 +140,7 @@ internal fun AppearanceSettingsSection(
     var showLanguage by remember { mutableStateOf(false) }
     val systemLanguageLabel = systemLanguageOptionLabel()
 
-    if (showLanguage) {
-        SettingsChoiceDialog(
-            icon = Icons.Outlined.Language,
-            title = tr("语言", "Language", "言語", "언어", "語言"),
-            onDismiss = { showLanguage = false },
-        ) {
-            AppLanguage.selectable.forEach { language ->
-                SettingsChoiceOption(
-                    title = if (language == AppLanguage.SYSTEM) systemLanguageLabel else language.nativeLabel,
-                    selected = appLanguage == language,
-                    onClick = {
-                        scope.launch { sessionManager.setAppLanguage(language) }
-                        showLanguage = false
-                    },
-                )
-            }
-        }
-    }
+    if (showLanguage) LanguageDialog(appLanguage, systemLanguageLabel) { showLanguage = false }
 
     fun match(vararg terms: String): Boolean = matchesSettingsQuery(searchQuery, *terms)
 
@@ -635,4 +620,37 @@ private fun ColorSwatch(
             }
         }
     }
+}
+
+@Composable
+private fun LanguageDialog(appLanguage: AppLanguage, systemLanguageLabel: String, dismiss: () -> Unit) {
+    val sessionManager = LocalPikoServices.current.preferences
+    val scope = rememberCoroutineScope()
+    SettingsChoiceDialog(
+        icon = Icons.Outlined.Language,
+        title = tr("语言", "Language", "言語", "언어", "語言"),
+        onDismiss = { dismiss() },
+    ) {
+        AppLanguage.selectable.forEach { language ->
+            SettingsChoiceOption(
+                title = if (language == AppLanguage.SYSTEM) systemLanguageLabel else language.nativeLabel,
+                selected = appLanguage == language,
+                onClick = {
+                    scope.launch { sessionManager.setAppLanguage(language) }
+                    dismiss()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+fun IosLanguageRow() {
+    val prefs = LocalPikoServices.current.preferences
+    val language by prefs.appLanguageFlow.collectAsStateWithLifecycle(initialValue = prefs.currentSnapshot.appLanguage)
+    val system = systemLanguageOptionLabel()
+    var open by remember { mutableStateOf(false) }
+    SettingsNavigationRow(Icons.Outlined.Language, tr("语言", "Language", "言語", "언어", "語言"),
+        if (language == AppLanguage.SYSTEM) system else language.nativeLabel, onClick = { open = true })
+    if (open) LanguageDialog(language, system) { open = false }
 }

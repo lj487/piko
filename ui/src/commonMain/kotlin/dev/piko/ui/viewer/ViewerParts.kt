@@ -2,6 +2,14 @@ package dev.piko.ui.viewer
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.style.TextOverflow
+import dev.piko.ui.theme.LocalAppearance
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.Color
@@ -111,11 +119,12 @@ internal fun PosterGrid(
     }
     val platform = LocalPikoPlatform.current
     val win = platform.windowsInput
+    val ios = LocalAppearance.current.iosUnified
     val anchor = remember(state) { SelectionAnchor() }
     androidx.compose.runtime.CompositionLocalProvider(LocalPosterGrid provides state, LocalMovieActions provides actions, LocalAnchor provides anchor) {
         Box(Modifier.fillMaxSize().padding(padding)) {
         LazyVerticalGrid(
-            columns = if (columns in 2..(if (win) 16 else 4)) GridCells.Fixed(columns) else GridCells.Adaptive(108.dp),
+            columns = if (columns in 2..(if (win) 16 else 4)) GridCells.Fixed(columns) else GridCells.Adaptive(if (ios) 100.dp else 108.dp),
             state = state,
             contentPadding = PaddingValues(12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -177,6 +186,37 @@ internal fun Poster(
     }
     val visibleFile = remember(file, blurred, deferred) {
         if (blurred || deferred) file.copy(thumbnailLink = "", hash = "") else file
+    }
+    if (person != null && LocalAppearance.current.iosUnified) {
+        val pictures = dev.piko.shared.viewer.ViewerMode.data?.work?.pictures
+        var portrait by remember(person, pictures, blurred, file.thumbnailLink) { mutableStateOf<String?>(null) }
+        if (pictures != null && !blurred && !deferred && person.avatarHash.isBlank()) {
+            LaunchedEffect(person, pictures, file.thumbnailLink) {
+                kotlinx.coroutines.delay(300)
+                portrait = pictures.preview(person)
+            }
+        }
+        val artwork = portrait?.let { visibleFile.copy(thumbnailLink = it) } ?: visibleFile
+        Column(modifier.combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+                Box(Modifier.fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Person, null, Modifier.fillMaxSize(.52f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!blurred && !deferred && artwork.thumbnailLink.isNotBlank()) {
+                        FileArtwork(artwork.filePresentation().visual, FileArtworkFormat.Poster,
+                            modifier = Modifier.fillMaxSize(), showMinimalFolderBadge = false, showVideoPlayMark = false)
+                    }
+                }
+                if (starred) Icon(Icons.Filled.Star, "已收藏", modifier = Modifier.align(Alignment.BottomEnd)
+                    .background(MaterialTheme.colorScheme.surfaceContainer, CircleShape).padding(4.dp).size(16.dp))
+            }
+            Text(person.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${person.videoIds.size} 部作品", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (badge != null) Text(badge, style = MaterialTheme.typography.labelSmall)
+        }
+        return
     }
     val interaction = if (win) modifier.onPointerHover { hover = it }.selectWithMouse(source, tools, order) else modifier
     PosterCard(
@@ -298,6 +338,17 @@ internal fun ChipRow(content: @Composable RowScope.() -> Unit) {
 
 @Composable
 internal fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+    if (LocalAppearance.current.iosUnified) {
+        val colors = MaterialTheme.colorScheme
+        Row(Modifier.clip(RoundedCornerShape(18.dp))
+            .background(if (selected) colors.onSurface else colors.surfaceContainer)
+            .semantics { this.selected = selected }.clickable(role = Role.Button, onClick = onClick).heightIn(min = 44.dp).padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(label, maxLines = 1, style = MaterialTheme.typography.labelLarge,
+                color = if (selected) colors.surfaceContainer else colors.onSurface)
+        }
+        return
+    }
     FilterChip(
         selected = selected,
         onClick = onClick,
@@ -315,7 +366,10 @@ internal fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 internal fun <T> SortChip(options: List<Triple<T, String, ImageVector>>, current: T, onChoose: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        FilterChip(
+        if (LocalAppearance.current.iosUnified) {
+            val label = options.first { it.first == current }.second
+            IconButton(onClick = { open = true }) { Icon(IosLines.transfer, "排序，$label") }
+        } else FilterChip(
             selected = false,
             onClick = { open = true },
             label = { Text(options.first { it.first == current }.second, maxLines = 1) },

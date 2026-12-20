@@ -1,10 +1,9 @@
-"""Validate the archived and optionally re-signed Piko Live Activity bundles."""
+"""Validate the Piko app bundle, URL handlers and playback capabilities."""
 import plistlib
 import sys
 import zipfile
 
 APP = "Payload/Piko.app/"
-EXT = APP + "PlugIns/PikoLive.appex/"
 
 
 def require(ok, message):
@@ -20,27 +19,18 @@ def check(archive, *, resigned=False):
                 f"Missing executable in {path}")
         return info
 
-    app, widget = read_info(APP), read_info(EXT)
+    app = read_info(APP)
     modes = app.get("UIBackgroundModes", [])
     require("audio" in modes, "Background audio disabled")
     require("location" not in modes and not any(key.startswith("NSLocation") for key in app),
             "Unexpected location capability")
-    require(app.get("NSSupportsLiveActivities") is True, "Live Activities disabled in app")
+    require(not app.get("NSSupportsLiveActivities"), "Test activities enabled")
     schemes = {s for entry in app["CFBundleURLTypes"] for s in entry.get("CFBundleURLSchemes", [])}
-    require({"magnet", "ed2k", "piko-live"} <= schemes, "Missing URL scheme")
-    require(widget["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetkit-extension",
-            "Wrong extension point")
-    host = app["CFBundleIdentifier"]
-    child = widget["CFBundleIdentifier"]
-    require(host and child.startswith(host + ".") and child != host + ".", "Extension ID does not match app")
-    if not resigned:
-        require(child == host + ".PikoLive", "Wrong extension bundle ID")
-    require(widget["CFBundleExecutable"] == "PikoLive", "Wrong extension executable")
-    require(app["MinimumOSVersion"] == "15.0" and widget["MinimumOSVersion"] == "16.1", "Wrong deployment target")
-    for field in ("CFBundleVersion", "CFBundleShortVersionString"):
-        require(widget[field] == app[field], f"Extension {field} must match app")
+    require({"magnet", "ed2k"} <= schemes and "piko-live" not in schemes, "Unexpected URL schemes")
+    require(not any(n.startswith(APP + "PlugIns/PikoLive.appex/") for n in archive.namelist()), "Unexpected test extension")
+    require(app["MinimumOSVersion"] == "15.0" and app["CFBundleIdentifier"], "Invalid host metadata")
     if resigned:
-        for path in (APP, EXT):
+        for path in (APP,):
             for item in ("embedded.mobileprovision", "_CodeSignature/CodeResources"):
                 require(archive.getinfo(path + item).file_size > 0, f"Missing {path}{item}")
 
@@ -56,4 +46,4 @@ if __name__ == "__main__":
             check(archive, resigned=args.resigned)
     except (KeyError, ValueError, OSError, plistlib.InvalidFileException, zipfile.BadZipFile) as exc:
         sys.exit(f"Invalid Piko IPA: {exc}")
-    print("Piko Live Activity package structure OK")
+    print("Piko package structure OK")

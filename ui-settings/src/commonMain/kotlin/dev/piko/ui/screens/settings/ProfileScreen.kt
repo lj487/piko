@@ -332,6 +332,7 @@ class AccountSummary(
     val cloudDownload: CountQuota?,
     val refreshing: Boolean,
     val refresh: () -> Unit,
+    val quotaFailed: Boolean = false,
 )
 
 /** 取 [AccountSummary]，并在进入组合时与 [AccountSummary.refresh] 时刷新空间、流量额度与昵称头像。 */
@@ -350,6 +351,7 @@ fun rememberAccountSummary(): AccountSummary {
     val quota = liveQuota?.takeIf { it.quota.limitBytes > 0 }?.let { QuotaSnapshot(it.quota.usageBytes, it.quota.limitBytes) } ?: cachedQuota
     val transferQuota by driveRepo.transferQuotaFlow.collectAsStateWithLifecycle()
     var transferQuotaError by remember(currentAccount) { mutableStateOf<String?>(null) }
+    var quotaFailed by remember(currentAccount) { mutableStateOf(false) }
     var refreshCount by remember(currentAccount) { mutableStateOf(0) }
     var refreshing by remember(currentAccount) { mutableStateOf(false) }
     LaunchedEffect(currentAccount, refreshCount) {
@@ -362,7 +364,7 @@ fun rememberAccountSummary(): AccountSummary {
         try {
             coroutineScope {
                 launch {
-                    driveRepo.getQuota(maxAge)
+                    quotaFailed = driveRepo.getQuota(maxAge).isFailure
                     // 昵称与头像不随登录态返回，进入时按 TTL 复用、手动刷新时强刷。
                     // 失败不提示：头像本就有首字母兜底，为它弹一条错误反而扰人。
                     services.accountRepository.refreshProfile(maxAge)
@@ -385,6 +387,7 @@ fun rememberAccountSummary(): AccountSummary {
         cloudDownload = (liveQuota ?: saved?.quota)?.quotas?.cloudDownload,
         refreshing = refreshing,
         refresh = { refreshCount++ },
+        quotaFailed = quotaFailed,
     )
 }
 
@@ -460,11 +463,7 @@ fun AccountCard(
             // 头像、会员期与空间并成一行：名字挪到顶栏之后，头像旁边只剩一枚会员期，单独占一行太空。
             // 会员期缩成小胶囊挂在「网盘空间」那一行的尾部，它和空间同属「这个账号有多少」
             // 免费账号的保存与离线规则不同，写明账号类型，行为上的差别才有来由
-            val tier = when {
-                allowances == null -> null
-                allowances.isPremium -> allowances.expireTime.let(::formatExpireDate)?.let { tr("会员至 $it", "Premium until $it", "プレミアム有効期限 $it", "프리미엄 만료일 $it", "會員至 $it") }
-                else -> tr("免费账号", "Free account", "無料アカウント", "무료 계정", "免費帳號")
-            }
+            val tier = account.tierLabel()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Avatar(username = username, avatarUrl = avatarUrl)
                 Spacer(modifier = Modifier.width(if (onOpenSpaceMap != null && quota != null) 10.dp else 16.dp))
@@ -823,3 +822,95 @@ private fun formatExpireDate(expireTime: String): String? {
     return formatOffsetDate(expireTime, includeYear = true)
 }
 
+
+private fun AccountSummary.tierLabel(): String? {
+    val allowances = allowances
+    return when {
+        allowances == null -> null
+        allowances.isPremium -> allowances.expireTime.let(::formatExpireDate)?.let { tr("会员至 $it", "Premium until $it", "プレミアム有効期限 $it", "프리미엄 만료일 $it", "會員至 $it") }
+        else -> tr("免费账号", "Free account", "無料アカウント", "무료 계정", "免費帳號")
+    }
+}
+
+/** 账号与容量各有独立的点击区域。额度明细留在账号管理。 */
+@Composable
+fun IosProfileAccount(account: AccountSummary, openAccount: () -> Unit, openStorage: () -> Unit) {
+    val saved = account.saved
+    val handle = saved?.maskedContact?.takeIf { it.isNotBlank() } ?: saved?.publicAccountHandle
+    SettingsCard {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "账号管理", onClick = openAccount)
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Avatar(saved?.displayName, saved?.avatarUrl, size = 52.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(saved?.displayName.orEmpty().ifBlank { "账号管理" }, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!handle.isNullOrBlank() && handle != saved?.displayName) {
+                        Text(handle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                account.allowances?.let {
+                    Text(if (it.isPremium) "会员" else "免费账号", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary)
+                }
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null)
+            }
+            Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button,
+                onClickLabel = "空间分布", onClick = openStorage).padding(vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("网盘空间", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    val q = account.quota
+                    Text(q?.let { "${it.usageBytes.toReadableSize()} / ${it.limitBytes.toReadableSize()}" } ?: "容量未知",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                account.quota?.let { q ->
+                    Spacer(Modifier.height(6.dp))
+                    val fraction = usedFraction(q.usageBytes, q.limitBytes)
+                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = if (fraction >= NEARLY_FULL_FRACTION) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant)
+                }
+            }
+            QuotaRetry(account)
+        }
+    }
+}
+
+fun AccountSummary.remainingSpace() = quota?.let {
+    "剩余 " + (it.limitBytes - it.usageBytes).coerceAtLeast(0).toReadableSize()
+} ?: "容量未知"
+
+@Composable
+private fun QuotaRetry(account: AccountSummary) {
+    if (account.quotaFailed) {
+        TextButton(onClick = account.refresh, enabled = !account.refreshing) {
+            Text(if (account.quota == null) "容量读取失败，重试" else "当前显示缓存容量，重试")
+        }
+    }
+}
+
+@Composable
+fun IosDriveCapacity(account: AccountSummary, icon: androidx.compose.ui.graphics.vector.ImageVector, open: () -> Unit) {
+    SettingsCard {
+        Column {
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "空间分布", onClick = open)
+                .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, null, Modifier.size(38.dp))
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    val quota = account.quota
+                    Text(quota?.let { "已用 ${it.usageBytes.toReadableSize()}，共 ${it.limitBytes.toReadableSize()}" }
+                        ?: "网盘空间", style = MaterialTheme.typography.titleMedium)
+                    Text(account.remainingSpace(), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            QuotaRetry(account)
+        }
+    }
+}

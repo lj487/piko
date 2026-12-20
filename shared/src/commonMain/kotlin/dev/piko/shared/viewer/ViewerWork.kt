@@ -97,6 +97,7 @@ class ViewerWork(
     /** 查重移走了这些视频。 */
     onMoved: suspend (List<String>) -> Unit = {},
     onProblem: (LoadProblem) -> Unit,
+    iosPortraits: Boolean = false,
     /** 做完了说一声：标题、内容。开不开由设置管。 */
     private val tell: (String, String) -> Unit = { _, _ -> },
 ) {
@@ -149,7 +150,7 @@ class ViewerWork(
 
     /** 唤醒长期没看的视频（见 WarmWork.kt）。 */
     val warm = WarmWork(kept, now, { context.owner?.let { catalog.view(it).videos.map { row -> row.first.id } } }, PikPakWarmProbe(context::drive))
-    val pictures = PictureWork(context, avbase, { fresh }, ::photoOf, faces::reader, faces::book) { refresh() }
+    val pictures = PictureWork(context, avbase, javdb, cache.takeIf { iosPortraits }, { fresh }, ::photoOf, faces::reader, faces::book) { refresh() }
     suspend fun faceReader(): dev.piko.shared.viewer.faces.FaceReader? = faces.reader()
     val canKeepKey: Boolean get() = secrets != null
     val processingStatus = context.processing.state

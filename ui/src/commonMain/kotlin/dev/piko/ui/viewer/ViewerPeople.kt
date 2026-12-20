@@ -15,6 +15,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SortByAlpha
@@ -75,7 +80,7 @@ import kotlinx.coroutines.flow.map
 
 /** 人物和片库共用搜索词，各自保留筛选和阅读位置。 */
 @Composable
-internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person) -> Unit, onPlay: (FileStat, List<FileStat>) -> Unit, library: Boolean = false) {
+internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person) -> Unit, onPlay: (FileStat, List<FileStat>) -> Unit, library: Boolean = false, openFiles: (() -> Unit)? = null) {
     val client by LocalPikoServices.current.clientManager.currentClient.collectAsStateWithLifecycle()
     val state by data.people.state.collectAsStateWithLifecycle()
     val covers by data.people.coverLinks.collectAsStateWithLifecycle()
@@ -90,6 +95,8 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     var frequent by rememberSaveable { mutableStateOf(false) }
     var editing by remember(client?.account) { mutableStateOf<Editing?>(null) }
     var detail by remember(client?.account) { mutableStateOf<FileStat?>(null) }
+    val ios = dev.piko.ui.theme.LocalAppearance.current.iosUnified
+    var more by rememberSaveable(library) { mutableStateOf(false) }
     val filters = choices.details.library
     fun update(next: LibraryFilters) = data.settings.change { it.copy(details = it.details.copy(library = next)) }
     val mode = when {
@@ -104,6 +111,8 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     val grid = rememberLazyGridState()
     val search = remember { FocusRequester() }
     val windows = dev.piko.ui.platform.LocalPikoPlatform.current.windowsInput
+    val activeFilters = if (library) filters.copy(saved = false, unseen = false, sort = VideoSort.NEW) != LibraryFilters()
+        else missing || unseen || kind != null || peopleMark != VideoFilter.ALL
     var selection by remember(client?.account, filters, query) { mutableStateOf(emptySet<String>()) }
     val focus = LocalFocusManager.current
     var typing by remember { mutableStateOf(false) }
@@ -134,7 +143,23 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     val refresh: () -> Unit = { scope.launch { data.refreshPeople(force = true) } }
 
     viewerShortcuts(grid, data, search.takeIf { state.index != null }, typing, refresh)
-    PikoScaffold(topBar = { PikoTopBar(title = if (library) MainTab.LIBRARY.title else MainTab.PEOPLE.title) }) { padding ->
+    PikoScaffold(topBar = {
+        val title = if (library) MainTab.LIBRARY.title else MainTab.PEOPLE.title
+        if (ios) IosHeader(title) {
+            androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                if (openFiles != null) IconButton(onClick = openFiles) { Icon(IosLines.drive, "浏览网盘") }
+                if (library) SortChip(videoSorts(), filters.sort) { update(filters.copy(sort = it)) }
+                else SortChip(peopleSorts(), choices.peopleSort) { sort ->
+                    frequent = false
+                    data.settings.change { it.copy(peopleSort = sort) }
+                }
+                IconButton(onClick = {
+                    more = !more
+                    scope.launch { grid.scrollToItem(0) }
+                }) { Icon(IosLines.settings, if (more) "收起筛选" else "筛选") }
+            }
+        } else PikoTopBar(title = title)
+    }) { padding ->
         val index = state.index
         val problem = state.problem
         when {
@@ -178,7 +203,8 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                     if (library) emptyList() else {
                         val filtered = arrangePeople(candidates, "", shownKind, choices.peopleSort, choices.favourites)
                             .filter { (eligible?.contains(it.id) != false) && (mode != "saved" || it.id in choices.favourites) && (!missing || it.avatarHash.isBlank()) }
-                        if (frequent) filtered.sortedByDescending { counts[it.id] ?: 0 } else filtered
+                        if (frequent && ios) filtered.filter { (counts[it.id] ?: 0) > 0 }.sortedByDescending { counts[it.id] }
+                        else if (frequent) filtered.sortedByDescending { counts[it.id] ?: 0 } else filtered
                     }
                 }
                 // 插件可以再筛、再排（见 plugins/Plugins.kt）
@@ -193,12 +219,13 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                     }
                 }
                 val activeFolder = remember(folder, folders) { folder?.takeIf { it in folders.values } }
-                val videos by produceState<List<String>>(emptyList(), index, mode, query, saved, filters, watched, shownKind, activeFolder, folders) {
+                val videos = produceState<List<String>?>(if (ios && library) null else emptyList(),
+                    index, mode, query, saved, filters, watched, shownKind, activeFolder, folders) {
                     if (library) value = withContext(Dispatchers.Default) {
                         val allowed = shownKind?.let { k -> index.people.filter { k in it.kinds }.flatMap { it.videoIds }.toHashSet() }
                         index.libraryVideoIds(query, saved, watched = watched, unseenOnly = filters.unseen, filters = filters).filter { (allowed == null || it in allowed) && (activeFolder == null || folders[it] == activeFolder) }
                     }
-                }
+                }.value ?: return@RefreshBox
                 EditPanels(data, index, editing, onChange = { editing = it })
                 fun playVideo(selected: FileStat) {
                     data.history.playingFrom("", emptyList())
@@ -232,20 +259,42 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                     item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (selection.isNotEmpty()) SelectionBar(selection, actions, index::file) { selection = emptySet() }
-                            if (MainTab.unified) ChipRow {
+                            @Composable fun quickFilters() = ChipRow {
                                 fun choose(next: String) {
-                                    if (library) update(filters.copy(saved = next == "saved")) else section = next
+                                    if (ios) {
+                                        if (library) update(filters.copy(saved = next == "saved", unseen = next == "unseen"))
+                                        else {
+                                            section = if (next == "saved") next else "people"
+                                            frequent = next == "frequent"
+                                        }
+                                    } else if (library) update(filters.copy(saved = next == "saved")) else section = next
                                     scope.launch { grid.scrollToItem(0) }
                                 }
-                                if (!library) Chip(tr("人物", "People", "人物", "", "人物"), mode == "people") { choose("people") }
-                                if (library) Chip(tr("全部影片", "All videos", "すべての動画", "", "全部影片"), mode == "videos") { choose("videos") }
+                                if (!library) Chip(if (ios) "全部" else tr("人物", "People", "人物", "", "人物"), mode == "people" && (!ios || !frequent)) { choose("people") }
+                                if (library) Chip(tr("全部影片", "All videos", "すべての動画", "", "全部影片"), mode == "videos" && (!ios || !filters.unseen)) { choose("videos") }
                                 Chip(tr("收藏", "Favourites", "お気に入り", "", "收藏"), mode == "saved") { choose("saved") }
+                                if (ios) {
+                                    if (library) Chip("未观看", filters.unseen) { choose("unseen") }
+                                    else Chip("常看", frequent) { choose("frequent") }
+                                    if (activeFilters && !more) Chip("筛选已启用", true) { more = true }
+                                }
                             }
+                            if (MainTab.unified && !ios) quickFilters()
+                            val hint = if (!library) tr("人物、别名、影片或标签", "Person or alias", "人物・別名", "", "人物或別名")
+                                else tr("影片、编号或人物", "Title, code or person", "動画・番号・人物", "", "影片、編號或人物")
                             OutlinedTextField(
                                 value = query,
                                 onValueChange = { data.libraryQuery.value = it },
                                 singleLine = true,
-                                label = { Text(if (!library) tr("人物、别名、影片或标签", "Person or alias", "人物・別名", "", "人物或別名") else tr("影片、编号或人物", "Title, code or person", "動画・番号・人物", "", "影片、編號或人物")) },
+                                label = if (ios) null else ({ Text(hint) }),
+                                placeholder = if (ios) ({ Text(hint) }) else null,
+                                leadingIcon = if (ios) ({ Icon(Icons.Outlined.Search, "搜索") }) else null,
+                                shape = if (ios) RoundedCornerShape(24.dp) else OutlinedTextFieldDefaults.shape,
+                                colors = if (ios) OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    unfocusedBorderColor = Color.Transparent,
+                                ) else OutlinedTextFieldDefaults.colors(),
                                 trailingIcon = if (query.isEmpty()) {
                                     null
                                 } else {
@@ -264,24 +313,25 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                                 },
                             )
                             if ((typing || recalling) && query.isEmpty()) SearchHistoryRow(SearchTerms.people) { data.libraryQuery.value = it }
-                            if (!library) ChipRow {
+                            if (ios) quickFilters()
+                            if (!library && (!ios || more)) ChipRow {
                                 Chip("缺头像", missing) { missing = !missing }
-                                Chip("常看优先", frequent) { frequent = !frequent }
-                                SortChip(peopleSorts(), choices.peopleSort) { sort -> frequent = false; data.settings.change { it.copy(peopleSort = sort) } }
+                                if (!ios) Chip("常看优先", frequent) { frequent = !frequent }
+                                if (!ios) SortChip(peopleSorts(), choices.peopleSort) { sort -> frequent = false; data.settings.change { it.copy(peopleSort = sort) } }
                             }
-                            if (!library && windows) ChipRow {
+                            if (!library && (windows || (ios && more))) ChipRow {
                                 VideoFilter.entries.take(4).forEach { mark ->
                                     Chip(mark.label, mark == peopleMark) { peopleMark = mark }
                                 }
                                 Chip("未观看", unseen) { unseen = !unseen }
                             }
-                            if (!library && !windows && choices.peopleSort == PeopleSort.NAME && !frequent) ChipRow {
+                            if (!library && !windows && (!ios || more) && choices.peopleSort == PeopleSort.NAME && !frequent) ChipRow {
                                 val letters = remember(shown) { shown.map { it.name.firstOrNull()?.uppercaseChar()?.takeIf { c -> c in 'A'..'Z' } ?: '#' } }
                                 letters.distinct().sorted().forEach { c ->
                                     Chip(c.toString(), false) { scope.launch { grid.scrollToItem(letters.indexOf(c) + 1) } }
                                 }
                             }
-                            ChipRow {
+                            if (!ios || more) ChipRow {
                                 if (kinds.isNotEmpty()) {
                                     Chip(tr("全部", "All", "すべて", "전체", "全部"), shownKind == null) { selectKind(null) }
                                     kinds.forEach { each -> Chip(each.label, shownKind == each) { selectKind(if (shownKind == each) null else each) } }
@@ -290,30 +340,34 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                             if (problem != null) {
                                 val cached = tr("云端索引刷新失败，正在显示本地副本", "Showing a saved copy because the index refresh failed",
                                     "索引を更新できないため保存済みの内容を表示しています", "", "雲端索引重新整理失敗，正在顯示本機副本")
-                                ProblemLine(problem, if (index.fromFolders) problem.label else "$cached · ${problem.label}", refresh)
+                                ProblemLine(problem, if (index.fromFolders) problem.label else if (ios) "$cached，${problem.label}" else "$cached · ${problem.label}", refresh)
                             }
                             if (library) {
-                                if (folders.isNotEmpty()) {
-                                    val paths = remember(folders) { folders.values.distinct().sorted() }
-                                    var choosing by remember { mutableStateOf(false) }
-                                    ChipRow { Chip(activeFolder ?: "所有文件夹", activeFolder != null) { choosing = true } }
-                                    if (choosing) LibraryFolders(paths, { choosing = false }) { update(filters.copy(folder = it)); choosing = false }
+                                if (!ios || more) {
+                                    if (folders.isNotEmpty()) {
+                                        val paths = remember(folders) { folders.values.distinct().sorted() }
+                                        var choosing by remember { mutableStateOf(false) }
+                                        ChipRow { Chip(activeFolder ?: "所有文件夹", activeFolder != null) { choosing = true } }
+                                        if (choosing) LibraryFolders(paths, { choosing = false }) { update(filters.copy(folder = it)); choosing = false }
+                                    }
+                                    ChipRow {
+                                        if (!ios) Chip("未观看", filters.unseen) { update(filters.copy(unseen = !filters.unseen)) }
+                                        if (!ios) SortChip(videoSorts(), filters.sort) { update(filters.copy(sort = it)) }
+                                        androidx.compose.material3.TextButton(onClick = {
+                                            update(LibraryFilters())
+                                            data.libraryQuery.value = ""
+                                        }) { Text("清空筛选") }
+                                    }
+                                    LibraryChips(index, filters, ::update)
                                 }
-                                ChipRow {
-                                    Chip("未观看", filters.unseen) { update(filters.copy(unseen = !filters.unseen)) }
-                                    SortChip(videoSorts(), filters.sort) { update(filters.copy(sort = it)) }
-                                    androidx.compose.material3.TextButton(onClick = {
-                                        update(LibraryFilters())
-                                        data.libraryQuery.value = ""
-                                    }) { Text("清空筛选") }
-                                }
-                                LibraryChips(index, filters, ::update)
                                 Note(when {
                                     index.files.isEmpty() -> "请先生成影片索引"
                                     videos.isEmpty() -> "没有匹配的影片，可清空筛选"
+                                    ios -> "${videos.size} 部影片"
                                     else -> "${videos.size} 部影片 · 长按或右键查看操作"
                                 })
-                            } else Note(statusText(state, index, shown.size))
+                            } else if (ios) Note(if (shown.isEmpty()) "没有匹配的人物" else "${shown.size} 人")
+                            else Note(statusText(state, index, shown.size))
                         }
                     }
                     items(videos, key = { "video/$it" }) { id ->
@@ -329,7 +383,7 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                     items(shown, key = { "person/${it.id}" }) { person ->
                         val card = remember(person, covers, index, localHeads) { personCard(person, index, covers, localHeads) }
                         Poster(
-                            file = if (person.folderId != null) rememberFolderPoster(card) else card,
+                            file = if (person.folderId != null && card.thumbnailLink.isBlank()) rememberFolderPoster(card) else card,
                             person = person, starred = person.id in choices.favourites,
                             onLongClick = { if (index.editable && !person.isDraft) editing = Editing.Menu(person) else data.settings.toggleFavourite(person.id) },
                         ) {
@@ -346,7 +400,9 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
 /** 头像；没有就用第一个视频的海报或画面，地址按指纹拼，不用问网盘。 */
 internal fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>, localHeads: Map<String, String> = emptyMap()): FileStat {
     val latest = person.videoIds.firstOrNull()
-    val picture = person.avatarHash.ifBlank { index.posters[latest].orEmpty() }
+    val picture = person.avatarHash.ifBlank {
+        person.videoIds.firstNotNullOfOrNull { index.posters[it]?.takeIf(String::isNotBlank) }.orEmpty()
+    }
     return FileStat(
         kind = FileKind.FOLDER,
         id = person.folderId ?: person.id,

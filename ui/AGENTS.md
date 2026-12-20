@@ -77,3 +77,11 @@ Android 与桌面端现已通过 Compose Multiplatform `1.13.0-rc01` 与 Android
 - **线性进度指示器（`LinearProgressIndicator` / `LinearWavyProgressIndicator`）**：用于确定百分比进度、超过 `5s` 的长耗时不确定任务（全盘搜索、构建目录索引、查重扫描与分析）以及整组并发加载的顶部聚合进度。
 
 - **任务状态来源**：账号级 `PikoServices.taskCenter` 提供任务列表与 `ActivitySummary`，侧栏、通知与后台执行资格从同一来源派生。普通编辑只发布投影、撤销和即时反馈，不创建任务行；待核对结果自动查询，不计入需要用户处理的失败数。
+
+## iOS 统一界面的「我的」
+
+- 仅在宿主启用 `PikoPlatform.usesIosProfile`、使用统一界面且有 Viewer 数据时显示 `viewer/IosProfile.kt`。Windows、其他平台和经典界面继续走原来的 `ProfileScreen` 和 `ViewerTab`。
+- 首页保留账号、容量、四个快捷入口、网盘管理和片库管理两行通栏入口以及三行设置。调整入口时同步维护 `IosProfileRoutes.kt` 的搜索词和可见条件。复用原设置行、任务状态和权限检查。
+- 通过 `Appearance.iosUnified` 使用固定灰阶表面、线稿和系统蓝。只在应用设置顶部选择正常或黑夜模式，本机值不写入通用偏好或同步服务。语言单独使用原偏好。设置搜索不能绕过写入权限或恢复旧配色页。
+- 下载与传输、片库任务、电脑任务使用同一个任务页。管理页仅显示需要关注的任务，跳转后复用 `TaskCard`。
+- 使用 `IosProfileRoutesTest` 检查入口、搜索和加载选项，再运行 `:shots:run --args=verify-ios-profile` 检查模拟网盘上的导航和桌面分支。原生播放面板还需在 iOS 上验证。

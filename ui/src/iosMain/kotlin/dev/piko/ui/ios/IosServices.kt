@@ -120,6 +120,7 @@ fun createIosServices(
         metaTube = MetaTubeService(preferences, cacheStore, appScope) { createIosAuxiliaryHttpClient() },
     )
     val viewer = ViewerData(
+        iosUnified = true,
         cache = FilePikoCacheStore(SandboxPaths.resolveDirectory(directories.caches, "viewer")),
         kept = FilePikoCacheStore(SandboxPaths.resolveDirectory(directories.support, "viewer")),
         scope = appScope,

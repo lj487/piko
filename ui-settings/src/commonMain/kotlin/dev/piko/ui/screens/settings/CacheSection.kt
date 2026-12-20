@@ -246,8 +246,12 @@ internal fun CacheSectionContent(
             onRequestClearAll = { showClearAllDialog = true },
         )
     }
-
-    SettingsGroup(tr("缓存明细", "Breakdown", "キャッシュ内訳", "캐시 세부 내역", "快取明細")) {
+    val compact = dev.piko.ui.theme.LocalAppearance.current.iosUnified
+    var breakdown by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (compact) TextButton(onClick = { breakdown = !breakdown }) {
+        Text(if (breakdown) "收起缓存明细" else "查看缓存明细")
+    }
+    if (!compact || breakdown) SettingsGroup(tr("缓存明细", "Breakdown", "キャッシュ内訳", "캐시 세부 내역", "快取明細")) {
         val groupStyle = settingsStyle()
         CacheCategory.entries.forEach { category ->
             val stats = summary.statsOf(category)

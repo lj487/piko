@@ -27,9 +27,17 @@ import kotlinx.coroutines.flow.emptyFlow
  * expect/actual：实现要拿 Context、窗口与各自的播放后端，这些都是运行时对象，不是编译期的平台差异。
  */
 interface PikoPlatform {
+    /** 只有 iOS 宿主使用分组式「我的」，经典布局仍沿用旧入口。 */
+    val usesIosProfile: Boolean get() = false
+    // 统一界面的偏好只落在设备上，永远不参与跨端设置同步。
+    fun readIosMode(): String? = null
+    fun saveIosMode(mode: String) {}
+    fun applyInterfaceStyle(style: Int) {}
+    val increasedContrast: Boolean get() = false
+    val reducedTransparency: Boolean get() = false
     val windowsInput: Boolean get() = false
-    /** 仅支持实时活动的宿主提供设置入口。 */
-    val liveActivitySettings: (() -> Unit)? get() = null
+    /** iOS 的原生后台播放、锁屏和画中画选项。 */
+    val playbackSettings: (() -> Unit)? get() = null
 
     /** 关于页显示的版本号。 */
     val appVersion: String

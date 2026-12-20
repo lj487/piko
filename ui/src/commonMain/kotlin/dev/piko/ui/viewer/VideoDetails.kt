@@ -15,6 +15,7 @@ import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.FileArtwork
 import dev.piko.ui.components.FileArtworkFormat
 import dev.piko.ui.components.filePresentation
+import dev.piko.ui.components.toReadableSize
 import dev.piko.ui.components.PikoDialog
 import dev.piko.ui.components.rememberDownloadLauncher
 import io.github.nihildigit.pikpak.FileStat
@@ -51,11 +52,23 @@ internal fun VideoDetails(data: ViewerData, index: PeopleIndex, initial: FileSta
     }
     val saved = file.id in choices.videoFavourites
     val resume = history.firstOrNull { it.fileId == file.id && it.resumable }
-    PikoDialog(onDismissRequest = dismiss, title = { Text("影片详情") }, text = {
-        Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+    val ios = dev.piko.ui.theme.LocalAppearance.current.iosUnified
+    val content: @Composable () -> Unit = {
+        val viewport = if (ios) Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            else Modifier.fillMaxWidth().heightIn(max = 560.dp)
+        Column(viewport.verticalScroll(rememberScrollState()).padding(bottom = if (ios) 24.dp else 0.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ViewerBanner(file.withPoster(index), Modifier.fillMaxWidth()) { play(file) }
-            Text(file.name, style = MaterialTheme.typography.titleMedium)
+            Text(file.name, style = if (ios) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium)
+            if (ios) Button(onClick = { play(file) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.onSurface,
+                    contentColor = MaterialTheme.colorScheme.surface)) {
+                Text(if (resume != null) "继续播放" else "播放")
+            }
+            if (ios) resume?.remainingLabel()?.let { label ->
+                LinearProgressIndicator(progress = { resume.progress }, modifier = Modifier.fillMaxWidth())
+                Note(label)
+            }
             parsed.title?.takeIf { it != file.name }?.let { Note(it) }
             if (parsed.tags.isNotEmpty()) Note(parsed.tags.joinToString(" · ") { it.text })
             parsed.av?.let { av ->
@@ -89,12 +102,21 @@ internal fun VideoDetails(data: ViewerData, index: PeopleIndex, initial: FileSta
             if (row != null) {
                 Note(details(row.duration, row.width, row.height, row.size))
                 catalog?.pathOf(row.parent)?.takeIf { it.isNotEmpty() }?.let { Note(it) }
-            } else file.sizeBytes.takeIf { it > 0 }?.let { Note(details(0.0, 0, 0, it)) }
+            } else file.sizeBytes.takeIf { it > 0 }?.let { Note(if (ios) it.toReadableSize() else details(0.0, 0, 0, it)) }
             index.files[file.id]?.created?.takeIf { it.isNotBlank() }?.let { Note(it) }
             index.subtitled?.let { Note(if (file.id in it) "已关联字幕" else "索引未关联字幕") }
             val kinds = owners.flatMap { it.kinds }.distinct()
             if (kinds.isNotEmpty()) Note(kinds.joinToString(" · ") { it.label })
-            if (owners.isNotEmpty()) ChipRow {
+            if (ios && owners.isNotEmpty() && openPerson != null) {
+                SectionTitle("相关人物")
+                val covers by data.people.coverLinks.collectAsState()
+                MovieRow {
+                    items(owners, key = { it.id }) { person ->
+                        Poster(personCard(person, index, covers), Modifier.width(88.dp), person = person,
+                            starred = person.id in choices.favourites) { openPerson(person) }
+                    }
+                }
+            } else if (owners.isNotEmpty()) ChipRow {
                 owners.forEach { person ->
                     if (openPerson == null) Text(person.name) else Chip(person.name, false) { openPerson(person) }
                 }
@@ -138,7 +160,18 @@ internal fun VideoDetails(data: ViewerData, index: PeopleIndex, initial: FileSta
                 }
             }
         }
-    }, confirmButton = {
+    }
+    if (ios) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = dismiss,
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Column(Modifier.safeDrawingPadding()) {
+                    IosHeader("影片详情", back = dismiss)
+                    key(file.id) { content() }
+                }
+            }
+        }
+    } else PikoDialog(onDismissRequest = dismiss, title = { Text("影片详情") }, text = content, confirmButton = {
         Button(onClick = { play(file) }) { Text(if (resume != null) "继续观看" else "播放") }
     }, dismissButton = { TextButton(onClick = dismiss) { Text("关闭") } })
 }
@@ -157,4 +190,10 @@ internal fun LibraryFolders(paths: List<String>, dismiss: () -> Unit, dimension:
             }
         }
     }, confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } })
+}
+
+internal fun Watched.remainingLabel(): String? {
+    if (!resumable || duration <= position) return null
+    val minutes = (duration - position + 59_999L) / 60_000L
+    return "剩余 $minutes 分钟"
 }

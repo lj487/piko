@@ -97,6 +97,15 @@ class PeopleIndex(
             VideoSearchKey(parsed.av?.code, parsed.av?.part, parsed.tags.map { it.text })
         }
     }
+    private val soloVideos by lazy {
+        people.asSequence().flatMap { it.videoIds.distinct().asSequence() }.groupingBy { it }.eachCount()
+            .filterValues { it == 1 }.keys
+    }
+
+    internal fun portraitPosters(person: Person): List<String> =
+        person.videoIds.asSequence().filter { it in soloVideos }
+            .mapNotNull { posters[it]?.takeIf(String::isNotBlank) }.distinct().take(3).toList()
+
     private val byId: Map<String, Person> by lazy { people.associateBy { it.id } }
     private val owners: Map<String, Person> by lazy {
         buildMap { people.forEach { person -> person.videoIds.forEach { if (it !in this) put(it, person) } } }

@@ -805,18 +805,8 @@ jobs:
           esac
           test "$(plutil -extract MinimumOSVersion raw "$RUNNER_TEMP/ipa-Info.plist")" = "15.0"
           test "$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/ipa-Info.plist")" = "$VERSION"
-          python3 scripts/viewer/test_live_ipa.py
-          python3 scripts/viewer/check_live_ipa.py "$OUT"
-          unzip -p "$OUT" "Payload/Piko.app/PlugIns/PikoLive.appex/PikoLive" > "$RUNNER_TEMP/ipa-PikoLive"
-          lipo -verify_arch arm64 "$RUNNER_TEMP/ipa-PikoLive"
-          if otool -L "$RUNNER_TEMP/ipa-PikoLive" | grep -E 'MobileVLCKit|PikoKit'; then
-            echo "Unexpected application dependency in PikoLive" >&2
-            exit 1
-          fi
-          if [ "$HAS_SIGNING" = true ]; then
-            ditto -x -k "$OUT" "$RUNNER_TEMP/live-signature"
-            codesign --verify --strict "$RUNNER_TEMP/live-signature/Payload/Piko.app/PlugIns/PikoLive.appex"
-          fi
+          python3 scripts/viewer/test_app_bundle.py
+          python3 scripts/viewer/check_app_bundle.py "$OUT"
           ls -lh dist
 
       - name: Upload logs on failure

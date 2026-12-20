@@ -64,6 +64,8 @@ private data class PictureReceipt(val id: String, val at: Long)
 class PictureWork internal constructor(
     private val context: WorkContext,
     private val avbase: Avbase,
+    private val javdb: JavdbLookup,
+    private val previews: dev.piko.shared.data.PikoCacheStore?,
     /** 新来的视频。 */
     private val fresh: () -> List<FreshVideo>,
     /** TPDB 上这个人的照片地址。 */
@@ -310,20 +312,70 @@ class PictureWork internal constructor(
             frame = { tools.opened(row.id, { context.link(row.id) }) { url -> tools.posterOf(url) } },
         )
     }
+    private suspend fun crop(tools: PictureTools, url: String?, front: Boolean): ByteArray? {
+        if (url.isNullOrBlank()) return null
+        return try {
+            tools.open(context.web.picture(url))?.using { it.head(rightHalf = front) }
+                ?.takeIf { validPicture(tools, it) }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }
 
-    /**
-     * 先用自己片子里的：番号是本人单独主演的封面上最大的脸，欧美是自己片子里和 TPDB 照片最像的脸（要有认脸的模型）。
-     * 都没有才用照片本身；也没有就不做，不猜。
-     */
-    private suspend fun headFor(tools: PictureTools, rules: ImportRules?, name: String, videos: List<FreshVideo>, identified: Boolean): ByteArray? {
-        val cover = videos.filter { it.kind == PersonKind.CODE &&
-            if (identified) it.people.isEmpty() && it.identifiedPeople.size == 1
-            else it.people == listOf(name) && it.identifiedPeople.isEmpty() }
-             .mapNotNull { rules?.javName(stemOf(it.row.name))?.code }.firstNotNullOfOrNull { code -> avbase.known(code)?.takeIf { work -> work.actors.singleOrNull()?.let { plainName(it) == plainName(name) } == true }?.cover?.ifEmpty { null } }
-        if (cover != null) {
+    private val previewLock = Mutex()
+
+    /** 只在界面看得到时调用。本机预览不改人物索引，也不进入云端上传队列。 */
+    suspend fun preview(person: Person): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        val cache = previews ?: return@withContext null
+        val owner = context.owner ?: return@withContext null
+        val tools = context.tools ?: return@withContext null
+        val index = context.people.indexFor(owner) ?: return@withContext null
+        if (person.avatarHash.isNotBlank() || index.person(person.id) !== person) return@withContext null
+        val codes = if (PersonKind.CODE in person.kinds) person.videoIds.asSequence()
+            .mapNotNull { index.files[it]?.name }
+            .mapNotNull { dev.piko.shared.naming.parseMediaName(it).av?.code }
+            .distinct().take(2).toList() else emptyList()
+        val posters = index.portraitPosters(person)
+        if (codes.isEmpty() && posters.isEmpty()) return@withContext null
+        val version = accountKey(listOf(person.id, person.name, codes, posters).joinToString("|"))
+        val key = "portrait-" + accountKey(owner) + "-$version.jpg"
+        fun current() = context.owner == owner && context.people.indexFor(owner)?.person(person.id) === person
+        previewLock.withLock {
+            if (!current()) return@withLock null
+            cache.pathOf(key)?.let { return@withLock it }
+            if (!tools.onWifi) return@withLock null
             try {
-                tools.open(context.web.picture(cover))?.using { it.head(rightHalf = true) }?.takeIf { validPicture(tools, it) }?.let { return it }
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { /* fallback to existing metadata photo */ }
+                val bytes = codes.firstNotNullOfOrNull { number ->
+                    crop(tools, javdb.portrait(number, person.name), false)
+                } ?: posters.firstNotNullOfOrNull { hash ->
+                    crop(tools, imageThumbnailUrlOf(hash, large = true), true)
+                } ?: return@withLock null
+                if (!current()) return@withLock null
+                cache.writeStream(key) { it.write(bytes) }
+                cache.pathOf(key).takeIf { current() }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        }
+    }
+
+    /** 按已核实的演员资料取头像。找不到时只裁剪单人作品，避免把同片其他人设为头像。 */
+    private suspend fun headFor(tools: PictureTools, rules: ImportRules?, name: String, videos: List<FreshVideo>, identified: Boolean): ByteArray? {
+        fun code(video: FreshVideo): String? = if (video.kind != PersonKind.CODE) null else
+            rules?.javName(stemOf(video.row.name))?.code ?: dev.piko.shared.naming.parseMediaName(video.row.name).av?.code
+        val workCodes = videos.asSequence().mapNotNull(::code).distinct().take(2)
+        if (previews != null) for (number in workCodes) {
+            crop(tools, javdb.portrait(number, name), false)?.let { return it }
+        }
+        val index = context.people.state.value.index
+        val single = videos.filter {
+            (it.people == listOf(name) && it.identifiedPeople.isEmpty()) ||
+                (it.people.isEmpty() && it.identifiedPeople.singleOrNull()?.name == name)
+        }
+        for (video in single.take(3)) {
+            val hash = index?.posters?.get(video.row.id)?.takeIf { it.isNotBlank() }
+            if (previews != null && hash != null) crop(tools, imageThumbnailUrlOf(hash, large = true), true)?.let { return it }
+            val number = code(video) ?: continue
+            val work = avbase.known(number)
+            if (work?.actors?.singleOrNull()?.let { plainName(it) == plainName(name) } == true) {
+                crop(tools, work.cover, true)?.let { return it }
+            }
         }
         if (identified) return null
         val image = photoOf(name) ?: return null

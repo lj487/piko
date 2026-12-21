@@ -22,7 +22,7 @@ private val PHONE_INDEX = Regex("/_片库/people-[0-9]{8}-[0-9]{6}-phone\\.json"
 private const val MAGNET = "magnet:?xt=urn:btih:00000000000000000000000000000000000000aa&dn=task"
 
 /** 看片版的导入整理、弹窗选、查重、新视频：真的点一遍，看假网盘最后成了什么样。截图在 build/viewer-import。 */
-internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
+internal fun verifyViewerImport(unifiedPreview: Boolean = false, windowsOnly: Boolean = false) {
     val out = File("build/viewer-import").apply { mkdirs() }
     lateinit var importing: FakePikPak.Node
     lateinit var codes: FakePikPak.Node
@@ -55,6 +55,7 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
         val server = env.server
         ViewerMode.gate = ViewOnlyGate()
         val data = ViewerData(
+            unifiedOnly = env.platform.windowsInput && unifiedPreview && windowsOnly,
             cache = FilePikoCacheStore(File(env.dir, "viewer-cache").path),
             kept = FilePikoCacheStore(File(env.dir, "viewer-kept").path),
             scope = env.scope,
@@ -85,7 +86,7 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
         try {
             if (unifiedPreview) {
                 val preview = File("build/unified-preview").apply { mkdirs() }
-                for ((width, height) in listOf(412 to 900, 1280 to 850)) {
+                for ((width, height) in (if (windowsOnly) listOf(1280 to 850) else listOf(412 to 900, 1280 to 850))) {
                     AppScene.open(env, width, height, ThemeMode.LIGHT, mobile = width < 600, waitFor = "续播").use { scene ->
                         fun capture(name: String, expected: String) {
                             check(scene.pumpUntil(12000) { scene.hasText(expected) }) { "$name: ${scene.texts()}" }
@@ -141,34 +142,52 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
                             check(scene.hasText("已选 2 部")) { scene.texts() }
                             scene.semanticsClick("取消选择")
                         }
-                        scene.click("网盘管理")
-                        capture("files", "按人物")
-                        scene.click("任务")
-                        capture("transfers", "片库与电脑任务")
-                        scene.click("片库与电脑任务")
-                        capture("tasks", "操作说明与最近一次结果")
-                        check(scene.hasText("导入视频"))
-                        scene.click("我的")
-                        capture("management", "片库管理")
                         if (width >= 600 && env.platform.windowsInput) {
-                            scene.click("外观与交互")
+                            scene.click("文件")
+                            capture("files", "按人物")
+                            scene.click("任务")
+                            capture("transfers", "片库任务")
+                            scene.click("片库任务")
+                            capture("tasks", "进行中")
+                            check(!scene.hasText("电脑任务"))
+                            scene.click("我的")
+                            capture("management", "片库管理")
+                            check(!scene.hasText("统一界面"))
+                            scene.semanticsClick("网盘管理")
+                            capture("drive", "重复文件")
+                            check(!scene.hasText("导入视频"))
+                            scene.semanticsClick("播放与字幕")
+                            capture("player", "允许在线搜索字幕")
+                            scene.semanticsClick("应用设置")
+                            capture("appearance", "黑夜模式")
+                            scene.semanticsClick("布局与显示")
                             capture("carousel-settings", "鼠标悬停暂停")
                             scene.semanticsClick("8 秒")
                             check(scene.pumpUntil { data.settings.flow.value.details.carousel.seconds == 8 })
                             scene.semanticsClick("5 秒")
                             check(scene.pumpUntil { data.settings.flow.value.details.carousel.seconds == 5 })
+                            scene.semanticsClick("片库管理")
+                            capture("index", "人物索引")
+                        } else {
+                            scene.click("网盘管理")
+                            capture("files", "按人物")
+                            scene.click("任务")
+                            capture("transfers", "片库与电脑任务")
+                            scene.click("片库与电脑任务")
+                            capture("tasks", "操作说明与最近一次结果")
+                            check(scene.hasText("导入视频"))
+                            scene.click("我的")
+                            capture("management", "片库管理")
+                            scene.click("索引管理")
+                            capture("index", "人物索引")
                             scene.semanticsClick("关闭")
-                            check(scene.pumpUntil { !scene.hasText("鼠标悬停暂停") })
+                            check(scene.pumpUntil(5000) { !scene.hasText("主动生成人物索引") })
+                            scene.settle(500)
+                            scene.semanticsClick("统一界面")
+                            check(scene.pumpUntil(5000) { !data.settings.unifiedUi && scene.hasText("常用") })
+                            scene.semanticsClick("统一界面")
+                            check(scene.pumpUntil(5000) { data.settings.unifiedUi && scene.hasText("片库管理") })
                         }
-                        scene.click("索引管理")
-                        capture("index", "人物索引")
-                        scene.semanticsClick("关闭")
-                        check(scene.pumpUntil(5000) { !scene.hasText("主动生成人物索引") })
-                        scene.settle(500)
-                        scene.semanticsClick("统一界面")
-                        check(scene.pumpUntil(5000) { !data.settings.unifiedUi && scene.hasText("常用") })
-                        scene.semanticsClick("统一界面")
-                        check(scene.pumpUntil(5000) { data.settings.unifiedUi && scene.hasText("片库管理") })
                         scene.semanticsClick("片库")
                         capture("restored", "Old clip.mp4")
                         if (width >= 600) {
@@ -194,6 +213,7 @@ internal fun verifyViewerImport(unifiedPreview: Boolean = false) {
                     app.settle(2_000)
                     app.save(File(out, "$name.png"))
                 }
+                data.settings.change { it.copy(writes = dev.piko.shared.viewer.ViewerWrites.LIBRARY) }
                 // 新视频：索引里没有、这几天来的
                 val people = server.node("Person A")
                 server.addFile("Brand new.mp4", 700_000_000L, parentId = people.id, modified = "2026-12-01T11:00:00.000+08:00").hash = "A".repeat(40)

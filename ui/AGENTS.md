@@ -80,7 +80,7 @@ Android 与桌面端现已通过 Compose Multiplatform `1.13.0-rc01` 与 Android
 
 ## iOS 统一界面的「我的」
 
-- 仅在宿主启用 `PikoPlatform.usesIosProfile`、使用统一界面且有 Viewer 数据时显示 `viewer/IosProfile.kt`。Windows、其他平台和经典界面继续走原来的 `ProfileScreen` 和 `ViewerTab`。
+- 在宿主启用 `PikoPlatform.groupedViewer`、使用统一界面且有 Viewer 数据时显示 `viewer/IosProfile.kt`。Windows 同样使用分组式「我的」，按可用净宽展示目录与详情。`PikoPlatform.groupedViewer` 控制分组，`windowsInput` 保留键鼠与桌面偏好。Windows 的 ViewerSettings 只允许统一模式，不能通过 `ViewerData.iosUnified` 改变后台任务和头像行为。其他宿主保留独立选择。
 - 首页保留账号、容量、四个快捷入口、网盘管理和片库管理两行通栏入口以及三行设置。调整入口时同步维护 `IosProfileRoutes.kt` 的搜索词和可见条件。复用原设置行、任务状态和权限检查。
 - 通过 `Appearance.iosUnified` 使用固定灰阶表面、线稿和系统蓝。只在应用设置顶部选择正常或黑夜模式，本机值不写入通用偏好或同步服务。语言单独使用原偏好。设置搜索不能绕过写入权限或恢复旧配色页。
 - 下载与传输、片库任务、电脑任务使用同一个任务页。管理页仅显示需要关注的任务，跳转后复用 `TaskCard`。

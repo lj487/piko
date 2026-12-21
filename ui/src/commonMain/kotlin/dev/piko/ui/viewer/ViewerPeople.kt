@@ -147,7 +147,7 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
         val title = if (library) MainTab.LIBRARY.title else MainTab.PEOPLE.title
         if (ios) IosHeader(title) {
             androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                if (openFiles != null) IconButton(onClick = openFiles) { Icon(IosLines.drive, "浏览网盘") }
+                if (openFiles != null && !windows) IconButton(onClick = openFiles) { Icon(IosLines.drive, "浏览网盘") }
                 if (library) SortChip(videoSorts(), filters.sort) { update(filters.copy(sort = it)) }
                 else SortChip(peopleSorts(), choices.peopleSort) { sort ->
                     frequent = false

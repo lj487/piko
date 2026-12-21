@@ -129,6 +129,16 @@ class DesktopPikoPlatform(
         if (WinRTSupport.isWindows) System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() }
             ?.let { WindowsLaunchAtStartup(it) } else null
 
+    private val mode = MutableStateFlow(settings.get("viewer.windows.mode.v1"))
+    val windowsMode = mode.asStateFlow()
+
+    override fun saveWindowsMode(value: String) {
+        if (windowsInput && value in setOf("LIGHT", "DARK")) {
+            settings.set("viewer.windows.mode.v1", value)
+            mode.value = value
+        }
+    }
+
     override val windowsInput: Boolean get() = WinRTSupport.isWindows
     override val closeToTray: PlatformToggle? =
         if (java.awt.SystemTray.isSupported()) StoredToggle(settings, "window.closeToTray", default = false) else null

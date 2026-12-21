@@ -316,7 +316,22 @@ fun main(args: Array<String>) {
             object {}.javaClass.getResourceAsStream("/app-icon.png")
                 ?.use { BitmapPainter(loadImageBitmap(it)) }
         }
-        val appearance by appearanceFlow.collectAsState(initialAppearance)
+        val baseAppearance by appearanceFlow.collectAsState(initialAppearance)
+        val appearance = if (platform.windowsInput) {
+            val saved by platform.windowsMode.collectAsState()
+            val manager = services.clientManager
+            val restoring by manager.isInitializing.collectAsState()
+            val dark = androidx.compose.foundation.isSystemInDarkTheme()
+            val launchDark = remember { dark }
+            val mode = remember(saved, restoring) {
+                dev.piko.ui.theme.initialIosMode(saved, preferences.currentSnapshot, launchDark,
+                    manager.currentClient.value != null || manager.accounts.value.accounts.isNotEmpty())
+            }
+            LaunchedEffect(restoring, mode) {
+                if (!restoring && !isAotTraining && saved != mode.name) platform.saveWindowsMode(mode.name)
+            }
+            dev.piko.ui.theme.Appearance(mode = mode, iosUnified = true)
+        } else baseAppearance
         val players = remember { mutableStateListOf<PlayerWindowSlot>() }
         val castReceiver = remember {
             if (WinRTSupport.isWindows && !isAotTraining) CastReceiver(services, settings, players) else null
@@ -1077,6 +1092,7 @@ private fun createServices(settings: DesktopSettingsStore, preferences: DesktopP
     )
     val web = JvmViewerWeb(OkHttp, gate)
     val viewer = ViewerData(
+        unifiedOnly = WinRTSupport.isWindows,
         cache = FilePikoCacheStore(PikoHome.root.resolve("cache/viewer").toString()),
         kept = FilePikoCacheStore(PikoHome.root.resolve("viewer").toString()),
         scope = appScope,

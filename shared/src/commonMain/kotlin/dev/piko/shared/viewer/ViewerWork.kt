@@ -116,7 +116,7 @@ class ViewerWork(
         tell("查重移好了", "移走了 ${moved.size} 个，在 /_待删除/重复")
     }
     val organization = LibraryOrganization(context, copies, ::verifiedOrganizationCodes) { refresh(atOnce = true) }
-    val imports = ImportJobs(kept, now, cloud = context::importCloud, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) }, verifiedCode = ::verifiedImportCode)
+    val imports = ImportJobs(kept, now, cloud = { owner -> if (ViewerMode.gate?.writes == ViewerWrites.VIEW) null else context.importCloud(owner) }, rules = { rules() }, onPlaced = { refresh(atOnce = true) }, similar = { copies.similar(it) }, verifiedCode = ::verifiedImportCode)
     val faces = FaceWork(context, faceKit, files, wantsFaces, { fresh }, { refresh() })
 
     /** 网盘 /_片库/插件 里的设置和脚本（见 plugins/Plugins.kt）。 */

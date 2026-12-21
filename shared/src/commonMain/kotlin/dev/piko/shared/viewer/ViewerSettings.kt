@@ -19,6 +19,19 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
 
+/** Per-account settings. Consent and automatic saving are independent, opt-in decisions. */
+@kotlinx.serialization.Serializable
+data class ViewerSubtitleOptions(
+    val enabled: Boolean = false,
+    val mode: Int = 0,
+    val allowMachine: Boolean = false,
+    val autoSave: Boolean = false,
+    val sources: dev.piko.shared.media.subtitle.OnlineSubtitlePrefs =
+        dev.piko.shared.media.subtitle.OnlineSubtitlePrefs.DEFAULT,
+) {
+    val searchable: Boolean get() = enabled && (sources.xunleiEnabled || sources.subtitleCatEnabled)
+}
+
 /** 人物页的选择和收藏。 */
 data class ViewerChoices(
     val peopleSort: PeopleSort = PeopleSort.LATEST,
@@ -55,6 +68,7 @@ data class ViewerChoices(
     val autoPeopleIndex: Boolean = false,
     val details: TaskPreferences = TaskPreferences(),
     val fastPlayback: Boolean = false,
+    val subtitles: ViewerSubtitleOptions = ViewerSubtitleOptions(),
 )
 
 /** 默认清晰度可以选的。 */
@@ -124,6 +138,7 @@ internal fun choicesText(choices: ViewerChoices): String = buildJsonObject {
     put("playNext", choices.playNext)
     put("directPlay", choices.directPlay)
     put("fastPlayback", choices.fastPlayback)
+    put("subtitles", Json.encodeToJsonElement(ViewerSubtitleOptions.serializer(), choices.subtitles))
     put("faces", choices.faces)
     put("player", if (choices.ownPlayer) "own" else "system")
     put("scrubPreview", choices.scrubPreview)
@@ -157,6 +172,7 @@ internal fun parseChoices(text: String): ViewerChoices? {
         favourites = (root["favourites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { it.isNotBlank() }.toSet(),
         playNext = word("playNext").toBooleanStrictOrNull() ?: defaults.playNext,
         directPlay = word("directPlay").toBooleanStrictOrNull() ?: defaults.directPlay,
+        subtitles = root["subtitles"]?.let { runCatching { Json.decodeFromJsonElement(ViewerSubtitleOptions.serializer(), it) }.getOrNull() } ?: defaults.subtitles,
         fastPlayback = word("fastPlayback").toBooleanStrictOrNull() ?: defaults.fastPlayback,
         faces = word("faces").toBooleanStrictOrNull() ?: defaults.faces,
         // 1.1 以前的 ownPlayer 是试用时的开关，不看它

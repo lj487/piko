@@ -136,7 +136,7 @@ internal fun itemCommands(place: CommandPlace, targets: List<FileStat>, fullyVau
     // 上传中、压缩包内、导入预览和本地只读条目不能写入；归档条目与普通文件同等支持重命名、移动、剪切、星标与移除
     val local = place == CommandPlace.LOCAL || targets.any { dev.piko.shared.data.LocalLocation.isLocal(it.id) }
     // 看片版只留移到“_待删除”与下载
-    val writable = !ViewerMode.active
+    val writable = !ViewerMode.locked
     val editable = writable && hasTargets && !local && !inArchive && targets.none { it.isUploading || it.isImportPreview }
     val settled = editable && targets.none { it.isVaulted || VirtualVaultLocation.isVirtualFolder(it.id) }
     val inRealFolder = place == CommandPlace.ROOT || place == CommandPlace.FOLDER
@@ -148,7 +148,7 @@ internal fun itemCommands(place: CommandPlace, targets: List<FileStat>, fullyVau
         cutCopy = settled && !inTrash,
         rename = editable && !inTrash,
         share = settled && !inTrash,
-        moveToTrash = hasTargets && !local && !inTrash && !inArchive,
+        moveToTrash = ViewerMode.gate?.writes != dev.piko.shared.viewer.ViewerWrites.VIEW && hasTargets && !local && !inTrash && !inArchive,
         restoreOrDelete = writable && hasTargets && !local && inTrash,
         moveCopyTo = settled && !inTrash,
         moveTo = editable && !inTrash,
@@ -209,7 +209,7 @@ internal fun driveCommands(input: CommandInputs): DriveCommands = with(input) {
         // 默认存进眼前的真实目录（InstantSheetState.followDriveFolder）
         addLink = realFolder || place == CommandPlace.SEARCH,
     ).let {
-        if (!ViewerMode.active) it
+        if (!ViewerMode.locked) it
         else it.copy(create = false, paste = false, emptyPlace = false, findDuplicates = false, canonicalNaming = false, addLink = false)
     }
 }

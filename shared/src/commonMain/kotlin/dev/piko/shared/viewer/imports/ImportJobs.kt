@@ -36,7 +36,13 @@ class PikPakImportCloud(private val client: PikPakClient, private val gate: View
     override suspend fun list(folderId: String): List<CloudItem> = client.listFiles(folderId).filter { !it.trashed }.map(::cloudItem)
 
     override suspend fun mkdir(parentId: String, name: String): String =
-        gate.permittingNewFolder(parentId, name) { client.createFolder(parentId, name) }
+        gate.permittingNewFolder(parentId, name) {
+            // This adapter also creates vetted library metadata and artwork directories.
+            if (parentId.isEmpty() && name == IMPORT_ROOT.removePrefix("/") && gate.writes == dev.piko.shared.viewer.ViewerWrites.VIEW) {
+                throw dev.piko.shared.viewer.ViewOnlyException()
+            }
+            client.createFolder(parentId, name)
+        }
 
     override suspend fun move(ids: List<String>, folderId: String) {
         client.moveSurely(gate, ids, folderId)
@@ -59,7 +65,10 @@ class PikPakImportCloud(private val client: PikPakClient, private val gate: View
     }
 
     override suspend fun add(magnet: String, folderId: String): AddedTask =
-        when (val made = gate.permittingOffline(folderId, magnet) { client.createUrlFile(folderId, magnet) }) {
+        when (val made = gate.permittingOffline(folderId, magnet) {
+            if (gate.writes == dev.piko.shared.viewer.ViewerWrites.VIEW) throw dev.piko.shared.viewer.ViewOnlyException()
+            client.createUrlFile(folderId, magnet)
+        }) {
             is CreateUrlResult.Queued -> AddedTask(made.task.id, made.task.fileId, made.task.fileName.ifEmpty { made.task.name })
             is CreateUrlResult.InstantComplete -> AddedTask("", made.file?.id.orEmpty(), made.file?.name.orEmpty())
         }

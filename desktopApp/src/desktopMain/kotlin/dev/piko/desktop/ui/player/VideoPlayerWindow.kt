@@ -188,11 +188,12 @@ fun VideoPlayerWindow(
     var windowTurned by remember { mutableStateOf(false) }
     // 所有播放窗口共用一份记忆，下一个窗口开在上一个关掉时的位置与大小。新窗口的画面不带旋转，
     // 所以存的是对调前的尺寸，否则转过一次之后每个新窗口都是竖的
+    var priorWindow by remember { mutableStateOf<WindowRestore?>(null) }
     val windowState = rememberRememberedWindowState(
         settings = settings,
         name = "player",
         defaultSize = DpSize(1000.dp, 620.dp),
-        isBorderlessFullscreen = { isFullscreen },
+        isBorderlessFullscreen = { isFullscreen || priorWindow != null },
         sizeToSave = { size -> if (windowTurned) DpSize(size.height, size.width) else size },
     )
     val closeScope = rememberCoroutineScope()
@@ -327,7 +328,41 @@ fun VideoPlayerWindow(
                     val framelessWindow = dev.piko.ui.platform.LocalFramelessWindow.current
                     var alwaysOnTop by remember(window) { mutableStateOf(window.isAlwaysOnTop) }
                     val effectiveAlwaysOnTop = framelessWindow?.isAlwaysOnTop ?: alwaysOnTop
+                    fun pin(value: Boolean) {
+                        if (framelessWindow != null) framelessWindow.setAlwaysOnTop(value)
+                        else window.isAlwaysOnTop = value
+                        alwaysOnTop = value
+                    }
                     val windowActions = PlayerWindowActions(
+                        compactPlayer = priorWindow != null,
+                        onToggleCompact = if (!WinRTSupport.isWindows || inFullscreen) null else ({
+                            val old = priorWindow
+                            if (old == null) {
+                                priorWindow = WindowRestore(windowState.position, windowState.size, windowState.placement, effectiveAlwaysOnTop)
+                                windowState.placement = WindowPlacement.Floating
+                                val config = window.graphicsConfiguration
+                                val screen = config.bounds
+                                val edge = Toolkit.getDefaultToolkit().getScreenInsets(config)
+                                val width = minOf(520, screen.width - edge.left - edge.right)
+                                val height = minOf(width * 9 / 16, screen.height - edge.top - edge.bottom)
+                                windowState.size = DpSize(width.dp, height.dp)
+                                windowState.position = WindowPosition(
+                                    (screen.x + screen.width - edge.right - width - 12).dp,
+                                    (screen.y + screen.height - edge.bottom - height - 12).dp,
+                                )
+                                pin(true)
+                            } else {
+                                windowState.size = old.size
+                                val pos = old.position
+                                windowState.position = if (pos is WindowPosition.Absolute &&
+                                    java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.none {
+                                        it.defaultConfiguration.bounds.contains(pos.x.value.toInt() + 40, pos.y.value.toInt() + 16)
+                                    }) WindowPosition(Alignment.Center) else pos
+                                windowState.placement = old.placement
+                                pin(old.pinned)
+                                priorWindow = null
+                            }
+                        }),
                         isMaximized = windowState.placement == WindowPlacement.Maximized,
                         isFullscreen = inFullscreen,
                         isAlwaysOnTop = effectiveAlwaysOnTop,
@@ -345,15 +380,7 @@ fun VideoPlayerWindow(
                                 }
                             }
                         },
-                        onToggleAlwaysOnTop = {
-                            val next = !effectiveAlwaysOnTop
-                            if (framelessWindow != null) {
-                                framelessWindow.setAlwaysOnTop(next)
-                            } else {
-                                window.isAlwaysOnTop = next
-                            }
-                            alwaysOnTop = next
-                        },
+                        onToggleAlwaysOnTop = { pin(!effectiveAlwaysOnTop) },
                         onClose = requestClose,
                     )
                     LaunchedEffect(request, requestGeneration) {
@@ -395,6 +422,8 @@ fun VideoPlayerWindow(
  * WindowState 的尺寸与 AWT 的屏幕坐标都是逻辑像素，同一个单位，直接比较。
  * 返回窗口是否真的对调了。
  */
+private data class WindowRestore(val position: WindowPosition, val size: DpSize, val placement: WindowPlacement, val pinned: Boolean)
+
 private fun turnWindow(window: Window, windowState: WindowState): Boolean {
     if (windowState.placement != WindowPlacement.Floating) return false
     val config = window.graphicsConfiguration ?: return false
@@ -494,7 +523,12 @@ private fun VideoPlayerContent(
                         ?.let { downloads.findCompletedLocalPath(it) }
                         ?.takeIf { File(it).exists() }
             },
-            defaultMaxHeight = { services.preferences.playbackMaxHeightFlow.first() },
+            defaultMaxHeight = {
+                if (WinRTSupport.isWindows) dev.piko.shared.viewer.ViewerMode.data?.settings?.flow?.value?.quality
+                    ?: services.preferences.playbackMaxHeightFlow.first()
+                else services.preferences.playbackMaxHeightFlow.first()
+            },
+            autoAdvance = { !WinRTSupport.isWindows || dev.piko.shared.viewer.ViewerMode.data?.settings?.flow?.value?.playNext != false },
             aiSubtitleDecoder = dev.piko.desktop.media.DesktopAiSubtitlePcmDecoder(),
             aiSubtitleVadFactory = { dev.piko.shared.media.player.JvmSileroVadLoader.create() },
             initialAiSubtitleLanguage = initialSnapshot.aiSubtitleLanguage,
@@ -621,6 +655,7 @@ private fun VideoPlayerContent(
         onDispose { displayLease?.close() }
     }
 
+    val subtitleFiles = remember(state) { SubtitleFiles() }
     DisposableEffect(state, backend, player) {
         onDispose {
             // release 的回调在 retireScope 的 IO 线程执行，代理流已全部关闭。
@@ -628,6 +663,7 @@ private fun VideoPlayerContent(
                 backend.markClosing()
                 playerJob.cancel()
                 runCatching { player.close() }.onFailure { PikoLog.w("Player", "Failed to close native player", it) }
+                subtitleFiles.close()
             }
         }
     }
@@ -763,6 +799,29 @@ private fun VideoPlayerContent(
                 platform = platform,
             )
 
+            val viewerSettings = dev.piko.shared.viewer.ViewerMode.data?.settings
+            val online = if (WinRTSupport.isWindows && viewerSettings != null && state.canAddSubtitle) {
+                val options by viewerSettings.flow.collectAsState()
+                val owner by services.clientManager.currentClient.collectAsState()
+                val session = remember(state, state.fileId) {
+                    WindowsSubtitles(services, viewerSettings, state, backend, subtitleFiles, scope)
+                }
+                DisposableEffect(session) {
+                    session.offset(0)
+                    session.search(auto = true)
+                    onDispose { session.close() }
+                }
+                DisposableEffect(session, options.subtitles, owner) {
+                    onDispose { session.preferencesChanged() }
+                }
+                LaunchedEffect(session, state.isFirstFrameReady) {
+                    if (state.isFirstFrameReady) session.offset(session.delayMs)
+                }
+                if (session.open) session.Dialog()
+                session
+            } else null
+            val openOnline: (() -> Unit)? = remember(online) { online?.let { { it.open = true } } }
+            CompositionLocalProvider(dev.piko.ui.screens.player.LocalOnlineSubtitleAction provides openOnline) {
             MobilePlayerControls(
                 title = state.title,
                 isLocalPlayback = state.isLocalPlayback,
@@ -839,6 +898,7 @@ private fun VideoPlayerContent(
                 windowActions = windowActions,
                 onSwitchToListen = { listenMode = true },
             )
+            }
         }
     }
 }

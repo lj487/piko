@@ -262,10 +262,13 @@ class ViewOnlyGateTest {
     private fun file(id: String, name: String, parent: String) = FileStat(kind = "drive#file", id = id, parentId = parent, name = name)
 
     @Test
-    fun `view mode can create only the import folder at the root`() = runBlocking<Unit> {
+    fun `only library or full mode can create the import folder at the root`() = runBlocking<Unit> {
         val cloud = Cloud(emptyList())
         try {
             val imports = PikPakImportCloud(cloud.client, cloud.gate)
+            assertFailsWith<ViewOnlyException> { imports.mkdir("", "_导入中") }
+            assertTrue(cloud.writes.isEmpty())
+            cloud.gate.writes = ViewerWrites.LIBRARY
             assertEquals("incoming", imports.mkdir("", "_导入中"))
             assertFailsWith<IllegalArgumentException> { imports.mkdir("", "other") }
             assertFailsWith<ViewOnlyException> { cloud.client.createFolder("", "_导入中") }
@@ -276,11 +279,15 @@ class ViewOnlyGateTest {
     }
 
     @Test
-    fun `ed2k offline import submits the exact URL through the SDK in view mode`() = runBlocking<Unit> {
+    fun `ed2k import requires library permissions and submits the exact URL`() = runBlocking<Unit> {
         val cloud = Cloud(emptyList())
         val link = "ed2k://|file|clip.mkv|123456|0123456789abcdef0123456789abcdef|/"
         try {
-            val result = PikPakImportCloud(cloud.client, cloud.gate).add(link, "incoming")
+            val importer = PikPakImportCloud(cloud.client, cloud.gate)
+            assertFailsWith<ViewOnlyException> { importer.add(link, "incoming") }
+            assertTrue(cloud.writes.isEmpty())
+            cloud.gate.writes = ViewerWrites.LIBRARY
+            val result = importer.add(link, "incoming")
             assertEquals("T", result.taskId)
             val request = cloud.writes.single()
             assertTrue(request.contains("\"parent_id\":\"incoming\"") && request.contains("\"url\":\"$link\""), request)

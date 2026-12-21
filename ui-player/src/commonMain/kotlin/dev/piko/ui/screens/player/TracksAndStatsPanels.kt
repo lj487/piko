@@ -92,6 +92,8 @@ import dev.piko.ui.theme.tabular
 import io.github.nihildigit.pikpak.AiSubtitleLanguage
 import kotlinx.coroutines.delay
 
+val LocalOnlineSubtitleAction = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+
 /**
  * 音轨与字幕面板（Material 3 Expressive 分段容器布局，与 `PlayerSettingsPanel` 共享 `16.dp` 网格与组件语言）：
  * - 音轨仅在多于一条时展示，带图标锚点与选中态圆角形变；
@@ -119,11 +121,12 @@ internal fun TracksPanel(
     onToggleAiSubtitleOnDemand: ((Boolean) -> Unit)? = null,
     onOpenAiSubtitleLanguages: (() -> Unit)? = null,
 ) {
+    val online = LocalOnlineSubtitleAction.current
     val audioLabels = trackDisplayNames(audioTracks)
     val subtitleLabels = trackDisplayNames(subtitleTracks)
     val showOriginalHint = originalSubtitleHints.isNotEmpty() && onSwitchToOriginalQuality != null
     val subtitleStyleLabel = stringResource(Res.string.subtitle_style_title)
-    val subtitleToolActions = remember(onPickLocalSubtitle, onPickDriveSubtitle, onOpenSubtitleStyle, subtitleStyleLabel) {
+    val subtitleToolActions = remember(onPickLocalSubtitle, onPickDriveSubtitle, onOpenSubtitleStyle, subtitleStyleLabel, online) {
         buildList {
             if (onPickLocalSubtitle != null) {
                 add(
@@ -143,6 +146,11 @@ internal fun TracksPanel(
                     ),
                 )
             }
+            if (online != null) add(SheetAction(
+                icon = Icons.Outlined.Subtitles,
+                label = tr("在线字幕", "Online subtitles", "オンライン字幕", "온라인 자막", "線上字幕"),
+                onClick = online,
+            ))
             if (onOpenSubtitleStyle != null) {
                 add(
                     SheetAction(

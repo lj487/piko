@@ -94,6 +94,7 @@ class PlayerScreenState(
     onPersistAiSubtitleOnDemand: (suspend (Boolean) -> Unit)? = null,
     initialAiSubtitleSavedSeconds: Long = 0L,
     onAddAiSubtitleSavedSeconds: (suspend (Long) -> Unit)? = null,
+    private val autoAdvance: () -> Boolean = { true },
 ) {
     var fileId by mutableStateOf(initialFileId)
         private set
@@ -591,6 +592,7 @@ class PlayerScreenState(
 
     /** [track] 为 null 时关闭字幕。 */
     fun selectSubtitleTrack(track: MediaTrack?) {
+        subtitleChoiceRevision++
         preferredSubtitle = track
         prefersSubtitlesOff = track == null
         tracksChosenThisFile = true
@@ -605,7 +607,18 @@ class PlayerScreenState(
      * [forFileId] 是弹出选择框时正在放的视频：选文件与复制期间可能已自动连播到下一集，
      * 字幕只属于选它时的那一集，换过就不挂。
      */
+    var subtitleChoiceRevision by mutableStateOf(0L)
+        private set
+
+    suspend fun awaitSubtitleInventory(): Boolean {
+        snapshotFlow { isPlaylistLoaded && isFirstFrameReady && !isPreparing }.first { it }
+        lateSubtitlesJob?.join()
+        originalSubtitlesJob?.join()
+        return !released && isFirstFrameReady && !isPreparing && !isRecovering
+    }
+
     fun addLocalSubtitle(forFileId: String, path: String, name: String) {
+        subtitleChoiceRevision++
         if (fileId != forFileId || released) {
             _messages.tryEmit(tr("视频已切换，未加载字幕", "Video changed; subtitle not loaded", "動画が切り替わったため、字幕を読み込めませんでした", "동영상이 전환되어 자막을 불러오지 않았습니다", "影片已切換，未載入字幕"))
             return
@@ -628,6 +641,7 @@ class PlayerScreenState(
 
     /** 网盘上的字幕文件，与自动挂的外挂字幕一样经本机代理读。 */
     fun addDriveSubtitle(subtitleFileId: String, name: String) {
+        subtitleChoiceRevision++
         val videoFileId = fileId
         val videoTitle = title
         scope.launch {
@@ -1408,7 +1422,7 @@ class PlayerScreenState(
                         client = sessionClient,
                     )
                 }
-                nextEntry?.let(::playEntry)
+                if (autoAdvance()) nextEntry?.let(::playEntry)
             }
 
             is PlaybackBackendEvent.Error -> onPlaybackError(event.detail)

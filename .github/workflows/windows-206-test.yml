@@ -1,0 +1,72 @@
+name: Windows 2.0.6 test packages
+
+on:
+  push:
+    branches: [codex/windows-2.0.6]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: windows-206-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    uses: ./.github/workflows/windows-package-verification.yml
+    with:
+      version: '2.0.6'
+
+  desktop-regression:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Check UI modules
+        shell: pwsh
+        run: .\gradlew.bat '-Ppiko.enableAndroid=false' :ui-core:desktopTest :ui-drive:desktopTest :ui-player:desktopTest :ui-settings:desktopTest :ui-transfers:desktopTest :ui-reader:desktopTest :ui:desktopTest --continue --stacktrace
+      - name: Exercise Windows navigation and permission states with a fake drive
+        shell: pwsh
+        run: .\gradlew.bat '-Ppiko.enableAndroid=false' :shots:run --args=verify-windows-viewer
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-viewer-checks
+          path: |
+            build/unified-preview/
+            **/build/reports/tests/desktopTest/
+          retention-days: 7
+
+  checksums:
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: piko-windows-*-2.0.6.*
+          merge-multiple: true
+          path: dist
+      - name: Verify four test packages
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for f in piko-windows-{x64,arm64}-2.0.6.{msi,7z}; do
+            test -s "$f"
+            sha256sum "$f" >> SHA256SUMS.txt
+          done
+          sha256sum --check SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SHA256SUMS.txt
+          path: dist/SHA256SUMS.txt
+          archive: false
+          retention-days: 7

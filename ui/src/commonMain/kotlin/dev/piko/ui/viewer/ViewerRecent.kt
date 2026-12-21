@@ -96,6 +96,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("all") }
     val unified = dev.piko.ui.navigation.MainTab.unified
     val ios = dev.piko.ui.theme.LocalAppearance.current.iosUnified
+    val desktop = dev.piko.ui.platform.LocalPikoPlatform.current.windowsInput
     var searching by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var filtering by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val choices by data.settings.flow.collectAsStateWithLifecycle()
@@ -195,7 +196,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
         if (index != null) details = it else editing = Editing.Video(it, null)
     }
     PikoScaffold(topBar = {
-        if (ios) IosHeader("Piko") {
+        if (ios && !desktop) IosHeader("Piko") {
             Row {
                 androidx.compose.material3.IconButton(onClick = { filtering = !filtering; scope.launch { grid.scrollToItem(0) } }) {
                     androidx.compose.material3.Icon(IosLines.settings, "筛选首页")
@@ -222,9 +223,9 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
             if (selection.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 SelectionBar(selection, actions, { loose[it] ?: files[it] ?: index?.file(it) }) { selection = emptySet() }
             }
-            if (unified && (!ios || searching || filtering || mode != "all")) item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+            if (unified && (desktop || !ios || searching || filtering || mode != "all")) item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
-                    if (!ios || searching || query.isNotBlank()) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    if (desktop || !ios || searching || query.isNotBlank()) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         OutlinedTextField(query, { data.libraryQuery.value = it }, Modifier.weight(1f).focusRequester(search).onFocusChanged { typing = it.isFocused },
                             label = { Text("搜索人物、别名、番号、文件名或分类") }, singleLine = true,
                             trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { data.libraryQuery.value = "" }) { Text("清除") } })
@@ -233,7 +234,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                             dev.piko.ui.screens.settings.Avatar(account?.account, account?.avatarUrl, 36.dp)
                         }
                     }
-                    if (mode != "search" && (!ios || filtering || mode != "all")) ChipRow {
+                    if (mode != "search" && (desktop || !ios || filtering || mode != "all")) ChipRow {
                         Chip(tr("全部", "All", "すべて", "", "全部"), mode == "all") { section = "all" }
                         Chip(tr("续播", "Continue", "続き", "", "續播"), mode == "resume") { section = "resume" }
                         Chip(tr("最近添加", "Added", "最近追加", "", "最近新增"), mode == "added") { section = "added" }
@@ -349,7 +350,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                                             if (title == "继续观看") forgetting = entry
                                             else data.toggleMovie(file.id)
                                         }) {
-                                            if (ios && index != null && file.id in index.files) details = file
+                                            if (ios && !desktop && index != null && file.id in index.files) details = file
                                             else play(file, entry?.person.orEmpty())
                                         }
                                 }

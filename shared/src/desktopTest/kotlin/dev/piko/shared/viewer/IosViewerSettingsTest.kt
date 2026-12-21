@@ -4,6 +4,14 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class IosViewerSettingsTest {
+    @Test fun subtitleConsentIsExplicitAndSurvivesRoundTrip() {
+        assertEquals(false, parseChoices("""{"version":1}""")!!.subtitles.searchable)
+        val prefs = ViewerSubtitleOptions(enabled = true, mode = 2)
+        val saved = choicesText(ViewerChoices(subtitles = prefs))
+        assertEquals(prefs, parseChoices(saved)!!.subtitles)
+        assertEquals(false, parseChoices("""{"subtitles":{"enabled":"broken"}}""")!!.subtitles.enabled)
+    }
+
     @Test fun iosKeepsPlaybackAndForcesUnifiedNavigation() = kotlinx.coroutines.runBlocking {
         val store = object : dev.piko.shared.data.PikoCacheStore {
             var saved = choicesText(ViewerChoices(unifiedUi = false, keepAlive = true))

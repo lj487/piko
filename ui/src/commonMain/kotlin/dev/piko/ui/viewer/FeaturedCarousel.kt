@@ -166,7 +166,7 @@ private fun FeaturedPages(
                 } else HorizontalPager(pager, Modifier.fillMaxWidth(), key = { files[it].id }) { page -> content(page) }
             }
         }
-        if (ios && files.size > 1) {
+        if (ios && !windows && files.size > 1) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center) {
                 val current = pager.currentPage.coerceIn(files.indices)

@@ -225,7 +225,8 @@ internal fun Poster(
         isSelected = selected == true || tools?.selection?.contains(file.id) == true,
         isSpoilerBlurred = blurred,
         isHighlighted = false,
-        onClick = onClick,
+        onClick = if (tools != null && tools.select != null && selected == null) ({ tools.details(source) }) else onClick,
+        onDoubleClick = onClick.takeIf { tools?.select != null && selected == null },
         onLongClick = onLongClick,
         onSelectToggle = {
             if (tools?.select == null) onClick() else {

@@ -10,7 +10,12 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.put
+
+internal fun castSeekTarget(position: Long, duration: Long): Long =
+    position.coerceIn(0L, duration.takeIf { it > 0L } ?: Long.MAX_VALUE)
 
 /** All window and player state is accessed on the Compose UI dispatcher. */
 internal class DesktopCastPlayer(
@@ -23,12 +28,14 @@ internal class DesktopCastPlayer(
     private var state: PlayerScreenState? = null
     private var playbackId: String? = null
     private var openedAt = 0L
+    private var requestedFile: String? = null
 
     override suspend fun open(fileId: String, positionMillis: Long, checkSession: () -> Unit) = withContext(ui) {
         checkSession()
         val request = resolve(fileId, positionMillis)
         checkSession()
         state = null
+        requestedFile = fileId
         playbackId = UUID.randomUUID().toString()
         openedAt = System.currentTimeMillis()
         val retained = slot?.takeIf { it in slots }
@@ -51,6 +58,7 @@ internal class DesktopCastPlayer(
         slot = null
         state = null
         playbackId = null
+        requestedFile = null
     }
 
     override suspend fun status(checkSession: () -> Unit) = withContext(ui) {
@@ -62,19 +70,32 @@ internal class DesktopCastPlayer(
         checkSession()
         if (this@DesktopCastPlayer.playbackId != playbackId || slot !in slots) throw CastFailure(409, "stale_playback")
         val active = state ?: throw CastFailure(409, "player_not_ready")
+        if (active.fileId != requestedFile) throw CastFailure(409, "stale_playback")
         if (active.isPreparing || active.isRecovering || active.errorMessage != null || !active.isFirstFrameReady) {
             throw CastFailure(409, "player_not_ready")
         }
         when (action) {
             "pause" -> active.pause()
             "resume" -> active.play()
-            "seek" -> active.seekTo(positionMillis!!)
+            "seek" -> {
+                // iOS 2.0.6 bases its next +/-10s command on this reply, before the next status poll.
+                val target = castSeekTarget(positionMillis!!, active.durationMillis)
+                active.seekTo(target)
+                withTimeoutOrNull(800L) {
+                    while (state === active && kotlin.math.abs(active.positionMillis - target) > 500L) delay(25)
+                }
+                checkSession()
+                if (this@DesktopCastPlayer.playbackId != playbackId || active !== state ||
+                    active.fileId != requestedFile || slot !in slots) throw CastFailure(409, "stale_playback")
+                // Acknowledge the absolute command. GET status always samples the actual decoder clock.
+                return@withContext snapshot(target)
+            }
             else -> throw CastFailure(400, "invalid_command")
         }
         snapshot()
     }
 
-    private fun snapshot() = castJson {
+    private fun snapshot(acceptedPosition: Long? = null) = castJson {
         val currentSlot = slot?.takeIf { it in slots }
         val active = state.takeIf { currentSlot != null }
         val timedOut = active == null && currentSlot != null && System.currentTimeMillis() - openedAt > 30_000
@@ -93,7 +114,7 @@ internal class DesktopCastPlayer(
         })
         put("playbackId", playbackId.takeIf { currentSlot != null })
         put("fileId", active?.fileId ?: currentSlot?.request?.fileId)
-        put("positionMillis", active?.positionMillis?.coerceAtLeast(0) ?: 0)
+        put("positionMillis", acceptedPosition ?: active?.positionMillis?.coerceAtLeast(0) ?: 0)
         put("durationMillis", active?.durationMillis?.coerceAtLeast(0) ?: 0)
         put("buffering", active?.isLoading ?: (currentSlot != null && !timedOut))
         put("error", error)

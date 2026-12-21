@@ -238,11 +238,11 @@ internal fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (
                         )
                     }
                     if (!ios) TaskNoticeRow(data)
-                    if (!classic) WritesRow(choices.writes) { wanted -> data.settings.change { it.copy(writes = wanted) } }
+                    if (!classic) WritesRow(choices.writes) { wanted -> data.settings.change { it.copy(writes = wanted, subtitles = if (wanted == ViewerWrites.ALL) it.subtitles else it.subtitles.copy(autoSave = false)) } }
                     if (ios) SettingsNavigationRow(
                         icon = Icons.Outlined.DeleteSweep,
                         title = tr("清空本机观看记录", "Clear watch history", "視聴履歴を消去", "시청 기록 지우기", "清空觀看記錄"),
-                        supporting = tr("这台手机上有 ${history.size} 条", "${history.size} on this phone", "この端末に ${history.size} 件", "이 기기에 ${history.size}개", "這台手機上有 ${history.size} 條"),
+                        supporting = tr("本机有 ${history.size} 条", "${history.size} on this device", "この端末に ${history.size} 件", "이 기기에 ${history.size}개", "本機有 ${history.size} 條"),
                         onClick = { clearing = true },
                         trailingIcon = null,
                         enabled = history.isNotEmpty(),
@@ -258,13 +258,13 @@ internal fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (
                     SettingsSwitchRow(
                         icon = Icons.Outlined.QueuePlayNext,
                         title = tr("连续播放", "Play next automatically", "連続再生", "연속 재생", "連續播放"),
-                        supporting = tr("播完自动播放列表里的下一项，画中画中暂停自动换集", "Plays the next item automatically except in Picture in Picture", "次の項目を自動で再生します。ピクチャ・イン・ピクチャでは自動で切り替わりません", "목록의 다음 항목을 자동 재생합니다. 화면 속 화면에서는 자동으로 전환되지 않습니다", "播完自動播放清單裡的下一項，子母畫面中暫停自動切換"),
+                        supporting = if (platform.windowsInput) "播完后自动播放列表中的下一项" else tr("播完自动播放列表里的下一项，画中画中暂停自动换集", "Plays the next item automatically except in Picture in Picture", "次の項目を自動で再生します。ピクチャ・イン・ピクチャでは自動で切り替わりません", "목록의 다음 항목을 자동 재생합니다. 화면 속 화면에서는 자동으로 전환되지 않습니다", "播完自動播放清單裡的下一項，子母畫面中暫停自動切換"),
                         checked = choices.playNext,
                         onCheckedChange = { wanted -> data.settings.change { it.copy(playNext = wanted) } },
                     )
-                    if (ios) {
+                    if (ios && !platform.windowsInput) {
                         LoadingModeRow(data, choices)
-                    } else {
+                    } else if (!platform.windowsInput) {
                         if (OwnPlayer.guard != null) SettingsSwitchRow(
                             icon = Icons.Outlined.Bolt,
                             title = tr("下载引擎高速播放", "High-speed streaming", "高速ストリーミング", "", "下載引擎高速播放"),
@@ -356,11 +356,11 @@ internal fun MeRows(data: ViewerData, onOpenTransfers: () -> Unit, onOpenPane: (
                     advancedOpen,
                 ) { advancedOpen = !advancedOpen }
                 if (advancedOpen || page == "about") {
-                    if (classic) WritesRow(choices.writes) { wanted -> data.settings.change { it.copy(writes = wanted) } }
+                    if (classic) WritesRow(choices.writes) { wanted -> data.settings.change { it.copy(writes = wanted, subtitles = if (wanted == ViewerWrites.ALL) it.subtitles else it.subtitles.copy(autoSave = false)) } }
                     if (!ios) SettingsNavigationRow(
                         icon = Icons.Outlined.DeleteSweep,
                         title = tr("清空观看记录", "Clear watch history", "視聴履歴を消去", "시청 기록 지우기", "清空觀看記錄"),
-                        supporting = tr("这台手机上有 ${history.size} 条", "${history.size} on this phone", "この端末に ${history.size} 件", "이 기기에 ${history.size}개", "這台手機上有 ${history.size} 條"),
+                        supporting = tr("本机有 ${history.size} 条", "${history.size} on this device", "この端末に ${history.size} 件", "이 기기에 ${history.size}개", "本機有 ${history.size} 條"),
                         onClick = { clearing = true },
                         trailingIcon = null,
                         enabled = history.isNotEmpty(),
@@ -1037,6 +1037,7 @@ internal fun PluginRows(work: ViewerWork) {
 
 @Composable
 internal fun LayoutSwitch(data: ViewerData) {
+    if (LocalPikoPlatform.current.windowsInput) return
     val choices by data.settings.flow.collectAsStateWithLifecycle()
     SettingsSwitchRow(Icons.Outlined.Settings, tr("统一界面", "Unified layout", "統合画面", "", "統一介面"),
         tr("关闭后使用经典导航", "Turn off for classic navigation", "オフで従来の画面に戻ります", "", "關閉後使用經典導覽"),
@@ -1221,7 +1222,7 @@ internal fun LinkTools(data: ViewerData, work: ViewerWork, writable: Boolean = t
         checked = choices.clipboard,
         onCheckedChange = { wanted -> data.settings.change { it.copy(clipboard = wanted) } },
     )
-    if (!dev.piko.ui.theme.LocalAppearance.current.iosUnified) WarmRow(work)
+    if (!dev.piko.ui.theme.LocalAppearance.current.iosUnified || LocalPikoPlatform.current.windowsInput) WarmRow(work)
 }
 
 @Composable

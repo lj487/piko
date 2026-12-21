@@ -110,7 +110,7 @@ fun ViewerDuplicatesScreen(onBack: () -> Unit, onPlay: (file: FileStat, playlist
     val data = ViewerMode.data ?: return
     val work = data.work?.copies ?: return
     val choices by data.settings.flow.collectAsStateWithLifecycle()
-    val writable = !LocalAppearance.current.iosUnified || choices.writes != ViewerWrites.VIEW
+    val writable = choices.writes != ViewerWrites.VIEW
     val state by work.duplicates.collectAsStateWithLifecycle()
     val alike by work.alike.collectAsStateWithLifecycle()
     var shown by rememberSaveable { mutableStateOf("") }

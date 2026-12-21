@@ -290,7 +290,7 @@ fun PikoMainScaffold(
     val density = LocalDensity.current
     val windowWidth = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
     val heightCompact = isHeightCompact()
-    val sidebarWindow = windowWidth >= 600.dp && !heightCompact
+    val sidebarWindow = (LocalPikoPlatform.current.windowsInput && MainTab.unified) || (windowWidth >= 600.dp && !heightCompact)
 
     val openDriveRequested by services.openDriveRequested.collectAsStateWithLifecycle()
     val fileHighlightRequested by services.fileHighlightRequested.collectAsStateWithLifecycle()

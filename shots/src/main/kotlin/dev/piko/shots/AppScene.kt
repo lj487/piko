@@ -508,7 +508,7 @@ class AppScene private constructor(
                             PlayerPreview(env, mode, player, platform)
                         } else {
                             CompositionLocalProvider(LocalWindowCaption provides if (caption) ShotWindowCaption else null) {
-                                PikoApp(env.services, platform, Appearance(mode = mode), host)
+                                PikoApp(env.services, platform, Appearance(mode = mode, iosUnified = platform.windowsInput && dev.piko.shared.viewer.ViewerMode.active), host)
                             }
                         }
                     }

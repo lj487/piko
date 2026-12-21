@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.FilterNone
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,6 +80,8 @@ data class PlayerWindowActions(
     val onToggleMaximize: (() -> Unit)? = null,
     val onToggleAlwaysOnTop: (() -> Unit)? = null,
     val onClose: (() -> Unit)? = null,
+    val compactPlayer: Boolean = false,
+    val onToggleCompact: (() -> Unit)? = null,
 )
 
 @Composable
@@ -92,6 +95,15 @@ fun MediaWindowControlsCluster(
     closeShortcut: String? = LocalPikoPlatform.current.shortcutModifier.label("W"),
 ) {
     PlayerPillCluster {
+        windowActions?.onToggleCompact?.let { toggle ->
+            ClusterIconButton(
+                icon = Icons.Outlined.PictureInPictureAlt,
+                label = if (windowActions.compactPlayer) tr("还原窗口", "Restore window", "元のサイズ", "창 복원", "還原視窗")
+                    else tr("置顶小窗", "Mini player", "ミニプレーヤー", "미니 플레이어", "置頂小窗"),
+                onClick = toggle, tooltipBelow = true,
+                tint = if (windowActions.compactPlayer) MaterialTheme.colorScheme.primary else LocalFixedColors.current.OnMedia,
+            )
+        }
         if (effectivePin != null) {
             ClusterIconButton(
                 icon = if (effectiveOnTop) Icons.Filled.PushPin else Icons.Outlined.PushPin,

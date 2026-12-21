@@ -87,7 +87,7 @@ internal fun WorkHost(
     val choices by settings.flow.collectAsStateWithLifecycle()
     val workspaceClipboard by services.preferences.autoDetectClipboardLinksFlow.collectAsStateWithLifecycle(initialValue = false)
     val ios = dev.piko.ui.theme.LocalAppearance.current.iosUnified
-    val canImport = !ios || choices.writes != ViewerWrites.VIEW
+    val canImport = choices.writes != ViewerWrites.VIEW
     // 仅通知前台会话中看到的状态变化，避免重开应用时重复提示历史记录。
     if (ios) LaunchedEffect(work, account) {
         var previous = work.imports.flow.value.associate { it.id to it.state }
@@ -128,7 +128,7 @@ internal fun WorkHost(
             delay(TICK)
         }
     }
-    jobs.firstOrNull { it.state == JobState.ASKING && it.question != null }?.let { job ->
+    if (canImport) jobs.firstOrNull { it.state == JobState.ASKING && it.question != null }?.let { job ->
         AskDialog(job) { answer ->
             work.detached {
                 work.imports.answer(job.id, answer)

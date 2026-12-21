@@ -233,15 +233,18 @@ internal fun verifyIosProfile() {
                 visit("返回", "更多影片操作")
             }
             OwnPlayer.guard = previousGuard
-            // 同一份模拟数据启用 Windows 输入，核对桌面原有入口没有被替换。
+            // 同一份模拟数据启用 Windows 输入，核对 Windows 分组入口与桌面设置。
             AppScene.open(env, 1100, 820, ThemeMode.DARK, mobile = false, waitFor = "我的",
                 wrapPlatform = { base -> object : PikoPlatform by base {
                     override val windowsInput = true
                 } },
             ).use { app ->
                 app.semanticsClick("我的")
-                check(app.pumpUntil(8000) { app.hasText("索引管理") }) { app.texts() }
-                check(app.hasText("外观与交互") && !app.hasText("播放与字幕"))
+                check(app.pumpUntil(8000) { app.hasText("片库管理") }) { app.texts() }
+                check(app.hasText("播放与字幕") && !app.hasText("统一界面"))
+                app.semanticsClick("应用设置")
+                check(app.pumpUntil(8000) { app.hasText("黑夜模式") })
+                app.save(File(out, "windows-dark.png"))
             }
         } finally {
             OwnPlayer.guard = previousGuard

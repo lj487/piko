@@ -13,6 +13,7 @@ import dev.piko.ui.platform.PlatformToggle
  */
 class MobileShotPlatform(base: PikoPlatform) : PikoPlatform by base {
     override val windowsInput = false
+    override val groupedViewer get() = usesIosProfile
     override val formFactor: FormFactor = FormFactor.Mobile
     override val replacePlayerWindow: PlatformToggle? = null
 

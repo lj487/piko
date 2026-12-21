@@ -4,6 +4,15 @@ import dev.piko.shared.viewer.CarouselPreferences
 import kotlin.test.*
 
 class WindowsViewerTest {
+    @Test fun disabledSearchIsTheDefault() {
+        val options = dev.piko.shared.viewer.ViewerSubtitleOptions()
+        assertFalse(options.searchable)
+        assertFalse(options.autoSave)
+        assertTrue(options.copy(enabled = true).searchable)
+        assertFalse(options.copy(enabled = true, sources = options.sources.copy(
+            xunleiEnabled = false, subtitleCatEnabled = false)).searchable)
+    }
+
     @Test fun wheelStepsAndTrackpadBursts() {
         val wheel = WheelSteps()
         assertEquals(-1, wheel.step(-1f, 0))

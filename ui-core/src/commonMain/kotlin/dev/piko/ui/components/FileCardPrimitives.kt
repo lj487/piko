@@ -7,6 +7,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.input.key.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -74,15 +75,24 @@ fun Modifier.cardInteraction(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
     onSelectToggle: (Boolean) -> Unit,
+    onDoubleClick: (() -> Unit)? = null,
 ): Modifier {
     val longPress = fileItemLongPress(onLongClick)
-    return semantics {
+    val play = onDoubleClick?.takeUnless { isSelectionMode }
+    val shortcut = if (play == null) Modifier else Modifier.onPreviewKeyEvent { event ->
+        if (event.key != Key.Enter) false else {
+            if (event.type == KeyEventType.KeyUp) play()
+            true
+        }
+    }
+    return then(shortcut).semantics {
         if (isSelectionMode) {
             role = Role.Checkbox
             toggleableState = if (isSelected) ToggleableState.On else ToggleableState.Off
         }
     }.combinedClickable(
         onLongClickLabel = if (longPress != null) tr("操作", "Actions", "操作", "작업", "操作") else null,
+        onDoubleClick = play,
         onLongClick = longPress,
         onClick = { if (isSelectionMode) onSelectToggle(!isSelected) else onClick() },
     )
@@ -150,6 +160,7 @@ fun MediaCardScaffold(
     onMoreClick: (() -> Unit)? = null,
     onAspectRatio: ((Float) -> Unit)? = null,
     onCoverFailed: (() -> Unit)? = null,
+    onDoubleClick: (() -> Unit)? = null,
     coverOverlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val hover = fileItemHover()
@@ -203,7 +214,7 @@ fun MediaCardScaffold(
             .focusIndication(coverShape, showPointerFocus = !isSelectionMode)
             .clip(coverShape)
             .background(hoverBg)
-            .cardInteraction(isSelectionMode, isSelected, onClick, onLongClick, onSelectToggle),
+            .cardInteraction(isSelectionMode, isSelected, onClick, onLongClick, onSelectToggle, onDoubleClick),
     ) {
         val coverSizingModifier = if (coverAspectRatio != null) {
             Modifier.fillMaxWidth().aspectRatio(coverAspectRatio)

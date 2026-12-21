@@ -230,8 +230,8 @@ internal fun MainHomeContent(
 ) {
     val motion = LocalPikoMotion.current
     var viewerTasks by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf(false) }
-    val iosViewer = if (MainTab.unified && LocalPikoPlatform.current.usesIosProfile) ViewerMode.data else null
-    var iosTasks by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf("transfers") }
+    val groupedViewer = if (MainTab.unified && LocalPikoPlatform.current.groupedViewer) ViewerMode.data else null
+    var taskGroup by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf("transfers") }
     var focusedTask by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf("") }
     val tabStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var fromProfile by androidx.compose.runtime.saveable.rememberSaveable(workspaceModel) { mutableStateOf(false) }
@@ -287,7 +287,7 @@ internal fun MainHomeContent(
                     }
                     MainTab.TRANSFERS -> {
                         Column(Modifier.fillMaxSize().then(viewerInsets)) {
-                            if (iosViewer != null) {
+                            if (groupedViewer != null) {
                                 dev.piko.ui.viewer.IosHeader(tab.title, back = if (!fromProfile) null else ({
                                     fromProfile = false
                                     onSelectMainTab(MainTab.SETTINGS)
@@ -296,18 +296,18 @@ internal fun MainHomeContent(
                             if (MainTab.unified) {
                                 Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                                     dev.piko.ui.viewer.ChipRow {
-                                        if (iosViewer != null) {
-                                            val runs by iosViewer.tasks.runs.collectAsStateWithLifecycle(initialValue = iosViewer.tasks.current())
+                                        if (groupedViewer != null) {
+                                            val runs by groupedViewer.tasks.runs.collectAsStateWithLifecycle(initialValue = groupedViewer.tasks.current())
                                             val configured = (runs[dev.piko.shared.viewer.Operation.JASNA]?.header?.stamp ?: 0L) > 0L
                                             val groups = buildList {
                                                 add("transfers" to "下载与传输")
                                                 add("library" to "片库任务")
-                                                if (configured || iosTasks == "computer") add("computer" to "电脑任务")
+                                                if (configured || taskGroup == "computer") add("computer" to "电脑任务")
                                             }
                                             for ((id, label) in groups) {
-                                                dev.piko.ui.viewer.Chip(label, iosTasks == id) {
+                                                dev.piko.ui.viewer.Chip(label, taskGroup == id) {
                                                     focusedTask = ""
-                                                    iosTasks = id
+                                                    taskGroup = id
                                                 }
                                             }
                                         } else {
@@ -318,9 +318,9 @@ internal fun MainHomeContent(
                                 }
                             }
                             Box(Modifier.weight(1f)) {
-                                if (iosViewer != null && iosTasks != "transfers") {
-                                    dev.piko.ui.viewer.IosTasks(iosViewer, iosTasks == "computer", focusedTask) { focusedTask = "" }
-                                } else if (iosViewer == null && MainTab.unified && viewerTasks) viewerTab(tab)
+                                if (groupedViewer != null && taskGroup != "transfers") {
+                                    dev.piko.ui.viewer.IosTasks(groupedViewer, taskGroup == "computer", focusedTask) { focusedTask = "" }
+                                } else if (groupedViewer == null && MainTab.unified && viewerTasks) viewerTab(tab)
                                 else TransfersScreen(
                                     state = workspaceModel.transfers,
                                     onCreateImport = onCreateImportFromTransfers,
@@ -332,19 +332,19 @@ internal fun MainHomeContent(
                         }
                     }
                     MainTab.LIBRARY -> Column(Modifier.fillMaxSize().then(viewerInsets)) {
-                        if (iosViewer == null) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        if (groupedViewer == null || LocalPikoPlatform.current.windowsInput) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                             dev.piko.ui.viewer.ChipRow {
                                 dev.piko.ui.viewer.Chip("影片与分类", true) { onTabClick(MainTab.LIBRARY) }
-                                dev.piko.ui.viewer.Chip("网盘管理", false) { onTabClick(MainTab.FILES) }
+                                dev.piko.ui.viewer.Chip(if (LocalPikoPlatform.current.windowsInput) "文件" else "网盘管理", false) { onTabClick(MainTab.FILES) }
                             }
                         }
                         Box(Modifier.weight(1f)) { viewerTab(tab) }
                     }
                     MainTab.PEOPLE, MainTab.RECENT -> Box(Modifier.fillMaxSize().then(viewerInsets)) { viewerTab(tab) }
                     MainTab.SETTINGS -> Box(Modifier.fillMaxSize().then(viewerInsets)) {
-                        if (iosViewer != null) {
+                        if (groupedViewer != null) {
                             dev.piko.ui.viewer.IosProfile(
-                                data = iosViewer,
+                                data = groupedViewer,
                                 onLogout = onLogout,
                                 openPane = onOpenProfilePane,
                                 openLibrary = onOpenLibraryFromProfile,
@@ -352,7 +352,7 @@ internal fun MainHomeContent(
                                 openTasks = { target, operation ->
                                     fromProfile = true
                                     focusedTask = operation?.name.orEmpty()
-                                    iosTasks = target
+                                    taskGroup = target
                                     if (target == "transfers") {
                                         workspaceModel.transfers.changeFilter(dev.piko.shared.state.TransferKind.DOWNLOAD)
                                     }
@@ -369,13 +369,13 @@ internal fun MainHomeContent(
                     }
                 }
             }
-            if (iosViewer != null) tabStates.SaveableStateProvider(tab.name, content) else content()
+            if (groupedViewer != null) tabStates.SaveableStateProvider(tab.name, content) else content()
         }
     }
 
     val mainContent: @Composable () -> Unit = {
         // 文件工作区自带宿主，其他 iOS 页共享一个位于切换动画之外的宿主。
-        if (iosViewer == null || currentTab == MainTab.FILES) tabs() else {
+        if (groupedViewer == null || currentTab == MainTab.FILES) tabs() else {
             val sheetVisible = remember { mutableStateOf(false) }
             CompositionLocalProvider(LocalImportSheetVisible provides sheetVisible) {
                 Box(Modifier.fillMaxSize()) {
@@ -390,7 +390,7 @@ internal fun MainHomeContent(
 
     Box(Modifier.fillMaxSize()) {
         BackHandler(enabled = currentTab != MainTab.home && !feedFullScreen) {
-            if (iosViewer != null && currentTab == MainTab.TRANSFERS && fromProfile) {
+            if (groupedViewer != null && currentTab == MainTab.TRANSFERS && fromProfile) {
                 fromProfile = false
                 onSelectMainTab(MainTab.SETTINGS)
             } else onSelectMainTab(if (currentTab.inBar != currentTab) currentTab.inBar else MainTab.home)
@@ -415,7 +415,7 @@ internal fun MainHomeContent(
         CompositionLocalProvider(
             LocalWindowCaption provides if (feedFullScreen) null else LocalWindowCaption.current,
         ) {
-            if (iosViewer != null && !sidebarMode && !selectingFiles) {
+            if (groupedViewer != null && !sidebarMode && !selectingFiles) {
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f)) { mainContent() }
                     dev.piko.ui.viewer.IosNavigation(currentTab, rememberActiveTransferCount()) {
@@ -800,7 +800,10 @@ private fun MainSidebar(
                     )
                 }
             }
-            SidebarAccountRow(selected = selectedPage == Screen.Settings, onOpenSettings = { onOpenPage(Screen.Settings) }, collapsed = collapsed)
+            val desktopViewer = LocalPikoPlatform.current.windowsInput && MainTab.unified
+            SidebarAccountRow(selected = selectedPage == Screen.Settings, onOpenSettings = {
+                if (desktopViewer) onTabClick(MainTab.SETTINGS) else onOpenPage(Screen.Settings)
+            }, collapsed = collapsed)
         }
     }
 }
@@ -812,7 +815,7 @@ private fun MainTabSwitch(currentTab: MainTab?, onTabClick: (MainTab) -> Unit, c
     if (ViewerMode.active) {
         // 五个入口不能挤在同一行；展开和收起侧栏时都保留独立的人物入口。
         (MainTab.shown + MainTab.TRANSFERS).distinct().forEach { tab ->
-            val selected = tab == currentTab
+            val selected = tab == currentTab?.inBar
             if (tab == MainTab.TRANSFERS) {
                 CollapsedTransfersSidebarItem(
                     selected = selected,

@@ -32,6 +32,15 @@ import org.junit.Assume.assumeTrue
 
 class CastReceiverTest {
     @Test
+    fun iosRemoteUsesAbsoluteTargets() {
+        assertEquals(130_000L, castSeekTarget(130_000, 200_000))
+        assertEquals(140_000L, castSeekTarget(140_000, 200_000))
+        assertEquals(120_000L, castSeekTarget(120_000, 0))
+        assertEquals(0L, castSeekTarget(-1, 90_000))
+        assertEquals(90_000L, castSeekTarget(110_000, 90_000))
+    }
+
+    @Test
     fun castQueuesInItsOwnWindowAndRevokesOldPlayback() = runBlocking {
         val local = PlayerWindowSlot(VideoPlayerRequest("local", "Local", null))
         val windows = mutableListOf(local)

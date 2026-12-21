@@ -185,7 +185,7 @@ internal fun MainOutcomeEffects(
         }
     }
 
-    if (clipboardPlatform.usesIosProfile) LaunchedEffect(services.offlinePacks, lifecycle, account) {
+    if (clipboardPlatform.groupedViewer) LaunchedEffect(services.offlinePacks, lifecycle, account) {
         services.offlinePacks.outcomes.collect { job ->
             if (job.account != account) return@collect
             lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }

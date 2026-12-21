@@ -55,6 +55,7 @@ fun PosterCard(
     /** 搜索结果或查重相对路径，或播放历史、最近添加、回收站的结构化上下文附注。 */
     locationLabel: String? = null,
     watchProgress: Float? = null,
+    onDoubleClick: (() -> Unit)? = null,
     title: String? = null,
     /** 真实名称，[title] 与它不同时在标题下面写一行小字，见 DriveItemName。 */
     original: String? = null,
@@ -147,6 +148,7 @@ fun PosterCard(
         isSpoilerBlurred = isSpoilerBlurred,
         isHighlighted = isHighlighted,
         onClick = onClick,
+        onDoubleClick = onDoubleClick,
         onLongClick = onLongClick,
         onStartSelection = onStartSelection,
         onSelectToggle = onSelectToggle,

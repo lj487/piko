@@ -78,6 +78,7 @@ class ViewerData(
     /** Restore cached people before opening the task book and viewer workers. */
     private val preloadPeople: Boolean = false,
     private val iosUnified: Boolean = false,
+    unifiedOnly: Boolean = iosUnified,
 ) {
     /** 现在连着 Wi‑Fi。 */
     val onWifi: Boolean get() = tools?.onWifi == true
@@ -89,7 +90,7 @@ class ViewerData(
     val libraryScan = scan.flow
     val problems = ViewerProblems(now)
     val history = WatchHistory(kept, scope, now)
-    val settings = ViewerSettings(kept, scope, unifiedOnly = iosUnified)
+    val settings = ViewerSettings(kept, scope, unifiedOnly = unifiedOnly)
     val people = PeopleStore(
         cache = cache,
         now = now,

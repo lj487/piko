@@ -759,6 +759,7 @@ fun main(args: Array<String>) {
             "verify-tab-reorder" -> { verifyTabReorder(); 0 }
             "verify-viewer-edit" -> { verifyViewerEdit(); 0 }
             "verify-viewer-alike" -> { verifyViewerAlike(); 0 }
+            "verify-windows-viewer" -> { verifyViewerImport(unifiedPreview = true, windowsOnly = true); 0 }
             "verify-unified" -> try {
                 verifyViewerImport(unifiedPreview = true)
                 0

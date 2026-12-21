@@ -42,7 +42,7 @@ class ViewerCommandsTest {
     )
 
     @Test
-    fun `items offer nothing that writes except the move to pending`() {
+    fun `protected files offer no write actions`() {
         for (place in CommandPlace.entries) {
             for (selection in listOf(targets, targets.take(1), targets.subList(1, 2))) {
                 val c = itemCommands(place, selection)
@@ -54,7 +54,9 @@ class ViewerCommandsTest {
             }
         }
         val inFolder = itemCommands(CommandPlace.FOLDER, targets.take(1))
-        assertTrue(inFolder.moveToTrash)
+        assertFalse(inFolder.moveToTrash)
+        ViewerMode.gate!!.writes = dev.piko.shared.viewer.ViewerWrites.ALL
+        assertTrue(itemCommands(CommandPlace.FOLDER, targets.take(1)).rename)
         assertTrue(inFolder.download)
     }
 

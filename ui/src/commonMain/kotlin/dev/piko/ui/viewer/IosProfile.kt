@@ -108,8 +108,26 @@ internal fun IosProfile(
         }
     }
 
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val split = platform.windowsInput && maxWidth >= 840.dp && LocalDensity.current.fontScale <= 1.4f
+    Row(Modifier.fillMaxSize()) {
+    if (split) {
+        Column(Modifier.width(340.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            IosHeader(Home.title) {
+                IconButton(onClick = { go(Search) }) { Icon(Icons.Outlined.Search, "搜索设置与管理") }
+            }
+            ProfileOverview(data, account, platform.appVersion) { target ->
+                if (target != page) {
+                    path = Home.name
+                    go(target)
+                }
+            }
+        }
+        VerticalDivider()
+    }
     PikoScaffold(
-        modifier = Modifier.fillMaxSize().then(if (page == Home) Modifier else Modifier.pointerInput(path) {
+        modifier = Modifier.weight(1f).fillMaxHeight().then(if (page == Home || platform.windowsInput) Modifier else Modifier.pointerInput(path) {
             var fromEdge = false
             var travelled = 0f
             detectHorizontalDragGestures(
@@ -123,8 +141,8 @@ internal fun IosProfile(
             }
         }),
         topBar = {
-            IosHeader(page.title, back = if (page == Home) null else back) {
-                if (page == Home) IconButton(onClick = { go(Search) },
+            IosHeader(if (split && page == Home) "账号与容量" else page.title, back = if (page == Home) null else back) {
+                if (!split && page == Home) IconButton(onClick = { go(Search) },
                     modifier = Modifier.size(44.dp).background(MaterialTheme.colorScheme.surfaceContainer, CircleShape)) {
                     Icon(Icons.Outlined.Search, "搜索设置与管理")
                 }
@@ -140,7 +158,10 @@ internal fun IosProfile(
                 val group = page.settings
                 val transfers = { go(Downloads) }
                 when (page) {
-                    Home -> ProfileOverview(data, account, platform.appVersion, ::go)
+                    Home -> if (split) {
+                        AccountCard(account, showRefresh = true, onOpenSpaceMap = { go(StorageMap) })
+                        AccountSwitcher(onLoggedOut = onLogout)
+                    } else ProfileOverview(data, account, platform.appVersion, ::go)
                     Search -> ProfileSearch(data, ::go, openPane, playCached)
                     Account -> {
                         Text(account.saved?.displayName.orEmpty(), style = MaterialTheme.typography.titleLarge)
@@ -180,11 +201,21 @@ internal fun IosProfile(
                             Link(PlayerLayout, ::go)
                             if (!ViewerMode.locked) Link(Browse, ::go, "保存视频时附带字幕")
                         }
-                        Note("播放时可在播放器内选择字幕和调整偏移。使用内置播放器时，可在播放界面切换 VLC 兼容播放。")
+                        if (platform.windowsInput) DesktopSubtitlePreferences(data) else Note("播放时可在播放器内选择字幕和调整偏移。使用内置播放器时，可在播放界面切换 VLC 兼容播放。")
                     }
                     Privacy -> MeRows(data, transfers, openPane, "privacy", ios = true)
                     Settings -> {
                         IosModePicker()
+                        if (platform.windowsInput) SettingsGroup("Windows") {
+                            @Composable fun toggle(option: dev.piko.ui.platform.PlatformToggle?, title: String, icon: ImageVector) {
+                                if (option == null) return
+                                val checked by option.enabled.collectAsStateWithLifecycle()
+                                SettingsSwitchRow(icon = icon, title = title, supporting = null, checked = checked, onCheckedChange = option::set)
+                            }
+                            toggle(platform.closeToTray, "关闭主窗口时最小化到托盘", Icons.Outlined.Remove)
+                            toggle(platform.compactTitleBar, "紧凑标题栏", Icons.Outlined.DesktopWindows)
+                            toggle(platform.replacePlayerWindow, "复用播放窗口", Icons.Outlined.SmartDisplay)
+                        }
                         SettingsGroup("界面") {
                             Link(Display, ::go)
                             IosLanguageRow()
@@ -206,6 +237,7 @@ internal fun IosProfile(
                             Link(Featured, ::go)
                         }
                         IosPosters(data)
+                        if (platform.windowsInput) CarouselOptions(data, data.settings.flow.collectAsStateWithLifecycle().value.details.carousel)
                         SettingsGroup("文件") { Link(FileLayout, ::go) }
                     }
                     Modules -> IosModules(data)
@@ -224,6 +256,48 @@ internal fun IosProfile(
             }
         }
     }
+    }
+    }
+}
+
+@Composable
+private fun DesktopSubtitlePreferences(data: ViewerData) {
+    val choices by data.settings.flow.collectAsStateWithLifecycle()
+    val prefs = choices.subtitles
+    val sources = prefs.sources
+    fun save(next: ViewerSubtitleOptions) = data.settings.change { it.copy(subtitles = next) }
+    SettingsGroup("在线字幕") {
+        @Composable fun option(title: String, value: Boolean, change: (Boolean) -> Unit) {
+            SettingsSwitchRow(icon = Icons.Outlined.Subtitles, title = title, supporting = null, checked = value, onCheckedChange = change)
+        }
+        option("允许在线搜索字幕", prefs.enabled) { save(prefs.copy(enabled = it, autoSave = it && prefs.autoSave)) }
+        Note("开启后，所选字幕源会收到搜索关键词，迅雷还会收到可用的视频指纹。")
+        if (prefs.enabled) {
+            option("迅雷字幕", sources.xunleiEnabled) { save(prefs.copy(sources = sources.copy(xunleiEnabled = it))) }
+            option("SubtitleCat", sources.subtitleCatEnabled) { save(prefs.copy(sources = sources.copy(subtitleCatEnabled = it))) }
+            Text("搜索时机（下次播放生效）")
+            listOf("仅手动搜索", "没有字幕时", "没有中文字幕时").forEachIndexed { index, label ->
+                Row(Modifier.fillMaxWidth().selectable(prefs.mode == index) { save(prefs.copy(mode = index)) }.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(prefs.mode == index, null)
+                    Text(label, Modifier.padding(start = 10.dp))
+                }
+            }
+            SettingsNavigationRow(Icons.Outlined.Language, "中文偏好", sources.preferredChinese.label(), onClick = {
+                val values = dev.piko.shared.media.subtitle.OnlineSubtitleLanguagePref.entries
+                save(prefs.copy(sources = sources.copy(preferredChinese = values[(sources.preferredChinese.ordinal + 1) % values.size])))
+            })
+            SettingsNavigationRow(Icons.Outlined.Schedule, "请求超时", "${sources.requestTimeoutMillis / 1000} 秒", onClick = {
+                val next = (sources.requestTimeoutMillis + 1000L).takeIf { it <= 15000L } ?: 5000L
+                save(prefs.copy(sources = sources.copy(requestTimeoutMillis = next)))
+            })
+            option("自动匹配时允许机器翻译", prefs.allowMachine) { save(prefs.copy(allowMachine = it)) }
+            if (choices.writes == ViewerWrites.ALL) option("自动保存到视频所在的网盘目录", prefs.autoSave) {
+                save(prefs.copy(autoSave = it))
+            }
+        }
+    }
+    Note("在播放器的字幕面板中搜索、切换字幕或调整偏移。iPhone 投屏配对请按 Ctrl+Shift+C。")
 }
 
 @Composable

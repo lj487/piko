@@ -95,7 +95,7 @@ fun PikoApp(
     val chooseMode: (ThemeMode) -> Unit = remember(platform) {
         { next ->
             if (next != ThemeMode.SYSTEM && chosenMode.value != next) {
-                platform.saveIosMode(next.name)
+                if (platform.windowsInput) platform.saveWindowsMode(next.name) else platform.saveIosMode(next.name)
                 chosenMode.value = next
             }
         }

@@ -388,6 +388,10 @@ internal class MediampPlaybackBackend(
         handle.command(*mpvSubtitleSelectCommand(subtitle))
     }
 
+    fun subtitleDelay(millis: Int) {
+        if (!closing && !preview) mpv?.setPropertyString("sub-delay", (millis / 1000.0).toString())
+    }
+
     override fun setSubtitleStyle(style: SubtitleStylePrefs) {
         if (closing || preview) return
         applySubtitleStyleProperties(style)

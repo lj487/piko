@@ -1,0 +1,198 @@
+name: Publish Piko iOS 2.0.6
+on:
+  push:
+    branches: [codex/publish-ios-2.0.6]
+    paths: ['.github/workflows/publish-ios-2.0.6.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: publish-piko-ios-2-0-6
+  cancel-in-progress: false
+env:
+  SOURCE: '8e89636d75ac6f60c55a7dc1122020dd79362fd8'
+  TAG: piko-2.0.6
+jobs:
+  archive:
+    if: github.repository == 'lj487/piko' && github.actor == 'lj487'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      VERSION: '2.0.6'
+      VERSION_CODE: '2000007'
+      CONFIGURATION_NAME: Release
+      PIKO_SKIP_KOTLIN_BUILD: 'YES'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify previously tested framework and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = '78aff900cba3994b765ebcf7cb2dfbb2cc9fa162'
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/ios-online-subtitles.yml' ':!iosApp/project.yml'
+          gh api repos/lj487/piko/actions/runs/50671937027 | jq -e '.conclusion == "success" and .head_sha == "78aff900cba3994b765ebcf7cb2dfbb2cc9fa162"'
+          gh api repos/lj487/piko/actions/artifacts/17389071304 | jq -e '.expired == false and .digest == "sha256:19ca3f058f62f992f977a7f397b023aa6504787b99b47029e028d79e8c3913e3"'
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Xcode version
+        shell: bash
+        run: |
+          xcodebuild -version
+          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: Download prelinked PikoKit bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: pikokit-prelinked-50671937027-1
+          run-id: 50671937027
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+
+      - name: Install XcodeGen, generate project and stage PikoKit
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          (cd iosApp && xcodegen generate && ls -d Piko.xcodeproj)
+
+          SDK_NAME="$(cd iosApp && xcodebuild -project Piko.xcodeproj -scheme Piko -configuration "$CONFIGURATION_NAME" -destination "generic/platform=iOS" -showBuildSettings | awk -F ' = ' '$1 ~ /^[[:space:]]*SDK_NAME$/ {print $2; exit}')"
+          test -n "$SDK_NAME"
+          echo "Resolved Xcode SDK_NAME=$SDK_NAME"
+
+          BUNDLE_EXTRACT="$RUNNER_TEMP/pikokit-extracted"
+          rm -rf "$BUNDLE_EXTRACT"
+          mkdir -p "$BUNDLE_EXTRACT"
+          tar -C "$BUNDLE_EXTRACT" -xzf "$RUNNER_TEMP/pikokit-prelinked.tar.gz"
+
+          XCODE_FW_DIR="ui/build/xcode-frameworks/$CONFIGURATION_NAME/$SDK_NAME"
+          rm -rf "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
+          mkdir -p "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
+          cp -R "$BUNDLE_EXTRACT/PikoKit.framework" "$XCODE_FW_DIR/PikoKit.framework"
+          cp -R "$BUNDLE_EXTRACT/compose-resources" "ui/build/prelinked-compose-resources/compose-resources"
+          test -f "$XCODE_FW_DIR/PikoKit.framework/PikoKit"
+          test -d "ui/build/prelinked-compose-resources/compose-resources"
+
+      - name: Archive unsigned app
+        working-directory: iosApp
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project Piko.xcodeproj \
+            -scheme Piko \
+            -configuration "$CONFIGURATION_NAME" \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Piko-unsigned.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            "MARKETING_VERSION=$VERSION" \
+            "CURRENT_PROJECT_VERSION=$VERSION_CODE" \
+            "PIKO_BUNDLE_ID=${PIKO_BUNDLE_ID:-dev.piko.pikpak.ios}" \
+            "PIKO_SKIP_KOTLIN_BUILD=YES" \
+            2>&1 | tee "$RUNNER_TEMP/archive-unsigned.log"
+
+      - name: Verify and checksum unsigned arm64 IPA
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          OUT="dist/piko-ios-arm64-$VERSION.ipa"
+          APP="$RUNNER_TEMP/Piko-unsigned.xcarchive/Products/Applications/Piko.app"
+          test -f "$APP/Piko"
+          test ! -e "$APP/embedded.mobileprovision"
+          lipo -verify_arch arm64 "$APP/Piko"
+          mkdir -p "$RUNNER_TEMP/unsigned/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/unsigned/Payload/"
+          (cd "$RUNNER_TEMP/unsigned" && zip -qry "$GITHUB_WORKSPACE/$OUT" Payload)
+          test -s "$OUT"
+          unzip -l "$OUT" "Payload/Piko.app/Piko" > /dev/null
+          unzip -l "$OUT" "Payload/Piko.app/COPYING.txt" > /dev/null
+          unzip -p "$OUT" "Payload/Piko.app/Frameworks/MobileVLCKit.framework/MobileVLCKit" > "$RUNNER_TEMP/ipa-MobileVLCKit"
+          lipo -verify_arch arm64 "$RUNNER_TEMP/ipa-MobileVLCKit"
+          unzip -l "$OUT" "Payload/Piko.app/compose-resources/*" > /dev/null
+          unzip -p "$OUT" "Payload/Piko.app/Info.plist" > "$RUNNER_TEMP/ipa-Info.plist"
+          DT_SDK="$(plutil -extract DTSDKName raw "$RUNNER_TEMP/ipa-Info.plist")"
+          echo "DTSDKName=$DT_SDK"
+          case "$DT_SDK" in
+            iphoneos27*) ;;
+            *) echo "Expected DTSDKName=iphoneos27*, got $DT_SDK" >&2; exit 1 ;;
+          esac
+          test "$(plutil -extract MinimumOSVersion raw "$RUNNER_TEMP/ipa-Info.plist")" = "15.0"
+          test "$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/ipa-Info.plist")" = "$VERSION"
+          python3 scripts/viewer/test_app_bundle.py
+          python3 scripts/viewer/check_app_bundle.py "$OUT"
+          test "$(plutil -extract CFBundleVersion raw "$RUNNER_TEMP/ipa-Info.plist")" = "$VERSION_CODE"
+          test "$(plutil -extract CFBundleIdentifier raw "$RUNNER_TEMP/ipa-Info.plist")" = dev.piko.pikpak.ios
+          (cd dist && shasum -a 256 *.ipa | tee SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: checked-ios-206
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: checked-ios-206
+      - name: Publish verified assets and Chinese release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: lj487/piko
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          test -s piko-ios-arm64-2.0.6.ipa
+          cat > notes.md <<'NOTES'
+          Piko 2.0.6 为 iOS 内置播放器加入了在线字幕。使用原生解码（AVPlayer）或 VLC 兼容解码时，都可以在播放过程中搜索、加载和切换字幕。
+
+          ## 如何使用
+
+          1. 播放视频，打开「字幕和声音 → 在线字幕」，开启「允许在线搜索字幕」。
+          2. 选择「仅手动搜索」「没有字幕时」或「没有中文字幕时」。自动搜索从下一次播放开始生效。
+          3. 需要更换字幕时，可修改片名或编号重新搜索，也可以按来源筛选结果。字幕不同步时，可在播放器中调整时间偏移。
+
+          ## 本次更新
+
+          - 支持迅雷字幕和 SubtitleCat，可单独开关字幕源，优先显示简体或繁体中文字幕。
+          - 自动模式会先检查同目录外挂字幕和内封字幕，再根据可用的视频指纹、文件名、集数和时长匹配。匹配不明确时保留候选，由你选择。
+          - 支持 SRT、VTT、ASS 和 SSA 文本字幕，增加对 GB18030、Big5 和 Shift-JIS 编码的处理。ASS/SSA 仅显示文字和时间轴，不还原复杂特效。
+          - 可以把字幕保存到视频所在的网盘目录。同名文件内容不同时，可另存为副本。只看模式和片库模式仅临时加载，只有完全操作模式允许写入网盘。
+
+          ## 隐私与安装
+
+          在线搜索和自动保存默认关闭。开启搜索后，所选字幕源会收到搜索关键词，迅雷还会收到可用的视频指纹。
+
+          本次仅发布 **iOS 15 及以上的 arm64 未签名 IPA**。下载 `piko-ios-arm64-2.0.6.ipa` 后请自行签名安装。可使用 `SHA256SUMS.txt` 校验签名前的安装包。
+
+          已通过字幕与只看模式回归测试、iOS 模拟器测试、应用启动和 VLC 播放检查。尚未在实体 iPhone 上验证在线字幕完整流程和真实网盘写入。
+
+          感谢 [lililixxx1 的在线字幕方案](https://github.com/NihilDigit/piko/pull/81) 和 [Agby777 的使用建议](https://github.com/NihilDigit/piko/issues/95)。欢迎在 [Issues](https://github.com/lj487/piko/issues/new) 反馈问题。
+
+          [源码](https://github.com/lj487/piko/commit/8e89636d75ac6f60c55a7dc1122020dd79362fd8) · [功能测试](https://github.com/lj487/piko/actions/runs/50671937027)
+          NOTES
+          echo "" >> notes.md
+          echo "[归档及校验](https://github.com/lj487/piko/actions/runs/$GITHUB_RUN_ID)" >> notes.md
+          gh api repos/lj487/piko/git/matching-refs/tags/piko-2.0.6 | jq -e 'all(.[]; .ref != "refs/tags/piko-2.0.6")'
+          for n in {1..30}; do
+            result=$(gh api repos/lj487/piko/actions/runs/50732515225 --jq '.conclusion // "pending"')
+            if [ "$result" != pending ]; then break; fi
+            sleep 10
+          done
+          test "$result" = success
+          gh release create "$TAG" --target "$SOURCE" --title "Piko iOS 2.0.6（在线字幕）" --notes-file notes.md --draft piko-ios-arm64-2.0.6.ipa SHA256SUMS.txt
+          gh api "repos/lj487/piko/releases?per_page=100" | jq -e --arg target "$SOURCE" --arg sha "sha256:$(cut -d ' ' -f1 SHA256SUMS.txt)" '.[] | select(.tag_name == "piko-2.0.6") | .draft and .target_commitish == $target and (.assets|length == 2) and any(.assets[]; .name == "piko-ios-arm64-2.0.6.ipa" and .digest == $sha) and any(.assets[]; .name == "SHA256SUMS.txt")'
+          gh release edit "$TAG" --draft=false --latest

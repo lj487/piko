@@ -1,0 +1,107 @@
+name: Replace iOS 2.0.6 IPA with verified build 2000008
+on:
+  push:
+    branches: [codex/ios-release-206-2000008]
+    paths: ['.github/workflows/replace-ios-206-2000008.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: replace-ios-206-2000008
+  cancel-in-progress: false
+jobs:
+  replace:
+    if: github.repository == 'lj487/piko' && github.actor == 'lj487'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify build, swap the two release assets and update notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, io, json, os, plistlib, subprocess, zipfile
+          from urllib.request import Request, urlopen
+
+          repo = 'lj487/piko'
+          root = f'repos/{repo}/releases'
+          tag = 'piko-2.0.6'
+          name = 'piko-ios-arm64-2.0.6.ipa'
+          sums = 'SHA256SUMS.txt'
+          expected = '13c3ba5b19ee457118386f98875a95b4cb38d00e20d6546c3212ebe4ac2cc277'
+          old_ids = {name: 914112602, sums: 914112601}
+          sha = lambda data: hashlib.sha256(data).hexdigest()
+
+          def api(path, method='GET', **fields):
+              cmd = ['gh','api','-X',method, path]
+              if fields:
+                  cmd += ['--input','-']
+              out = subprocess.check_output(cmd, input=json.dumps(fields).encode() if fields else None)
+              return json.loads(out) if out else None
+
+          release = api(f'{root}/tags/{tag}')
+          assert release['id'] == 490731119 and not (release['draft'] or release.get('immutable'))
+          assert release['updated_at'] == '2026-12-21T05:09:24Z'
+          assert {a['name']:a['id'] for a in release['assets']} == old_ids
+          rid = f"{root}/{release['id']}"
+          def asset(i):
+              return f'{root}/assets/{i}'
+
+          data = subprocess.check_output(['gh','api',f'repos/{repo}/actions/artifacts/17437866845/zip'])
+          z = zipfile.ZipFile(io.BytesIO(data))
+          if 'Payload/Piko.app/Info.plist' not in z.namelist():
+              item, = [n for n in z.namelist() if n.endswith('.ipa')]
+              data = z.read(item)
+              z = zipfile.ZipFile(io.BytesIO(data))
+          assert sha(data) == expected and z.testzip() is None
+          info = plistlib.loads(z.read('Payload/Piko.app/Info.plist'))
+          assert (info['CFBundleIdentifier'],info['CFBundleShortVersionString'],str(info['CFBundleVersion'])) == ('dev.piko.pikpak.ios','2.0.6','2000008')
+          print('Verified IPA',len(data),expected,flush=True)
+          payload = {name:data, sums:f'{expected}  {name}\n'.encode()}
+          prefix = "## 人物页显示修复（构建号 2000008）\n\n已安装早期 2.0.6 的用户，请重新下载下方同名 IPA，签名后安装。版本号仍为 2.0.6。\n\n- **人物头像**　列表和详情页统一使用圆形头像，去掉遮挡照片的文件夹外框和角标。没有专用头像时，使用可用的作品封面。\n- **置顶视频**　封面按原比例完整显示，竖版封面不再上下裁切。播放按钮移到右下角，人物姓名移到画面下方。\n\n修复版已通过共享界面回归测试和 IPA 完整性校验，尚未在实体 iPhone 上验证。下方自动生成的源码压缩包对应原始 2.0.6 标签，修复版源码见[本次提交](https://github.com/lj487/piko/commit/c5d699dcb0c12d0bd01d5d837994b4181744e024)。\n\n[修复版构建](https://github.com/lj487/piko/actions/runs/50788539039) · [安装包校验](https://github.com/lj487/piko/actions/runs/50801581436)\n\n"
+          body = prefix + release['body'].replace('[源码]', '[原版源码]').replace('[归档及校验]', '[原版归档及校验]')
+          staged = {}
+          moved = []
+          swapped = []
+          edited = False
+          try:
+              for filename, blob in payload.items():
+                  url = f"https://uploads.github.com/{rid}/assets?name=stage-2000008-{filename}"
+                  req = Request(url, data=blob, headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'], 'Content-Type':'text/plain' if filename == sums else 'application/octet-stream'})
+                  with urlopen(req, timeout=180) as response:
+                      uploaded = json.load(response)
+                  staged[filename] = uploaded['id']
+                  saved = api(asset(uploaded['id']))
+                  assert saved['state']=='uploaded' and saved['digest']=='sha256:'+sha(blob)
+                  print('Staged',filename,saved['id'],saved['digest'],flush=True)
+              assert api(rid)['body'] == release['body']
+              for filename,i in old_ids.items():
+                  api(asset(i),'PATCH',name='previous-2000007-'+filename)
+                  moved.append(filename)
+                  api(asset(staged[filename]),'PATCH',name=filename)
+                  swapped.append(filename)
+              api(rid,'PATCH',body=body)
+              edited = True
+              live = api(rid)
+              assert live['tag_name']==tag and live['body'].replace('\r\n','\n').strip()==body.replace('\r\n','\n').strip()
+              for filename,blob in payload.items():
+                  current, = [a for a in live['assets'] if a['name']==filename]
+                  assert current['id']==staged[filename] and current['digest']=='sha256:'+sha(blob)
+                  raw = subprocess.check_output(['gh','api','-H','Accept: application/octet-stream',asset(current['id'])])
+                  assert raw == blob
+                  print('Verified release download',filename,len(raw),sha(raw),flush=True)
+          except Exception:
+              if edited:
+                  api(rid,'PATCH',body=release['body'])
+              for filename in swapped:
+                  api(asset(staged[filename]),'PATCH',name='stage-2000008-'+filename)
+              for filename in moved:
+                  api(asset(old_ids[filename]),'PATCH',name=filename)
+              for i in staged.values():
+                  api(asset(i),'DELETE')
+              raise
+          for i in old_ids.values():
+              api(asset(i),'DELETE')
+          assert {a['name']:a['id'] for a in api(rid)['assets']} == staged
+          print('Release verified',tag,staged)
+          PY

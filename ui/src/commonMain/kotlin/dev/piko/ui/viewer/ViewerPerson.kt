@@ -1,6 +1,13 @@
 package dev.piko.ui.viewer
 
 import dev.piko.shared.viewer.plugins.PluginHooks
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import dev.piko.ui.LocalPikoServices
+import dev.piko.ui.screens.drive.rememberFolderPoster
+import dev.piko.ui.theme.LocalAppearance
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -152,9 +159,10 @@ fun ViewerPersonScreen(
         key = "edit",
     )
     val editable = index?.editable == true && person != null && !person.isDraft
+    val portraitLabel = tr("重新获取头像", "Choose a new portrait", "顔写真を選び直す", "프로필 사진 다시 고르기", "重新取得頭像")
     val portrait = iconBarItem(
         icon = Icons.Outlined.AccountBox,
-        label = tr("重新获取头像", "Choose a new portrait", "顔写真を選び直す", "프로필 사진 다시 고르기", "重新取得頭像"),
+        label = portraitLabel,
         onClick = { person?.let { editing = Editing.Portrait(it) } },
         priority = PinnedPriority,
         key = "portrait",
@@ -272,12 +280,40 @@ fun ViewerPersonScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (chosen != null && windows) SelectionBar(chosen, actions, { id -> shown.firstOrNull { it.id == id } }) { picked = null }
                     if (choices.unifiedUi && chosen == null && person != null && index != null) {
+                        val ios = LocalAppearance.current.iosUnified
                         shown.firstOrNull()?.let { first ->
-                            ViewerBanner(first.withPoster(index), Modifier.widthIn(max = 420.dp).fillMaxWidth(), person.name) { play(first) }
+                            ViewerBanner(first.withPoster(index), Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+                                title = if (ios) null else person.name, fullFrame = ios) { play(first) }
                         }
-                        SectionTitle(person.name)
-                        if (person.also.isNotEmpty()) Note("别名 · ${person.also.joinToString("、")}")
-                        Note("作品 ${person.videoIds.size} · 共同出演 ${shared.size} · ${person.kinds.joinToString { it.label }}")
+                        val covers by data.people.coverLinks.collectAsStateWithLifecycle()
+                        val localHeads = data.work?.pictures?.localHeads?.collectAsStateWithLifecycle()?.value.orEmpty()
+                        val card = remember(person, index, covers, localHeads) { personCard(person, index, covers, localHeads) }
+                        val canEdit = editable && data.canChangePortrait(index)
+                        val changePortrait = { editing = Editing.Portrait(person) }
+                        val hint = if (canEdit) tr("点击头像查看候选", "Tap the portrait to review candidates", "画像をタップして候補を確認", "", "點擊頭像查看候選") else null
+                        val summary: @Composable () -> Unit = {
+                            SectionTitle(person.name)
+                            if (person.also.isNotEmpty()) Note("别名 · ${person.also.joinToString("、")}")
+                            Note("作品 ${person.videoIds.size} · 共同出演 ${shared.size} · ${person.kinds.joinToString { it.label }}")
+                        }
+                        if (ios) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val prefs = LocalPikoServices.current.preferences
+                                val hidden by prefs.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = prefs.currentSnapshot.spoilerBlurEnabled)
+                                PersonAvatar(
+                                    person,
+                                    if (!hidden && person.folderId != null && card.thumbnailLink.isBlank()) rememberFolderPoster(card) else card,
+                                    hidden,
+                                    Modifier.size(78.dp).clip(CircleShape).then(
+                                        if (canEdit) Modifier.clickable(onClickLabel = portraitLabel, onClick = changePortrait) else Modifier
+                                    ),
+                                )
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    summary()
+                                    if (hint != null) Note(hint)
+                                }
+                            }
+                        } else summary()
                         Note("索引 ${index.updatedText.ifBlank { "时间未知" }} · " + when {
                             state.refreshing -> "同步中"
                             state.problem != null -> "刷新失败，显示本地资料"
@@ -285,12 +321,10 @@ fun ViewerPersonScreen(
                             else -> "本地缓存"
                         })
                         if (index.people.any { it.id != person.id && it.name.equals(person.name, true) }) Note("存在同名人物，请在索引管理中核对。")
-                        val covers by data.people.coverLinks.collectAsStateWithLifecycle()
-                        val localHeads = data.work?.pictures?.localHeads?.collectAsStateWithLifecycle()?.value.orEmpty()
-                        Poster(personCard(person, index, covers, localHeads), modifier = Modifier.width(78.dp)) {
-                            if (editable && data.canChangePortrait(index)) editing = Editing.Portrait(person)
+                        if (!ios) {
+                            Poster(card, modifier = Modifier.width(78.dp)) { if (canEdit) changePortrait() }
+                            if (hint != null) Note(hint)
                         }
-                        if (editable && data.canChangePortrait(index)) Note(tr("点击头像查看候选", "Tap the portrait to review candidates", "画像をタップして候補を確認", "", "點擊頭像查看候選"))
                     }
                     ChipRow {
                         SortChip(videoSorts(), choices.videoSort) { sort -> data.settings.change { it.copy(videoSort = sort) } }

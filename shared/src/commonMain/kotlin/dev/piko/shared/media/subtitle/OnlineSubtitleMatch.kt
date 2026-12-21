@@ -4,9 +4,9 @@ import dev.piko.shared.media.player.isChineseSubtitle
 
 /** Ranking is advisory. Never silently select a subtitle just because it ranked first. */
 object OnlineSubtitleMatch {
-    private val episode = Regex("""(?i)S(\d{1,2})[ ._-]*E(\d{1,3})(?!\d)|第\s*(\d{1,3})\s*[集话話]|(?:^|[ ._-])EP?(\d{1,3})(?!\d)""")
-    private val part = Regex("""(?i)(?:^|[ ._-])(?:CD|DISC|PART)[ ._-]*(\d{1,2})(?!\d)""")
-    private val year = Regex("""(?<!\d)(?:19|20)\d{2}(?!\d)""")
+    private val episode = Regex("""(?i)S([0-9]{1,2})[ ._-]*E([0-9]{1,3})(?![0-9])|第\s*([0-9]{1,3})\s*[集话話]|(?:^|[ ._-])EP?([0-9]{1,3})(?![0-9])""")
+    private val part = Regex("""(?i)(?:^|[ ._-])(?:CD|DISC|PART)[ ._-]*([0-9]{1,2})(?![0-9])""")
+    private val year = Regex("""(?<![0-9])(?:19|20)[0-9]{2}(?![0-9])""")
     private val tags = Regex("""(?i)(?:^|[ ._-])(?:chs|cht|zh|hans|hant|cn|tw|chinese|简体|繁体|繁體|中文|双语|雙語)(?=$|[ ._-])""")
     private val symbols = Regex("""[^\p{L}\p{N}]""")
     private fun number(m: MatchResult?, i: Int) = m?.groupValues?.get(i)?.toIntOrNull()

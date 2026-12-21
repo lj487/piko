@@ -84,7 +84,7 @@ internal class WindowsSubtitles(
     private var version = 0
     private var mounted by mutableStateOf<Map<String, MountedSubtitle>>(emptyMap())
     var open by mutableStateOf(false)
-    var terms by mutableStateOf(suggested.keyword)
+    private var terms by mutableStateOf(suggested.keyword)
     var rows by mutableStateOf<List<OnlineSubtitleCandidate>>(emptyList())
     var message by mutableStateOf("")
     var busy by mutableStateOf(false)
@@ -101,14 +101,26 @@ internal class WindowsSubtitles(
         backend.subtitleDelay(delayMs)
     }
 
-    fun preferencesChanged() {
+    private fun changeTerms(input: String) {
+        val next = input.take(160)
+        if (next == terms) return
+        terms = next
+        // A late automatic result must not mount a subtitle after the user starts a different search.
+        resetSearch()
+    }
+
+    private fun resetSearch() {
         version++
         task?.cancel()
         rows = emptyList()
         busy = false
         message = ""
+    }
+
+    fun preferencesChanged() {
+        resetSearch()
         conflict = null
-        if (!prefs.enabled) saving?.cancel()
+        if (!prefs.enabled || !current()) saving?.cancel()
     }
 
     fun close() {
@@ -276,7 +288,7 @@ internal class WindowsSubtitles(
                     } else if (!options.searchable) {
                         Text("请在「我的 → 播放与字幕」开启至少一个字幕源。")
                     } else {
-                        OutlinedTextField(terms, { terms = it.take(160) }, singleLine = true, label = { Text("片名或编号") })
+                        OutlinedTextField(terms, ::changeTerms, singleLine = true, label = { Text("片名或编号") })
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Button(onClick = { filter = null; search(false) }, enabled = !busy) { Text("搜索") }
                             TextButton(onClick = { filter = null }) { Text("全部") }

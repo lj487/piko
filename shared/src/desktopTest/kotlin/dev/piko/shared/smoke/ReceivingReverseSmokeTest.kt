@@ -214,9 +214,11 @@ class ReceivingReverseSmokeTest {
         f.preferences.saveOfflinePacks(Json.encodeToString(ListSerializer(OfflinePackJob.serializer()), listOf(job)))
         val entered = Channel<Unit>(1)
         val release = Channel<Unit>(1)
+        // Only block the first listing. The safety check lists the output again before pruning.
+        val firstListing = java.util.concurrent.atomic.AtomicBoolean(true)
         f.http.plugin(HttpSend).intercept { request ->
             if (request.method == HttpMethod.Get && request.url.encodedPath.endsWith("/drive/v1/files") &&
-                request.url.parameters["parent_id"] == output) { entered.send(Unit); release.receive() }
+                request.url.parameters["parent_id"] == output && firstListing.getAndSet(false)) { entered.send(Unit); release.receive() }
             execute(request)
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) { f.packs.run("reverse@piko.dev") }

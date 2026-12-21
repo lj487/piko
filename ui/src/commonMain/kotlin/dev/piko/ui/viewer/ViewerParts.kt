@@ -46,6 +46,11 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.ui.BiasAlignment
+import dev.piko.shared.data.ThumbnailScale
+import dev.piko.ui.components.PosterSpoilerBlur
+import dev.piko.ui.components.SpoilerThumbnail
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.FilterChip
@@ -155,6 +160,41 @@ internal fun ScrollToTop(requests: Int, state: LazyGridState) {
     }
 }
 
+/** A person's backing file may be a folder. Only its photo belongs in the circle. */
+@Composable
+internal fun PersonAvatar(
+    person: Person,
+    file: FileStat,
+    hidden: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val pictures = dev.piko.shared.viewer.ViewerMode.data?.work?.pictures
+    var preview by remember(person, pictures, file.thumbnailLink) { mutableStateOf<String?>(null) }
+    if (!hidden && pictures != null && person.avatarHash.isBlank()) {
+        LaunchedEffect(person, pictures, file.thumbnailLink) {
+            kotlinx.coroutines.delay(300)
+            preview = pictures.preview(person)
+        }
+    }
+    Box(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center) {
+        Icon(Icons.Outlined.Person, null, Modifier.fillMaxSize(.52f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!hidden) {
+            var previewFailed by remember(preview) { mutableStateOf(false) }
+            val photo = preview?.takeUnless { previewFailed } ?: file.thumbnailLink
+            if (photo.isNotBlank()) {
+                // headBox places the face at 42% of a 2:3 portrait. Keep that point centred in a square.
+                SpoilerThumbnail(
+                    model = photo, isBlurred = false, blur = PosterSpoilerBlur,
+                    modifier = Modifier.fillMaxSize(), thumbnailScale = ThumbnailScale.CROP,
+                    alignment = BiasAlignment(0f, -.48f),
+                    onError = { if (photo == preview) previewFailed = true },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun Poster(
     file: FileStat,
@@ -188,26 +228,10 @@ internal fun Poster(
         if (blurred || deferred) file.copy(thumbnailLink = "", hash = "") else file
     }
     if (person != null && LocalAppearance.current.iosUnified) {
-        val pictures = dev.piko.shared.viewer.ViewerMode.data?.work?.pictures
-        var portrait by remember(person, pictures, blurred, file.thumbnailLink) { mutableStateOf<String?>(null) }
-        if (pictures != null && !blurred && !deferred && person.avatarHash.isBlank()) {
-            LaunchedEffect(person, pictures, file.thumbnailLink) {
-                kotlinx.coroutines.delay(300)
-                portrait = pictures.preview(person)
-            }
-        }
-        val artwork = portrait?.let { visibleFile.copy(thumbnailLink = it) } ?: visibleFile
         Column(modifier.combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                Box(Modifier.fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Person, null, Modifier.fillMaxSize(.52f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (!blurred && !deferred && artwork.thumbnailLink.isNotBlank()) {
-                        FileArtwork(artwork.filePresentation().visual, FileArtworkFormat.Poster,
-                            modifier = Modifier.fillMaxSize(), showMinimalFolderBadge = false, showVideoPlayMark = false)
-                    }
-                }
+                PersonAvatar(person, file, hidden = blurred || deferred, modifier = Modifier.fillMaxSize())
                 if (starred) Icon(Icons.Filled.Star, "已收藏", modifier = Modifier.align(Alignment.BottomEnd)
                     .background(MaterialTheme.colorScheme.surfaceContainer, CircleShape).padding(4.dp).size(16.dp))
             }
@@ -298,7 +322,7 @@ internal fun Poster(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ViewerBanner(file: FileStat, modifier: Modifier = Modifier, title: String? = null,
-                          onLongClick: (() -> Unit)? = null, play: () -> Unit) {
+                          onLongClick: (() -> Unit)? = null, fullFrame: Boolean = false, play: () -> Unit) {
     val prefs = LocalPikoServices.current.preferences
     val blur by prefs.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = prefs.currentSnapshot.spoilerBlurEnabled)
     val item = file.filePresentation()
@@ -308,8 +332,21 @@ internal fun ViewerBanner(file: FileStat, modifier: Modifier = Modifier, title: 
         .combinedClickable(onClickLabel = "播放 ${file.name}", onLongClick = onLongClick, onClick = play)) {
         if (blur) Text("封面已隐藏", Modifier.align(Alignment.Center))
         else androidx.compose.runtime.key(file.id, item.visual.thumbnail, attempt) {
-            FileArtwork(item.visual, FileArtworkFormat.Poster,
-                modifier = Modifier.fillMaxSize(), onCoverError = { failed = true })
+            val cover = item.visual.thumbnail
+            if (fullFrame && cover != null) {
+                SpoilerThumbnail(
+                    model = cover, isBlurred = false, blur = PosterSpoilerBlur,
+                    modifier = Modifier.fillMaxSize(), thumbnailScale = ThumbnailScale.FIT,
+                    stableId = item.visual.stableId, onError = { failed = true },
+                )
+                if (!failed) Icon(Icons.Filled.PlayArrow, null,
+                    Modifier.align(Alignment.BottomEnd).padding(8.dp).size(36.dp)
+                        .background(Color.Black.copy(alpha = .55f), CircleShape).padding(6.dp),
+                    tint = Color.White)
+            } else {
+                FileArtwork(item.visual, FileArtworkFormat.Poster,
+                    modifier = Modifier.fillMaxSize(), onCoverError = { failed = true })
+            }
         }
         if (title != null) Text(title, Modifier.align(Alignment.BottomStart).fillMaxWidth()
             .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = .6f)).padding(10.dp),

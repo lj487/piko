@@ -427,6 +427,7 @@ fun SpoilerThumbnail(
     thumbnailScale: ThumbnailScale = LocalDriveAppearancePrefs.current.thumbnailScale,
     /** 缩略图清晰度档位，默认跟随 [LocalDriveAppearancePrefs]。 */
     thumbnailClarity: ThumbnailClarity = LocalDriveAppearancePrefs.current.thumbnailClarity,
+    alignment: Alignment = Alignment.Center,
 ) {
     val previewRenderer = LocalPreviewArtworkRenderer.current
     if (previewRenderer != null && !isBlurred && previewRenderer(model, modifier)) {
@@ -462,6 +463,7 @@ fun SpoilerThumbnail(
             model = request,
             contentDescription = null,
             contentScale = contentScale,
+            alignment = alignment,
             modifier = imageModifier,
             onSuccess = { state ->
                 val image = state.result.image
@@ -494,6 +496,7 @@ fun SpoilerThumbnail(
             stableId = stableId,
             blur = blur,
             contentScale = contentScale,
+            alignment = alignment,
             modifier = Modifier.fillMaxSize(),
             onAspectRatio = onAspectRatio,
             onError = onError,
@@ -525,6 +528,7 @@ private fun BlurredThumbnail(
     stableId: String?,
     blur: SpoilerBlur,
     contentScale: ContentScale,
+    alignment: Alignment,
     modifier: Modifier,
     onAspectRatio: ((Float) -> Unit)? = null,
     onError: (() -> Unit)? = null,
@@ -549,6 +553,7 @@ private fun BlurredThumbnail(
         model = request,
         contentDescription = null,
         contentScale = contentScale,
+        alignment = alignment,
         modifier = modifier,
         onSuccess = { state ->
             val image = state.result.image

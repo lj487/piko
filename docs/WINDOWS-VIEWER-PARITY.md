@@ -7,4 +7,4 @@ Entry points:
 - Automatic processing: recognition, covers/portraits, sync, computer task review; more tools expanded initially on supported desktop platforms: model import, lookup settings, wake-up, plugins.
 - Windows uses native desktop playback, tray and file picker. iOS-only AirPlay, Picture in Picture, Face ID and VLC controls are not Windows implementations. App updates must use the fork's Windows releases; the upstream auto-updater is disabled to avoid installing a different app.
  
-Run `:shots:run --args=verify-windows-viewer` with the fake drive. Native mpv playback, subtitle synchronization, real cloud writes, MSI upgrades and iPhone remote operation require separate device checks. The Windows test workflow produces artifacts only.
+Run `:shots:run --args=verify-windows-viewer` with the fake drive. Run `:shots:run --args=verify-ios-profile` to capture Windows portrait fallback and the uncropped featured video in `build/ios-profile/windows-*.png`. Native mpv playback, subtitle synchronization, real cloud writes, MSI upgrades and iPhone remote operation require separate device checks. The Windows test workflow produces artifacts only.

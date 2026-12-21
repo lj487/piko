@@ -37,12 +37,16 @@ jobs:
       - name: Exercise Windows navigation and permission states with a fake drive
         shell: pwsh
         run: .\gradlew.bat '-Ppiko.enableAndroid=false' :shots:run --args=verify-windows-viewer
+      - name: Check shared portrait and featured cover layouts on Windows
+        shell: pwsh
+        run: .\gradlew.bat '-Ppiko.enableAndroid=false' :shots:run --args=verify-ios-profile
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: windows-viewer-checks
           path: |
             build/unified-preview/
+            build/ios-profile/windows-*.png
             **/build/reports/tests/desktopTest/
           retention-days: 7
 

@@ -201,18 +201,29 @@ internal fun verifyIosProfile() {
                 visit("下载", "片库任务")
                 checkNotice("正在等待云端下载")
                 check(!app.hasText("查看进度、审核与暂停状态") && !app.hasText("电脑任务"))
-                // 通过索引的本机展示层构造无封面、无头像的本地测试数据。
+                // 没有专用头像时，列表和详情都应取文件夹里的竖版封面。
+                val folder = env.server.addFolder("示例人物")
+                val video = env.server.addFile("旅行记录.mp4", 1024, folder.id)
+                video.thumbnail = env.server.galleryCover(video.id, 320, 480, 0)
+                val videoId = video.id
                 val sample = PeopleIndex(
-                    people = listOf(Person("p1", "示例人物", videoIds = listOf("sample"))),
-                    files = mapOf("sample" to IndexedVideo("旅行记录.mp4", 1024, "2026-01-01", "")),
-                    recent = listOf("sample"),
+                    people = listOf(Person("p1", "示例人物", videoIds = listOf(videoId), folderId = folder.id)),
+                    files = mapOf(videoId to IndexedVideo("旅行记录.mp4", 1024, "2026-01-01", "")),
+                    recent = listOf(videoId),
                 )
                 runBlocking {
                     ViewerMode.data!!.people.grow(local = { sample }) { it }
                 }
                 visit("人物", "示例人物")
                 expect("1 部作品")
+                app.pump(500)
                 save("people")
+                visit("示例人物", "1 个视频")
+                expect("连续播放")
+                check(!app.hasText("示例人物（1）"))
+                app.pump(500)
+                save("person-detail")
+                visit("返回", "1 部作品")
                 checkNotice("文件已核对")
                 check(app.pumpUntil(7000) { !app.hasText("文件已核对") })
                 visit("常看", "没有匹配的人物")

@@ -181,7 +181,7 @@ class FakePikPak {
         giveGalleryCovers()
     }
 
-    private fun galleryCover(id: String, width: Int, height: Int, index: Int): String {
+    fun galleryCover(id: String, width: Int, height: Int, index: Int): String {
         val maximum = maxOf(width, height).toFloat()
         val imageWidth = (width / maximum * 480).toInt().coerceAtLeast(1)
         val imageHeight = (height / maximum * 480).toInt().coerceAtLeast(1)

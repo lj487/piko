@@ -1,4 +1,5 @@
 name: iOS person artwork IPA
+run-name: Build iOS 2.0.6 (2000008) from c5d699dc
 on:
   push:
     branches: [codex/ios-person-artwork-ipa-2000008]

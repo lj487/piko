@@ -1,0 +1,14 @@
+name: iOS person artwork IPA
+on:
+  push:
+    branches: [codex/ios-person-artwork-ipa-2000008]
+    paths: ['.github/workflows/ios-person-artwork-ipa.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    uses: ./.github/workflows/ios-ipa.yml
+    with:
+      version: '2.0.6'
+      version-code: '2000008'
+      artifact-name: piko-ios-arm64-2.0.6-2000008.ipa

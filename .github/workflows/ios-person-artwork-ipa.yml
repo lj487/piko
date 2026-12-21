@@ -1,15 +1,49 @@
 name: iOS person artwork IPA
-run-name: Build iOS 2.0.6 (2000008) from c5d699dc
+run-name: Verify source and IPA for 2.0.6 (2000008)
 on:
   push:
     branches: [codex/ios-person-artwork-ipa-2000008]
     paths: ['.github/workflows/ios-person-artwork-ipa.yml']
 permissions:
   contents: read
+  actions: read
+# Share the package queue so that this replaces the extra pending build, never the active one.
+concurrency:
+  group: ${{ github.workflow }}-ios-ipa-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
 jobs:
-  package:
-    uses: ./.github/workflows/ios-ipa.yml
-    with:
-      version: '2.0.6'
-      version-code: '2000008'
-      artifact-name: piko-ios-arm64-2.0.6-2000008.ipa
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify packaged source against the tested fix
+        run: git diff --exit-code c5d699dcb0c12d0bd01d5d837994b4181744e024 5856ae40a881a2909be68c557085e6ce8ca16b55 -- . ':(exclude).github/workflows/ios-person-artwork-ipa.yml'
+      - name: Verify build number, bundle and digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          meta=$(gh api "$api/runs/50788539039/artifacts" --jq '.artifacts[] | select(.name=="piko-ios-arm64-2.0.6-2000008.ipa")')
+          id=$(jq -er '.id' <<<"$meta")
+          digest=$(jq -er '.digest' <<<"$meta")
+          gh api "$api/artifacts/$id/zip" > download
+          python3 - "$digest" <<'PY'
+          import hashlib, io, plistlib, sys, zipfile
+          data = open('download', 'rb').read()
+          ipa = zipfile.ZipFile(io.BytesIO(data))
+          if "Payload/Piko.app/Info.plist" not in ipa.namelist():
+              name, = [n for n in ipa.namelist() if n.endswith(".ipa")]
+              data = ipa.read(name)
+              ipa = zipfile.ZipFile(io.BytesIO(data))
+          assert ipa.testzip() is None
+          info = plistlib.loads(ipa.read('Payload/Piko.app/Info.plist'))
+          assert info['CFBundleShortVersionString'] == '2.0.6'
+          assert str(info['CFBundleVersion']) == '2000008'
+          assert "sha256:" + hashlib.sha256(data).hexdigest() == sys.argv[1]
+          print(info['CFBundleIdentifier'], info['CFBundleVersion'], sys.argv[1])
+          PY

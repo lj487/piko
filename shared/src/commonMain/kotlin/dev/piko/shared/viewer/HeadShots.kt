@@ -8,7 +8,10 @@ import kotlin.math.floor
 import kotlin.math.min
 
 /** 给人挑的一张大头照，裁好的 JPEG。[worth] 越大越清楚、越正；[front] 是正脸程度，0 到 1；[vector] 是认脸的向量，没有模型为 null。 */
-class HeadShot(val bytes: ByteArray, val worth: Double, val front: Double = 1.0, val vector: FloatArray? = null)
+class HeadShot(
+    val bytes: ByteArray, val worth: Double, val front: Double = 1.0, val vector: FloatArray? = null,
+    val face: FaceBox? = null, val source: ByteArray? = null, val framing: PortraitCrop? = null,
+)
 
 private const val SMALLEST = 56.0
 private const val LEAST_FRONT = 0.2
@@ -19,7 +22,7 @@ internal fun Picture.headShots(): List<HeadShot> = faces
     .filter { it.pixels >= SMALLEST && it.front >= LEAST_FRONT }
     .sortedByDescending { it.worthShowing() }
     .take(PER_PICTURE)
-    .mapNotNull { face -> jpeg(headBox(width, height, face), POSTER_WIDTH)?.takeIf { it.size in HEAD_BYTES }?.let { HeadShot(it, face.worthShowing(), face.front) } }
+    .mapNotNull { face -> portrait(face)?.takeIf { it.size in HEAD_BYTES }?.let { HeadShot(it, face.worthShowing(), face.front, face = face) } }
 
 private fun FaceBox.worthShowing() = min(pixels, 260.0) * (0.3 + min(front, 0.6))
 
@@ -33,8 +36,8 @@ internal fun Picture.faceShot(left: Double, right: Double): HeadShot? {
     val center = (left + right) / 2
     val face = faces.minByOrNull { abs(it.x * width - center) }?.takeIf { abs(it.x * width - center) <= (right - left) / 2 } ?: return null
     if (face.pixels < SMALLEST || face.front < LEAST_FRONT) return null
-    val bytes = jpeg(headBox(width, height, face), POSTER_WIDTH)?.takeIf { it.size in HEAD_BYTES } ?: return null
-    return HeadShot(bytes, face.worthShowing(), face.front)
+    val bytes = portrait(face)?.takeIf { it.size in HEAD_BYTES } ?: return null
+    return HeadShot(bytes, face.worthShowing(), face.front, face = face)
 }
 
 /** 重新获取头像时要多像本人才列。有样脸时比样脸；没有样脸时是“同一张脸”的门槛（[same]）。 */
@@ -82,10 +85,13 @@ class FaceOption internal constructor(
 
 /** 一张图里的候选脸。有模型就认（太小、太偏的不认），这个人有样脸就和它比；没有模型就照大小和正不正挑两张。 */
 internal fun Picture.optionsIn(source: String, read: FaceReader?, book: FaceBook?, person: String): List<FaceOption> {
-    if (read == null) return headShots().map { FaceOption(it, source, null, null, sampled = false) }
+    // One bounded source per frame, shared by every face. Never used as the upload payload.
+    val original by lazy { portraitSource() }
+    fun HeadShot.editable(embedding: FloatArray? = null) = HeadShot(bytes, worth, front, embedding, face, original)
+    if (read == null) return headShots().map { FaceOption(it.editable(), source, null, null, sampled = false) }
     return pixels()?.let { read.read(it, smallest = SMALLEST, front = LEAST_FRONT, most = MOST_READ) }.orEmpty().mapNotNull { face ->
         val shot = faceShot(face.face.left, face.face.right) ?: return@mapNotNull null
-        FaceOption(HeadShot(shot.bytes, shot.worth, shot.front, face.vector), source, face.vector, book?.levelOf(person, face.vector), sampled = book != null)
+        FaceOption(shot.editable(face.vector), source, face.vector, book?.levelOf(person, face.vector), sampled = book != null)
     }
 }
 
@@ -134,7 +140,7 @@ internal fun Picture.likeFace(wanted: FloatArray, vector: FloatArray, left: Doub
     val like = dot(wanted, vector)
     if (like < SOMEWHAT) return null
     val face = faces.minByOrNull { abs(it.x * width - (left + right) / 2) } ?: return null
-    val bytes = jpeg(headBox(width, height, face), POSTER_WIDTH)?.takeIf { it.size in HEAD_BYTES } ?: return null
+    val bytes = portrait(face)?.takeIf { it.size in HEAD_BYTES } ?: return null
     return LikeFace(like, vector, HeadShot(bytes, face.worthShowing(), face.front))
 }
 

@@ -346,7 +346,7 @@ class ViewerData(
             val problem = try {
                 // 选定的这张脸也当这个人的样脸：电脑不开时手机认新视频、挑头像都用它
                 shot.vector?.let { vector -> people.state.value.index?.person(person)?.name?.let { name -> work.faces.remember(person, name, vector) } }
-                work.pictures.useHead(person, shot.bytes)
+                work.pictures.useHead(person, shot.bytes, shot.source, shot.framing)
                 people.loadCovers()
                 null
             } catch (e: CancellationException) {

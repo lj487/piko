@@ -103,6 +103,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
     val filter = prefs.homeFilter
     var batch by rememberSaveable(client?.account) { mutableIntStateOf(kotlin.random.Random.nextInt()) }
     val covers by data.people.coverLinks.collectAsStateWithLifecycle()
+    val localHeads = if (ios) data.work?.pictures?.localHeads?.collectAsStateWithLifecycle()?.value.orEmpty() else emptyMap()
     val query by data.libraryQuery.collectAsStateWithLifecycle()
     val mode = if (unified && query.isNotBlank()) "search" else if (unified) section else "all"
     val results by produceState(emptyList<String>() to emptyList<Person>(), index, query, mode) {
@@ -254,7 +255,7 @@ internal fun RecentTab(data: ViewerData, scrollToTop: Int, onPlay: (FileStat, Li
                         SectionTitle(title)
                         MovieRow() {
                             items(people, key = { it.id }) { person ->
-                                Poster(personCard(person, index, covers), Modifier.width(116.dp), person = person,
+                                Poster(personCard(person, index, covers, localHeads, portraitOnly = ios), Modifier.width(116.dp), person = person,
                                     badge = if (title == "最近更新人物") person.latest.take(10) else null,
                                     starred = person.id in choices.favourites,
                                     onLongClick = { data.settings.toggleFavourite(person.id) }) { onPerson(person) }

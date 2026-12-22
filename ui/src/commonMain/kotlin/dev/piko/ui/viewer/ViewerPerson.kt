@@ -3,10 +3,9 @@ package dev.piko.ui.viewer
 import dev.piko.shared.viewer.plugins.PluginHooks
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.aspectRatio
 import dev.piko.ui.LocalPikoServices
-import dev.piko.ui.screens.drive.rememberFolderPoster
+import dev.piko.shared.viewer.PORTRAIT_RATIO
 import dev.piko.ui.theme.LocalAppearance
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -287,7 +286,7 @@ fun ViewerPersonScreen(
                         }
                         val covers by data.people.coverLinks.collectAsStateWithLifecycle()
                         val localHeads = data.work?.pictures?.localHeads?.collectAsStateWithLifecycle()?.value.orEmpty()
-                        val card = remember(person, index, covers, localHeads) { personCard(person, index, covers, localHeads) }
+                        val card = remember(person, index, covers, localHeads, ios) { personCard(person, index, covers, localHeads, portraitOnly = ios) }
                         val canEdit = editable && data.canChangePortrait(index)
                         val changePortrait = { editing = Editing.Portrait(person) }
                         val hint = if (canEdit) tr("点击头像查看候选", "Tap the portrait to review candidates", "画像をタップして候補を確認", "", "點擊頭像查看候選") else null
@@ -302,9 +301,9 @@ fun ViewerPersonScreen(
                                 val hidden by prefs.spoilerBlurFlow.collectAsStateWithLifecycle(initialValue = prefs.currentSnapshot.spoilerBlurEnabled)
                                 PersonAvatar(
                                     person,
-                                    if (!hidden && person.folderId != null && card.thumbnailLink.isBlank()) rememberFolderPoster(card) else card,
+                                    card,
                                     hidden,
-                                    Modifier.size(78.dp).clip(CircleShape).then(
+                                    Modifier.width(78.dp).aspectRatio(PORTRAIT_RATIO).then(
                                         if (canEdit) Modifier.clickable(onClickLabel = portraitLabel, onClick = changePortrait) else Modifier
                                     ),
                                 )

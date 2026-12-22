@@ -25,6 +25,9 @@ interface Picture {
 
     /** 裁下来存成 JPEG，宽不超过 [maxWidth]，不放大。 */
     fun jpeg(box: PixelBox, maxWidth: Int): ByteArray?
+    /** Platforms with matte support can preserve the entire face at image edges. */
+    fun portrait(face: FaceBox): ByteArray? = jpeg(headBox(width, height, face), POSTER_WIDTH)
+    fun portraitSource(): ByteArray? = null
     fun close()
 }
 
@@ -112,10 +115,10 @@ fun Picture.poster(): ByteArray? = jpeg(posterBox(width, height, faces.maxByOrNu
 
 fun Picture.front(): ByteArray? = jpeg(frontBox(width, height), POSTER_WIDTH)
 
-/** 最大的那张脸裁成大头照；[rightHalf] 时只看右边（展开封面的正面）。没有脸为 null。 */
+/** 自动头像只接受一张清晰的脸。展开封面只看正面，合照留给手动选择。 */
 fun Picture.head(rightHalf: Boolean = false, smallest: Double = 40.0): ByteArray? =
-    faces.filter { it.pixels >= smallest && (!rightHalf || width <= height * 1.2 || it.x * width >= width - height * 0.705) }
-        .maxByOrNull { it.pixels }?.let { jpeg(headBox(width, height, it), POSTER_WIDTH) }
+    faces.filter { it.pixels >= min(40.0, smallest) && (!rightHalf || width <= height * 1.2 || it.x * width >= width - height * 0.705) }
+        .singleOrNull()?.takeIf { it.pixels >= smallest && it.front >= 0.35 && light in DARK..BRIGHT }?.let { portrait(it) }
 
 /** 封面不可读、尺寸异常或网络错误时回退抽帧；取消不是失败，必须向上传递。 */
 internal suspend fun coverOrFrame(cover: suspend () -> ByteArray?, frame: suspend () -> ByteArray?): ByteArray? {

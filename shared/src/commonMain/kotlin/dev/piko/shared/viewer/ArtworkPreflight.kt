@@ -45,5 +45,5 @@ internal fun Picture.candidateHead(): ByteArray? {
     if (!artworkQuality()) return null
     val face = faces.filter { it.pixels >= 56.0 }.singleOrNull() ?: return null
     if (face.pixels < 90.0 || face.front < 0.55 || light !in 35.0..225.0) return null
-    return jpeg(headBox(width, height, face), POSTER_WIDTH)
+    return portrait(face)
 }

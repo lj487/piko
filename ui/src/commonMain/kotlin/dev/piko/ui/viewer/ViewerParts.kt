@@ -47,7 +47,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.ui.BiasAlignment
+import dev.piko.shared.viewer.PORTRAIT_RATIO
 import dev.piko.shared.data.ThumbnailScale
 import dev.piko.ui.components.PosterSpoilerBlur
 import dev.piko.ui.components.SpoilerThumbnail
@@ -160,7 +160,7 @@ internal fun ScrollToTop(requests: Int, state: LazyGridState) {
     }
 }
 
-/** A person's backing file may be a folder. Only its photo belongs in the circle. */
+/** Keep the full portrait visible even if the underlying entry is a folder. */
 @Composable
 internal fun PersonAvatar(
     person: Person,
@@ -169,26 +169,26 @@ internal fun PersonAvatar(
     modifier: Modifier = Modifier,
 ) {
     val pictures = dev.piko.shared.viewer.ViewerMode.data?.work?.pictures
-    var preview by remember(person, pictures, file.thumbnailLink) { mutableStateOf<String?>(null) }
-    if (!hidden && pictures != null && person.avatarHash.isBlank()) {
+    var preview by remember(person, pictures, hidden, file.thumbnailLink) { mutableStateOf<String?>(null) }
+    if (!hidden && pictures != null) {
         LaunchedEffect(person, pictures, file.thumbnailLink) {
             kotlinx.coroutines.delay(300)
             preview = pictures.preview(person)
         }
     }
-    Box(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+    Box(modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center) {
         Icon(Icons.Outlined.Person, null, Modifier.fillMaxSize(.52f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!hidden) {
             var previewFailed by remember(preview) { mutableStateOf(false) }
-            val photo = preview?.takeUnless { previewFailed } ?: file.thumbnailLink
-            if (photo.isNotBlank()) {
-                // headBox places the face at 42% of a 2:3 portrait. Keep that point centred in a square.
+            val photo = preview?.takeUnless { previewFailed }
+                ?: file.thumbnailLink.takeIf { person.avatarHash.isNotBlank() }.orEmpty()
+            var failed by remember(photo) { mutableStateOf(false) }
+            if (photo.isNotBlank() && !failed) {
                 SpoilerThumbnail(
                     model = photo, isBlurred = false, blur = PosterSpoilerBlur,
-                    modifier = Modifier.fillMaxSize(), thumbnailScale = ThumbnailScale.CROP,
-                    alignment = BiasAlignment(0f, -.48f),
-                    onError = { if (photo == preview) previewFailed = true },
+                    modifier = Modifier.fillMaxSize(), thumbnailScale = ThumbnailScale.FIT,
+                    onError = { if (photo == preview) previewFailed = true else failed = true },
                 )
             }
         }
@@ -230,7 +230,7 @@ internal fun Poster(
     if (person != null && LocalAppearance.current.iosUnified) {
         Column(modifier.combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            Box(Modifier.fillMaxWidth().aspectRatio(PORTRAIT_RATIO)) {
                 PersonAvatar(person, file, hidden = blurred || deferred, modifier = Modifier.fillMaxSize())
                 if (starred) Icon(Icons.Filled.Star, "已收藏", modifier = Modifier.align(Alignment.BottomEnd)
                     .background(MaterialTheme.colorScheme.surfaceContainer, CircleShape).padding(4.dp).size(16.dp))

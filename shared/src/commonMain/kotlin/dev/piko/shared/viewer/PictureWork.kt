@@ -26,7 +26,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 import kotlin.time.TimeSource
+import kotlinx.io.readByteArray
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlin.io.encoding.Base64
 
 /** 海报、大头照做到哪了。 */
@@ -315,12 +317,22 @@ class PictureWork internal constructor(
     private suspend fun crop(tools: PictureTools, url: String?, front: Boolean): ByteArray? {
         if (url.isNullOrBlank()) return null
         return try {
-            tools.open(context.web.picture(url))?.using { it.head(rightHalf = front) }
+            tools.open(context.web.picture(url))?.using { it.head(rightHalf = front, smallest = if (front) 75.0 else 56.0) }
                 ?.takeIf { validPicture(tools, it) }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     }
 
     private val previewLock = Mutex()
+    private val previewMisses = mutableMapOf<String, Long>()
+
+    private fun eligibleForPreview(person: Person): Boolean {
+        val record = saved.value
+        val hash = person.avatarHash
+        // After cloud acknowledgement chosen is removed, but the local manual JPEG remains.
+        if (hash.isNotBlank() && context.kept.pathOf(headKey(hash)) != null) return false
+        val generated = record.heads[person.id] ?: context.processing.get("head", person.id)?.values?.singleOrNull()
+        return canPreviewPortrait(hash, record.chosen[person.id], generated)
+    }
 
     /** 只在界面看得到时调用。本机预览不改人物索引，也不进入云端上传队列。 */
     suspend fun preview(person: Person): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -328,27 +340,38 @@ class PictureWork internal constructor(
         val owner = context.owner ?: return@withContext null
         val tools = context.tools ?: return@withContext null
         val index = context.people.indexFor(owner) ?: return@withContext null
-        if (person.avatarHash.isNotBlank() || index.person(person.id) !== person) return@withContext null
+        if (index.person(person.id) !== person || !eligibleForPreview(person)) return@withContext null
         val codes = if (PersonKind.CODE in person.kinds) person.videoIds.asSequence()
             .mapNotNull { index.files[it]?.name }
             .mapNotNull { dev.piko.shared.naming.parseMediaName(it).av?.code }
             .distinct().take(2).toList() else emptyList()
         val posters = index.portraitPosters(person)
         if (codes.isEmpty() && posters.isEmpty()) return@withContext null
-        val version = accountKey(listOf(person.id, person.name, codes, posters).joinToString("|"))
+        val version = accountKey(listOf("framed-v2", person.id, person.avatarHash, person.name, codes, posters).joinToString("|"))
         val key = "portrait-" + accountKey(owner) + "-$version.jpg"
         fun current() = context.owner == owner && context.people.indexFor(owner)?.person(person.id) === person
+        // A cached portrait must not queue behind another person's remote lookup.
+        cache.pathOf(key)?.let { return@withContext it.takeIf { current() } }
         previewLock.withLock {
-            if (!current()) return@withLock null
+            if (!current() || !eligibleForPreview(person)) return@withLock null
             cache.pathOf(key)?.let { return@withLock it }
-            if (!tools.onWifi) return@withLock null
+            if (!tools.onWifi || (previewMisses[key] ?: 0L) > context.now()) return@withLock null
             try {
                 val bytes = codes.firstNotNullOfOrNull { number ->
-                    crop(tools, javdb.portrait(number, person.name), false)
+                    if (!current() || !tools.onWifi) return@withLock null
+                    val url = javdb.portrait(number, person.name)
+                    if (!current() || !tools.onWifi) return@withLock null
+                    crop(tools, url, false)
                 } ?: posters.firstNotNullOfOrNull { hash ->
+                    if (!current() || !tools.onWifi) return@withLock null
                     crop(tools, imageThumbnailUrlOf(hash, large = true), true)
-                } ?: return@withLock null
-                if (!current()) return@withLock null
+                }
+                if (!current() || !eligibleForPreview(person)) return@withLock null
+                if (bytes == null) {
+                    if (previewMisses.size >= 256) previewMisses.remove(previewMisses.keys.first())
+                    previewMisses[key] = context.now() + 300_000
+                    return@withLock null
+                }
                 cache.writeStream(key) { it.write(bytes) }
                 cache.pathOf(key).takeIf { current() }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
@@ -379,7 +402,9 @@ class PictureWork internal constructor(
         }
         if (identified) return null
         val image = photoOf(name) ?: return null
-        return tools.open(context.web.picture(image))?.using { photo -> headLike(tools, photo, videos) ?: photo.head() }
+        return tools.open(context.web.picture(image))?.using { photo ->
+            if (photo.faces.count { it.pixels >= 40.0 } != 1) null else headLike(tools, photo, videos) ?: photo.head()
+        }
     }
 
     /** 片子里和 [photo] 最像的一张脸。没有模型、不够像、分不出是谁都为 null。 */
@@ -514,11 +539,48 @@ class PictureWork internal constructor(
         if (faces == 0) problem?.let { throw it }
     }
 
+    private fun sourceKey(owner: String, hash: String) = "portrait-source-${accountKey(owner)}-${hash.uppercase()}.jpg"
+
+    /** Only edited portraits have a local original. Never send the uncropped image to the drive. */
+    suspend fun previousPortrait(person: Person): HeadShot? = withContext(Dispatchers.Default) {
+        val owner = context.owner ?: return@withContext null
+        val hash = person.avatarHash.takeIf { it.isNotBlank() } ?: return@withContext null
+        try {
+            val bytes = context.kept.readStream(headKey(hash)) { it.readByteArray() } ?: return@withContext null
+            if (!jpegSignature(bytes) || !gcidOf(bytes).equals(hash, ignoreCase = true)) return@withContext null
+            val key = sourceKey(owner, hash)
+            val original = previews?.readStream(key) { it.readByteArray() }?.takeIf(::jpegSignature)
+            val frame = if (original == null) null else previews?.read("$key.json")?.let { text ->
+                runCatching { Json.decodeFromString(PortraitCrop.serializer(), text) }.getOrNull()
+            }
+            if (context.owner != owner) return@withContext null
+            HeadShot(bytes, 1.0, source = original, framing = frame)
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }
+
+    suspend fun singleFace(bytes: ByteArray): FaceBox? = withContext(Dispatchers.Default) {
+        context.tools?.open(bytes)?.using { it.faces.filter { face -> face.pixels >= 40 }.singleOrNull() }
+    }
+
+    suspend fun adjustedPortrait(shot: HeadShot, crop: PortraitCrop): HeadShot? = withContext(Dispatchers.Default) {
+        val tools = context.tools ?: return@withContext null
+        val original = shot.source ?: shot.bytes
+        var unchanged = false
+        val bytes = tools.open(original)?.using {
+            unchanged = shot.source != null && shot.face?.let { face -> PortraitCrop.automatic(it.width, it.height, face) } == crop
+            if (crop.validFor(it.width, it.height)) it.jpeg(crop.box(), POSTER_WIDTH) else null
+        } ?: return@withContext null
+        if (!validArtworkUpload(tools, bytes)) return@withContext null
+        // A manual pan can move to another person. Only keep the embedding for the original face.
+        val vector = shot.vector.takeIf { unchanged }
+        HeadShot(bytes, shot.worth, shot.front, vector, source = original, framing = crop)
+    }
+
     /**
      * 用 [bytes] 当 [person] 的大头照：手机上马上换（图先存在手机上），再传上去、告诉电脑。
      * 没传上去、没告诉成就换回原来的，把原因抛出去。
      */
-    suspend fun useHead(person: String, bytes: ByteArray) = withContext(Dispatchers.Default) {
+    suspend fun useHead(person: String, bytes: ByteArray, original: ByteArray? = null, framing: PortraitCrop? = null) = withContext(Dispatchers.Default) {
         val owner = context.owner ?: throw LoadFailure(LoadProblem.NOT_SIGNED_IN)
         val tools = context.tools ?: throw ImportProblem("没有图片解码工具")
         require(PERSON_PICTURE_KEY.matches(person) && validArtworkUpload(tools, bytes))
@@ -557,8 +619,15 @@ class PictureWork internal constructor(
             context.scope.launch { if (context.owner == owner) onMade() }
             throw e
         }
+        // Cache writes must never roll back an acknowledged cloud edit.
+        if (original != null && jpegSignature(original) && previews != null) {
+            try {
+                val key = sourceKey(owner, hash)
+                previews.writeStream(key) { it.write(original) }
+                if (framing != null) previews.write("$key.json", Json.encodeToString(PortraitCrop.serializer(), framing))
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { /* optional local copy */ }
+        }
     }
-
 
     private fun prepareCandidate(bytes: ByteArray): ByteArray? {
         val tools = context.tools ?: return null

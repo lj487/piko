@@ -247,13 +247,13 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                     }
                 } else {
                     dev.piko.ui.components.PrefetchPosterPage(grid, shown, shown.size) { i ->
-                        shown.getOrNull(i)?.let { personCard(it, index, covers, localHeads) }
+                        shown.getOrNull(i)?.let { personCard(it, index, covers, localHeads, portraitOnly = ios) }
                     }
                 }
                 val actions = if (!library) null else movieActions(data, choices.videoFavourites, videos, selection,
                     { selection = it.orEmpty() }) { detail = it }
                 val names = remember(shown, windows) { if (windows) shown.map { it.name } else emptyList() }
-                PosterGrid(PaddingValues(), grid, choices.details.columns, onColumns = { n ->
+                PosterGrid(PaddingValues(), grid, if (ios && !library && choices.details.columns == 0) 3 else choices.details.columns, onColumns = { n ->
                     data.settings.change { it.copy(details = it.details.copy(columns = n)) }
                 }, actions = actions, letters = names) {
                     item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
@@ -381,9 +381,9 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
                         }
                     }
                     items(shown, key = { "person/${it.id}" }) { person ->
-                        val card = remember(person, covers, index, localHeads) { personCard(person, index, covers, localHeads) }
+                        val card = remember(person, covers, index, localHeads, ios) { personCard(person, index, covers, localHeads, portraitOnly = ios) }
                         Poster(
-                            file = if (person.folderId != null && card.thumbnailLink.isBlank()) rememberFolderPoster(card) else card,
+                            file = if (!ios && person.folderId != null && card.thumbnailLink.isBlank()) rememberFolderPoster(card) else card,
                             person = person, starred = person.id in choices.favourites,
                             onLongClick = { if (index.editable && !person.isDraft) editing = Editing.Menu(person) else data.settings.toggleFavourite(person.id) },
                         ) {
@@ -397,10 +397,10 @@ internal fun PeopleTab(data: ViewerData, scrollToTop: Int, onOpenPerson: (Person
     }
 }
 
-/** 头像；没有就用第一个视频的海报或画面，地址按指纹拼，不用问网盘。 */
-internal fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>, localHeads: Map<String, String> = emptyMap()): FileStat {
+/** iOS 头像独立加载，禁止把作品封面或视频缩略图当作人物照片。 */
+internal fun personCard(person: Person, index: PeopleIndex, covers: Map<String, String>, localHeads: Map<String, String> = emptyMap(), portraitOnly: Boolean = false): FileStat {
     val latest = person.videoIds.firstOrNull()
-    val picture = person.avatarHash.ifBlank {
+    val picture = if (portraitOnly) person.avatarHash else person.avatarHash.ifBlank {
         person.videoIds.firstNotNullOfOrNull { index.posters[it]?.takeIf(String::isNotBlank) }.orEmpty()
     }
     return FileStat(
@@ -410,6 +410,7 @@ internal fun personCard(person: Person, index: PeopleIndex, covers: Map<String, 
         thumbnailLink = when {
             person.avatarHash.isNotBlank() && localHeads[person.avatarHash.uppercase()] != null -> localHeads.getValue(person.avatarHash.uppercase())
             picture.isNotBlank() -> imageThumbnailUrlOf(picture, large = true)
+            portraitOnly -> ""
             else -> index.files[latest]?.hash?.takeIf { it.isNotBlank() }?.let { videoThumbnailUrlOf(it, large = true) } ?: covers[latest].orEmpty()
         },
     )

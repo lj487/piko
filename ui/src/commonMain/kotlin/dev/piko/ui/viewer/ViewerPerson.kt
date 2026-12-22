@@ -287,7 +287,9 @@ fun ViewerPersonScreen(
                         if (index.people.any { it.id != person.id && it.name.equals(person.name, true) }) Note("存在同名人物，请在索引管理中核对。")
                         val covers by data.people.coverLinks.collectAsStateWithLifecycle()
                         val localHeads = data.work?.pictures?.localHeads?.collectAsStateWithLifecycle()?.value.orEmpty()
-                        Poster(personCard(person, index, covers, localHeads), modifier = Modifier.width(78.dp)) {
+                        val ios = dev.piko.ui.theme.LocalAppearance.current.iosUnified
+                        Poster(personCard(person, index, covers, localHeads, portraitOnly = ios), modifier = Modifier.width(78.dp),
+                            person = person.takeIf { ios }, showPersonInfo = false) {
                             if (editable && data.canChangePortrait(index)) editing = Editing.Portrait(person)
                         }
                         if (editable && data.canChangePortrait(index)) Note(tr("点击头像查看候选", "Tap the portrait to review candidates", "画像をタップして候補を確認", "", "點擊頭像查看候選"))

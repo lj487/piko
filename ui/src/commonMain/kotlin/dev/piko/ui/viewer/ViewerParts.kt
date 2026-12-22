@@ -23,6 +23,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.draw.clip
+import dev.piko.shared.data.ThumbnailScale
+import dev.piko.shared.viewer.PORTRAIT_RATIO
+import dev.piko.ui.components.PosterSpoilerBlur
+import dev.piko.ui.components.SpoilerThumbnail
 import dev.piko.ui.components.FileArtwork
 import dev.piko.ui.components.FileArtworkFormat
 import dev.piko.ui.components.filePresentation
@@ -167,6 +171,7 @@ internal fun Poster(
     badge: String? = null,
     onLongClick: (() -> Unit)? = null,
     person: Person? = null,
+    showPersonInfo: Boolean = true,
     order: List<String>? = null,
     source: FileStat = file,
     onClick: () -> Unit,
@@ -190,27 +195,30 @@ internal fun Poster(
     if (person != null && LocalAppearance.current.iosUnified) {
         val pictures = dev.piko.shared.viewer.ViewerMode.data?.work?.pictures
         var portrait by remember(person, pictures, blurred, file.thumbnailLink) { mutableStateOf<String?>(null) }
-        if (pictures != null && !blurred && !deferred && person.avatarHash.isBlank()) {
+        if (pictures != null && !blurred && !deferred) {
             LaunchedEffect(person, pictures, file.thumbnailLink) {
                 kotlinx.coroutines.delay(300)
                 portrait = pictures.preview(person)
             }
         }
-        val artwork = portrait?.let { visibleFile.copy(thumbnailLink = it) } ?: visibleFile
+        val model = portrait ?: visibleFile.thumbnailLink.takeIf { person.avatarHash.isNotBlank() && it.isNotBlank() }
+        var failed by remember(model) { mutableStateOf(false) }
         Column(modifier.combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                Box(Modifier.fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+            Box(Modifier.fillMaxWidth().aspectRatio(PORTRAIT_RATIO)) {
+                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center) {
                     Icon(Icons.Outlined.Person, null, Modifier.fillMaxSize(.52f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (!blurred && !deferred && artwork.thumbnailLink.isNotBlank()) {
-                        FileArtwork(artwork.filePresentation().visual, FileArtworkFormat.Poster,
-                            modifier = Modifier.fillMaxSize(), showMinimalFolderBadge = false, showVideoPlayMark = false)
+                    if (!blurred && !deferred && model != null && !failed) {
+                        SpoilerThumbnail(model, isBlurred = false, blur = PosterSpoilerBlur,
+                            modifier = Modifier.fillMaxSize(), thumbnailScale = ThumbnailScale.FIT,
+                            onError = { failed = true })
                     }
                 }
                 if (starred) Icon(Icons.Filled.Star, "已收藏", modifier = Modifier.align(Alignment.BottomEnd)
                     .background(MaterialTheme.colorScheme.surfaceContainer, CircleShape).padding(4.dp).size(16.dp))
             }
+            if (!showPersonInfo) return@Column
             Text(person.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${person.videoIds.size} 部作品", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -3,6 +3,9 @@ package dev.piko.ui.ios
 import dev.piko.shared.viewer.FaceBox
 import dev.piko.shared.viewer.Picture
 import dev.piko.shared.viewer.PixelBox
+import dev.piko.shared.viewer.PORTRAIT_MATTE
+import dev.piko.shared.viewer.POSTER_WIDTH
+import dev.piko.shared.viewer.PortraitCrop
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -69,8 +72,19 @@ internal class SkiaPicture(private val image: Image, override val faces: List<Fa
     private fun draw(box: PixelBox, w: Int, h: Int): Image {
         val surface = Surface.makeRasterN32Premul(w, h)
         try {
-            val from = Rect.makeLTRB(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(), box.bottom.toFloat())
-            surface.canvas.drawImageRect(image, from, Rect.makeWH(w.toFloat(), h.toFloat()), FilterMipmap(FilterMode.LINEAR, MipmapMode.LINEAR), null, true)
+            val left = maxOf(0, box.left)
+            val top = maxOf(0, box.top)
+            val right = minOf(width, box.right)
+            val bottom = minOf(height, box.bottom)
+            val from = Rect.makeLTRB(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+            val dest = Rect.makeLTRB(
+                (left - box.left) * w.toFloat() / box.width, (top - box.top) * h.toFloat() / box.height,
+                (right - box.left) * w.toFloat() / box.width, (bottom - box.top) * h.toFloat() / box.height,
+            )
+            if (left != box.left || top != box.top || right != box.right || bottom != box.bottom) {
+                surface.canvas.clear(PORTRAIT_MATTE)
+            }
+            surface.canvas.drawImageRect(image, from, dest, FilterMipmap(FilterMode.LINEAR, MipmapMode.LINEAR), null, true)
             return surface.makeImageSnapshot()
         } finally {
             surface.close()
@@ -92,6 +106,14 @@ internal class SkiaPicture(private val image: Image, override val faces: List<Fa
         } finally {
             drawn.close()
         }
+    }
+
+    override fun portrait(face: FaceBox): ByteArray? =
+        jpeg(PortraitCrop.automatic(width, height, face).box(), POSTER_WIDTH)
+
+    override fun portraitSource(): ByteArray? {
+        val limit = minOf(width, 1600, (1600L * width / height).toInt().coerceAtLeast(1))
+        return jpeg(PixelBox(0, 0, width, height), limit)?.takeIf { it.size <= 2_000_000 }
     }
 
     override fun close() = image.close()

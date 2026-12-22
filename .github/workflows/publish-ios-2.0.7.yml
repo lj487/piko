@@ -1,0 +1,211 @@
+name: Publish Piko iOS 2.0.7
+on:
+  push:
+    branches: [codex/publish-ios-2.0.7]
+    paths: ['.github/workflows/publish-ios-2.0.7.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: publish-piko-ios-2-0-7
+  cancel-in-progress: false
+env:
+  SOURCE: 'c98b1cf88c104c5c03eb4b26bcd75b0ebc560774'
+  REPO: lj487/piko
+  BUILD_RUN: '50983943457'
+  IPA: piko-ios-arm64-2.0.7.ipa
+  TAG: piko-2.0.7
+jobs:
+  archive:
+    if: github.repository == 'lj487/piko'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      VERSION: '2.0.7'
+      VERSION_CODE: '2000009'
+      CONFIGURATION_NAME: Release
+      PIKO_SKIP_KOTLIN_BUILD: 'YES'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify previously tested framework and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          gh api repos/lj487/piko/actions/runs/50983943457 | jq -e --arg sha "$SOURCE" '.head_sha==$sha and .head_branch=="codex/ios-compact-2.0.7"'
+          gh api repos/lj487/piko/actions/runs/50983943457/jobs | jq -e '(.jobs | any(.id==157398363797 and .name=="build / link" and .conclusion=="success")) and (.jobs | any(.id==157398364285 and .name=="native / simulator-tests" and .conclusion=="success"))'
+          gh api repos/lj487/piko/actions/artifacts/17520713478 | jq -e --arg sha "$SOURCE" '.expired==false and .workflow_run.id==50983943457 and .workflow_run.head_sha==$sha and .name=="pikokit-prelinked-50983943457-1" and .digest=="sha256:395aab96367485af2858586ab2383b4cbeff8230f4d6fd9f20deab4ef6a7d00f"'
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Xcode version
+        shell: bash
+        run: |
+          xcodebuild -version
+          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: Download prelinked PikoKit bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: pikokit-prelinked-50983943457-1
+          run-id: 50983943457
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+
+      - name: Install XcodeGen, generate project and stage PikoKit
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          (cd iosApp && xcodegen generate && ls -d Piko.xcodeproj)
+
+          SDK_NAME="$(cd iosApp && xcodebuild -project Piko.xcodeproj -scheme Piko -configuration "$CONFIGURATION_NAME" -destination "generic/platform=iOS" -showBuildSettings | awk -F ' = ' '$1 ~ /^[[:space:]]*SDK_NAME$/ {print $2; exit}')"
+          test -n "$SDK_NAME"
+          echo "Resolved Xcode SDK_NAME=$SDK_NAME"
+
+          BUNDLE_EXTRACT="$RUNNER_TEMP/pikokit-extracted"
+          rm -rf "$BUNDLE_EXTRACT"
+          mkdir -p "$BUNDLE_EXTRACT"
+          tar -C "$BUNDLE_EXTRACT" -xzf "$RUNNER_TEMP/pikokit-prelinked.tar.gz"
+
+          XCODE_FW_DIR="ui/build/xcode-frameworks/$CONFIGURATION_NAME/$SDK_NAME"
+          rm -rf "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
+          mkdir -p "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
+          cp -R "$BUNDLE_EXTRACT/PikoKit.framework" "$XCODE_FW_DIR/PikoKit.framework"
+          cp -R "$BUNDLE_EXTRACT/compose-resources" "ui/build/prelinked-compose-resources/compose-resources"
+          test -f "$XCODE_FW_DIR/PikoKit.framework/PikoKit"
+          test -d "ui/build/prelinked-compose-resources/compose-resources"
+
+      - name: Archive unsigned app
+        working-directory: iosApp
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project Piko.xcodeproj \
+            -scheme Piko \
+            -configuration "$CONFIGURATION_NAME" \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Piko-unsigned.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            "MARKETING_VERSION=$VERSION" \
+            "CURRENT_PROJECT_VERSION=$VERSION_CODE" \
+            "PIKO_BUNDLE_ID=${PIKO_BUNDLE_ID:-dev.piko.pikpak.ios}" \
+            "PIKO_SKIP_KOTLIN_BUILD=YES" \
+            2>&1 | tee "$RUNNER_TEMP/archive-unsigned.log"
+
+      - name: Verify and checksum unsigned arm64 IPA
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          OUT="dist/piko-ios-arm64-$VERSION.ipa"
+          APP="$RUNNER_TEMP/Piko-unsigned.xcarchive/Products/Applications/Piko.app"
+          test -f "$APP/Piko"
+          test ! -e "$APP/embedded.mobileprovision"
+          lipo -verify_arch arm64 "$APP/Piko"
+          mkdir -p "$RUNNER_TEMP/unsigned/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/unsigned/Payload/"
+          (cd "$RUNNER_TEMP/unsigned" && zip -qry "$GITHUB_WORKSPACE/$OUT" Payload)
+          test -s "$OUT"
+          unzip -l "$OUT" "Payload/Piko.app/Piko" > /dev/null
+          unzip -l "$OUT" "Payload/Piko.app/COPYING.txt" > /dev/null
+          unzip -p "$OUT" "Payload/Piko.app/Frameworks/MobileVLCKit.framework/MobileVLCKit" > "$RUNNER_TEMP/ipa-MobileVLCKit"
+          lipo -verify_arch arm64 "$RUNNER_TEMP/ipa-MobileVLCKit"
+          unzip -l "$OUT" "Payload/Piko.app/compose-resources/*" > /dev/null
+          unzip -p "$OUT" "Payload/Piko.app/Info.plist" > "$RUNNER_TEMP/ipa-Info.plist"
+          DT_SDK="$(plutil -extract DTSDKName raw "$RUNNER_TEMP/ipa-Info.plist")"
+          echo "DTSDKName=$DT_SDK"
+          case "$DT_SDK" in
+            iphoneos27*) ;;
+            *) echo "Expected DTSDKName=iphoneos27*, got $DT_SDK" >&2; exit 1 ;;
+          esac
+          test "$(plutil -extract MinimumOSVersion raw "$RUNNER_TEMP/ipa-Info.plist")" = "15.0"
+          test "$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/ipa-Info.plist")" = "$VERSION"
+          python3 scripts/viewer/test_app_bundle.py
+          python3 scripts/viewer/check_app_bundle.py "$OUT"
+          test "$(plutil -extract CFBundleVersion raw "$RUNNER_TEMP/ipa-Info.plist")" = "$VERSION_CODE"
+          test "$(plutil -extract CFBundleIdentifier raw "$RUNNER_TEMP/ipa-Info.plist")" = dev.piko.pikpak.ios
+          (cd dist && shasum -a 256 *.ipa | tee SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: checked-ios-207
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: checked-ios-207
+      - name: Verify archived app and release tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/lj487/piko/git/matching-refs/tags/$TAG" | jq -e --arg tag "refs/tags/$TAG" 'all(.[]; .ref != $tag)'
+          if gh release view "$TAG" --repo lj487/piko >/dev/null 2>&1; then exit 1; fi
+          sha256sum -c SHA256SUMS.txt
+          test -s "$IPA"
+          python3 - <<'PY'
+          import os, zipfile, plistlib
+          with zipfile.ZipFile(os.environ["IPA"]) as z:
+              assert z.testzip() is None
+              main = "Payload/Piko.app/"
+              meta = plistlib.loads(z.read(main + "Info.plist"))
+              assert meta["CFBundleIdentifier"] == "dev.piko.pikpak.ios"
+              assert meta["CFBundleShortVersionString"] == "2.0.7"
+              assert str(meta["CFBundleVersion"]) == "2000009"
+              assert meta["MinimumOSVersion"] == "15.0"
+              assert main + "_CodeSignature/CodeResources" not in z.namelist()
+              assert main + "embedded.mobileprovision" not in z.namelist()
+              assert "carplay" not in str(meta).lower()
+              assert z.getinfo(main + "Piko").file_size > 0
+              assert z.getinfo(main + "Frameworks/MobileVLCKit.framework/MobileVLCKit").file_size > 0
+          PY
+      - name: Publish the verified unsigned IPA and checksum
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          DIGEST="sha256:$(sha256sum "$IPA" | cut -d ' ' -f1)"
+          cat > notes.md <<NOTES
+          ## 人物头像
+
+          - 人物列表、首页人物栏和详情页改用 2∶3 圆角竖图，完整显示头像，减少额头和下巴被截断的情况。
+          - 自动取景会留出头顶和下巴的空间。没有可靠头像时显示占位图，避免直接使用整张作品海报。
+          - 更换头像时可拖动、双指缩放，或选择「显示全图」「智能取景」。本机保留取景源图和位置时，可再次调整。
+          - 在 Wi-Fi 下按需更新可识别的旧自动头像，保留手动选择。延续 2.0.6 的在线字幕与置顶视频封面完整显示功能。
+
+          ## 安装
+
+          适用于 iOS 15 及以上版本，arm64，构建号 2000009。IPA 未签名，请自行签名后安装。可用 SHA256SUMS.txt 校验签名前的安装包。
+
+          [源码](https://github.com/$REPO/commit/$SOURCE) · [编译与模拟器验证](https://github.com/$REPO/actions/runs/$BUILD_RUN) · [IPA 归档与校验](https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID)
+
+          已通过本地 434 项回归测试、iPhone 16 Pro 模拟器（iOS 18.5）启动与 MKV 播放验证，以及安装包完整性检查。头像手势与显示效果尚未在实体 iPhone 上验证。
+          NOTES
+          gh release create "$TAG" --repo "$REPO" --target "$SOURCE" --draft --title "Piko iOS 2.0.7（人物头像优化）" --notes-file notes.md "$IPA" SHA256SUMS.txt
+          release=$(gh api "repos/$REPO/releases?per_page=100" | jq -ce --arg tag "$TAG" '.[] | select(.tag_name==$tag)')
+          jq -e --arg sha "$SOURCE" '.draft and .target_commitish==$sha and (.assets|length)==2' <<< "$release"
+          for file in "$IPA" SHA256SUMS.txt; do
+            jq -e --arg n "$(basename "$file")" --arg d "sha256:$(sha256sum "$file" | cut -d ' ' -f1)" '.assets | any(.name==$n and .digest==$d and .state=="uploaded")' <<< "$release"
+          done
+          gh release edit "$TAG" --repo "$REPO" --draft=false --latest
+          gh api "repos/$REPO/git/ref/tags/$TAG" | jq -e --arg sha "$SOURCE" '.object.sha==$sha'
+          gh api "repos/$REPO/releases/tags/$TAG" | jq -e --arg ipa "$IPA" --arg digest "$DIGEST" '(.draft==false and .prerelease==false and (.assets|length)==2 and any(.assets[]; .name==$ipa and .digest==$digest))'
